@@ -1,6 +1,6 @@
 # ADR-0004: Single-process threaded runtime with latest-value slots
 
-**Status:** Proposed.
+**Status:** Accepted (implemented in Phase 2).
 
 **Context.**
 - Freshness matters more than completeness.

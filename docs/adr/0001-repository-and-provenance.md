@@ -1,6 +1,6 @@
 # ADR-0001: Self-contained repository with pinned, vendored production code
 
-**Status:** Proposed (Phase 1).
+**Status:** Accepted (implemented in Phase 2).
 
 **Context.**
 - The simulator is developed in a personal repository and integrated into MED-T later, by hand.
@@ -17,3 +17,10 @@
 - The simulator runs standalone.
 - Drift is detected, not prevented.
 - At integration time, vendored copies can be replaced by in-repo imports once upstream refactors its scripts into modules.
+
+**Phase 2 implementation note.**
+- Provenance lives in the root `PROVENANCE.md`, plus headers in `backend/medt_sim/vision/reference/*.py`, plus `LICENSES/Apache-2.0.txt` and `NOTICE`.
+- Drift detection is implemented as `backend/tests/test_reference_compat.py`:
+  - an AST comparison for the unchanged edge functions;
+  - numerical comparisons for the parameterised DIS and homography functions.
+- A separate `tools/check_provenance.py` was not needed.

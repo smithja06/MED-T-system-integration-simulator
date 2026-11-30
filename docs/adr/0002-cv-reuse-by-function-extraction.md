@@ -1,6 +1,6 @@
 # ADR-0002: Reuse CV algorithms at function level, not script level
 
-**Status:** Proposed.
+**Status:** Accepted (implemented in Phase 2).
 
 **Context.**
 - `DIS.py`, `DIS_SubtractRotation.py`, `brightnessThreshold.py` and the `main` edge pipeline run their capture, display and serial loops at module top level.

@@ -8,7 +8,15 @@ Every value is tagged with a source:
 - `[prov]` means it is a provisional simulator default.
 - `[unk]` means it is unknown.
 
-Profiles are stored as JSON under `configs/hardware/` from Phase 2 onwards. They are validated by the `HardwareProfile` model.
+**Phase 1.1 confirmed hardware** (project lead, 2026-11-29):
+
+- Raspberry Pi CM4 with 1 GB RAM;
+- ESP32-S3-WROOM-1;
+- DFRobot DFR1154 ESP32-S3 AI CAM;
+- intended 5 V ERM modules, advertised 9 000 RPM;
+- Windows development. WSL2 and Docker are available in principle, but Docker is not on PATH and is **not required** for native Windows operation.
+
+**Phase 2 implementation:** the `hardware_profile` config field takes `desktop_host` (default) or `cm4_1gb`. It is a **label only**: no profile produces estimated FPS or latency. JSON profile files under `configs/hardware/` are deferred to Phase 4/5, when profiles gain fields that affect behaviour (channel maps, motor model).
 
 ## 1. Processing host
 
@@ -17,7 +25,7 @@ Profiles are stored as JSON under `configs/hardware/` from Phase 2 onwards. They
 | CPU | 4× Cortex-A72 @ 1.5 GHz `[brief]`/`[doc]` | AMD Ryzen AI 9 HX 370, 24 logical threads |
 | RAM | 1 GB `[brief]` | — |
 | OS / Python / OpenCV | `[unk]`: no CM4 deployment files exist in the repository | Windows 11, Python 3.14.2, OpenCV 5.0.0, NumPy 2.4.4 |
-| DIS ULTRAFAST timing | `[unk]`, **must be measured** | 0.69 ms @240×320, 2.60 ms @580×720, 3.72 ms @720×960 (median, 60 frames) |
+| DIS ULTRAFAST timing (engine, Phase 2) | `[unk]`, **must be measured** | 0.69 ms @240×320, 2.60 ms @580×720, 3.72 ms @720×960 (median, 60 frames) |
 | Canny timing | `[unk]` | 0.39 / 1.09 / 1.85 ms at the same sizes |
 | Depth Anything V2 Small | `[unk]`. Expected to be far below 30 FPS and memory-tight at 1 GB. This is an **unmeasured expectation**, and Depth Anything is excluded from the baseline. | not run |
 

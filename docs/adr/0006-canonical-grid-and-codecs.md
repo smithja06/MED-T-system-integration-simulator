@@ -1,6 +1,6 @@
 # ADR-0006: Canonical 6x4 row-major grid; explicit state codecs
 
-**Status:** Proposed.
+**Status:** Accepted, amended by ADR-0008 (grid modes) and ADR-0009 (protocol baseline).
 
 **Context.**
 - Upstream grids disagree: 6×4 in DIS and edge, 4×6 in brightness, and a transposed 4×4 in the LED firmware.

@@ -2,6 +2,12 @@
 
 Status: Phase 1. **Descriptive, not normative.** Nothing here changes the protocol. The simulator treats the production encoder and decoder as the source of truth and verifies itself against golden fixtures generated from them.
 
+> **Phase 1.1 decision (ADR-0009):**
+> - V1 is the compatibility baseline. SK17 (`main` 17-byte skeleton) is **not** adopted.
+> - Phase 3 distinguishes the native legacy 16-patch firmware from any experimental 24-patch receiver.
+> - New state semantics require a new protocol version.
+> - No protocol code exists yet (Phase 2 scope).
+
 ## 1. Which format is "current"?
 
 The reference contains five serial formats. Only one is binary *and* has both an encoder and a decoder.

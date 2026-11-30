@@ -1,6 +1,6 @@
 # ADR-0005: Static ES-module + Canvas frontend for the MVP; defer React/Vite
 
-**Status:** Proposed.
+**Status:** Superseded by ADR-0007 (2026-11-29, Phase 1.1).
 
 **Context.**
 - The demo is in 2 days, with about 6 h of supervision.
