@@ -1,0 +1,18 @@
+[project]
+name = "medt-sim"
+version = "0.2.0"
+description = "MED-T System Integration Simulator (local engineering tool)"
+requires-python = ">=3.11"
+license = { text = "MIT AND Apache-2.0" }
+
+[tool.setuptools.packages.find]
+where = ["backend"]
+
+[tool.pytest.ini_options]
+pythonpath = ["backend"]
+testpaths = ["backend/tests"]
+markers = [
+    "reference: needs a MED-T reference checkout (MEDT_REFERENCE_ROOT)",
+    "media: needs a video file in the media directory",
+    "webcam: needs a physical camera (MEDT_SIM_TEST_WEBCAM=1)",
+]

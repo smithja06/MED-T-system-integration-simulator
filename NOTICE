@@ -1,0 +1,9 @@
+MED-T System Integration Simulator
+Copyright (c) 2026 Jaden Smith (simulator-specific code, MIT License, see LICENSE)
+
+This product includes software derived from the McMaster MED-T
+"MEDT_SensorySubstitution" project
+(https://github.com/McMaster-MED-T/MEDT_SensorySubstitution),
+licensed under the Apache License, Version 2.0 (see LICENSES/Apache-2.0.txt).
+Authors of the derived code are as recorded in that project's Git history.
+The derived files, their exact sources, commits and modifications are listed in PROVENANCE.md.

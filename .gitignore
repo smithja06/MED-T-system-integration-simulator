@@ -4,3 +4,11 @@ __pycache__/
 *.o
 .venv/
 .pytest_cache/
+# local media (never committed; see docs/setup.md)
+media/*
+!media/README.md
+# frontend
+frontend/node_modules/
+frontend/dist/
+frontend/test-results/
+frontend/playwright-report/

@@ -1,0 +1,334 @@
+"""Authoritative data contracts (simulator-specific).
+
+Pydantic models here are the single source of truth. The frontend types in
+``frontend/src/contracts/generated.ts`` are generated from the JSON Schema that
+``scripts/export_schemas.py`` writes; ``test_contracts.py`` fails if they drift.
+
+Conventions
+-----------
+* ``*_ns`` timestamps: monotonic nanoseconds (``time.perf_counter_ns``)
+  relative to the engine epoch (``EngineStatus.epoch_wall_time``).
+* ``None`` means "not computed / unavailable". It is never a stand-in for 0.
+* Patch ids are row-major: ``patch_id = row * cols + col`` on the
+  unmirrored, rotation-corrected processed image.
+"""
+from __future__ import annotations
+
+from typing import Literal, Optional
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
+
+GridMode = Literal["6x4", "4x4"]
+GRID_SHAPES: dict[str, tuple[int, int]] = {"6x4": (6, 4), "4x4": (4, 4)}
+
+SyntheticScene = Literal["uniform", "static_shapes", "translating_object", "global_translation"]
+PlaybackMode = Literal["realtime", "every_frame"]
+DisPreset = Literal["ultrafast", "fast", "medium"]
+CompensationMode = Literal["none", "homography_orb"]
+HardwareProfileId = Literal["desktop_host", "cm4_1gb"]
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", json_schema_serialization_defaults_required=True)
+
+
+class SyntheticSourceConfig(_Strict):
+    scene: SyntheticScene = "global_translation"
+    width: int = Field(640, ge=64, le=1920)
+    height: int = Field(480, ge=64, le=1920)
+    fps: float = Field(30.0, gt=0, le=240)
+    speed_px_per_frame: float = Field(2.0, ge=-64, le=64)
+    seed: int = Field(1234, ge=0)
+    frame_count: Optional[int] = Field(None, ge=2, description="None = endless")
+
+
+class VideoSourceConfig(_Strict):
+    file: Optional[str] = Field(None, description="File name inside the media directory (no paths).")
+    loop: bool = False
+
+    @model_validator(mode="after")
+    def _no_paths(self):
+        if self.file is not None and (("/" in self.file) or ("\\" in self.file) or self.file.startswith(".")):
+            raise ValueError("file must be a bare file name inside the media directory")
+        return self
+
+
+class WebcamSourceConfig(_Strict):
+    device_index: int = Field(0, ge=0, le=16)
+    width: int = Field(640, ge=160, le=3840)
+    height: int = Field(480, ge=120, le=2160)
+    fps: float = Field(30.0, gt=0, le=120)
+    backend: Literal["auto", "dshow", "msmf", "v4l2"] = "auto"
+
+
+class SourceConfig(_Strict):
+    kind: Literal["synthetic", "video", "webcam"] = "synthetic"
+    playback: PlaybackMode = Field("realtime", description="Applies to synthetic and video sources.")
+    synthetic: SyntheticSourceConfig = SyntheticSourceConfig()
+    video: VideoSourceConfig = VideoSourceConfig()
+    webcam: WebcamSourceConfig = WebcamSourceConfig()
+
+
+class PreprocessingConfig(_Strict):
+    resize_mode: Literal["preserve_aspect", "reference_stretch"] = Field(
+        "preserve_aspect",
+        description="preserve_aspect: scale to process_width, height from aspect (no padding, no crop). "
+        "reference_stretch: compatibility mode, stretch to process_width x process_height like DIS.py.",
+    )
+    process_width: int = Field(320, ge=64, le=1920)
+    process_height: int = Field(426, ge=64, le=1920, description="Used only by reference_stretch.")
+    rotation_deg: Literal[0, 90, 180, 270] = 0
+    mirror_horizontal: bool = Field(
+        False, description="Compatibility only (main edge pipeline mirrors). Canonical coordinates are unmirrored."
+    )
+
+
+class GridConfig(_Strict):
+    mode: GridMode = "6x4"
+
+
+class EdgeConfig(_Strict):
+    canny_low: int = Field(60, ge=0, le=1000, description="Reference default 60")
+    canny_high: int = Field(150, ge=1, le=1000, description="Reference default 150")
+
+    @model_validator(mode="after")
+    def _order(self):
+        if self.canny_low >= self.canny_high:
+            raise ValueError("canny_low must be less than canny_high")
+        return self
+
+
+class FlowConfig(_Strict):
+    preset: DisPreset = Field("ultrafast", description="Reference: ULTRAFAST")
+    max_frame_gap_s: float = Field(
+        0.5, gt=0, le=10, description="If source time between frames exceeds this, flow history is reset."
+    )
+
+
+class CompensationConfig(_Strict):
+    mode: CompensationMode = "none"
+    orb_features: int = Field(1000, ge=50, le=10000, description="Reference 1000")
+    min_good_matches: int = Field(8, ge=4, le=1000, description="Reference 8")
+    ransac_threshold_px: float = Field(3.0, gt=0, le=50, description="Reference 3.0")
+    min_inlier_ratio: float = Field(0.3, ge=0, le=1, description="Simulator plausibility check")
+    max_global_shift_px: float = Field(
+        100.0, gt=0, description="Simulator plausibility check on the predicted global flow"
+    )
+
+
+class ProcessingConfig(_Strict):
+    max_fps: float = Field(0.0, ge=0, le=240, description="0 = unlimited")
+
+
+class VisualizationConfig(_Strict):
+    preview_fps: float = Field(10.0, ge=1, le=30)
+    jpeg_quality: int = Field(70, ge=20, le=95)
+    flow_vector_spacing_px: int = Field(12, ge=4, le=64, description="Reference FLOW_VECTOR_SPACING 12")
+    send_images: bool = True
+
+
+class SimulatorConfig(_Strict):
+    revision: int = Field(0, description="Server-assigned; increments on every accepted change.")
+    source: SourceConfig = SourceConfig()
+    preprocessing: PreprocessingConfig = PreprocessingConfig()
+    grid: GridConfig = GridConfig()
+    edge: EdgeConfig = EdgeConfig()
+    flow: FlowConfig = FlowConfig()
+    compensation: CompensationConfig = CompensationConfig()
+    processing: ProcessingConfig = ProcessingConfig()
+    visualization: VisualizationConfig = VisualizationConfig()
+    hardware_profile: HardwareProfileId = "desktop_host"
+    combined_strategy: str = Field("none", description="Name of a registered CombinedStrategy, or 'none'.")
+
+
+# ---------------------------------------------------------------------------
+# Feature output
+# ---------------------------------------------------------------------------
+
+
+class Size(_Strict):
+    width: int
+    height: int
+
+
+class Bounds(_Strict):
+    """Half-open pixel bounds [x0, x1) x [y0, y1) in processed-image coordinates."""
+
+    x0: int
+    y0: int
+    x1: int
+    y1: int
+
+
+class PatchFeature(_Strict):
+    patch_id: int
+    row: int
+    col: int
+    bounds: Bounds
+    valid_pixels: int
+    edge_density: Optional[float] = Field(None, description="Edge pixels / valid pixels, 0..1")
+    motion_raw_px: Optional[float] = Field(None, description="Mean |flow|, px per processed-frame pair")
+    motion_raw_px_per_s: Optional[float] = Field(None, description="motion_raw_px / flow interval dt_s")
+    mean_dx_px: Optional[float] = None
+    mean_dy_px: Optional[float] = None
+    motion_comp_px: Optional[float] = Field(None, description="Mean |residual flow| after compensation")
+    edge_valid: bool
+    motion_valid: bool
+    motion_comp_valid: bool
+
+
+class FlowInterval(_Strict):
+    prev_frame_id: int
+    frame_gap: int = Field(description="Source frame index difference; >1 means frames were skipped")
+    dt_s: float = Field(description="Source-time interval between the two frames")
+
+
+class CompensationInfo(_Strict):
+    mode: CompensationMode
+    status: Literal["disabled", "ok", "no_history", "insufficient_features", "estimation_failed", "implausible"]
+    good_matches: Optional[int] = None
+    inliers: Optional[int] = None
+    inlier_ratio: Optional[float] = None
+    max_global_shift_px: Optional[float] = None
+    label: str = "Experimental (production-derived ORB+RANSAC homography from DIS_SubtractRotation.py)"
+
+
+class FeatureNormalization(_Strict):
+    edge_unit: str = "fraction (edge pixels / valid pixels)"
+    edge_range: tuple[float, float] = (0.0, 1.0)
+    motion_unit: str = "px per processed-frame pair"
+    motion_display_full_scale_px: float = Field(20.0, description="Reference MAX_RELATIVE_MOTION_PX (display only)")
+
+
+class CombinedOutput(_Strict):
+    strategy: str
+    version: str
+    label: str
+    per_patch: dict[str, list[Optional[float]]] = {}
+    notes: list[str] = []
+
+
+class FeatureFrame(_Strict):
+    frame_id: int
+    session_id: str
+    config_revision: int
+    source_kind: str
+    source_frame_index: Optional[int]
+    source_time_s: float
+    capture_ns: int
+    processing_start_ns: int
+    processing_end_ns: int
+    source_size: Size
+    processed_size: Size
+    valid_region: Bounds
+    grid_mode: GridMode
+    grid_rows: int
+    grid_cols: int
+    flow_interval: Optional[FlowInterval]
+    flow_reset_reason: Optional[str] = Field(None, description="Why this frame has no flow history, if so")
+    compensation: CompensationInfo
+    normalization: FeatureNormalization = FeatureNormalization()
+    stage_ms: dict[str, float]
+    patches: list[PatchFeature]
+    combined: Optional[CombinedOutput] = None
+
+
+# ---------------------------------------------------------------------------
+# Telemetry / status
+# ---------------------------------------------------------------------------
+
+
+class StatSummary(_Strict):
+    count: int
+    last: Optional[float]
+    mean: Optional[float]
+    p50: Optional[float]
+    p95: Optional[float]
+    p99: Optional[float]
+    max: Optional[float]
+
+
+class MeasurementProvenance(_Strict):
+    measurement_class: Literal["desktop_measured"] = "desktop_measured"
+    host_platform: str
+    host_cpu: str
+    logical_cpus: int
+    python: str
+    opencv: str
+    opencv_threads: int
+    note: str
+
+
+class PerformanceSnapshot(_Strict):
+    window_s: float
+    capture_fps: Optional[float]
+    processing_fps: Optional[float]
+    publish_fps: Optional[float]
+    stage_ms: dict[str, StatSummary]
+    frame_age_ms_at_processing: StatSummary
+    frame_age_ms_at_publish: StatSummary
+    captured_frames: int
+    processed_frames: int
+    dropped_frames: int
+    dropped_by_reason: dict[str, int]
+    queue_occupancy: dict[str, int]
+    queue_capacity: dict[str, int]
+    process_cpu_percent: Optional[float]
+    process_rss_mb: Optional[float]
+    provenance: MeasurementProvenance
+    hardware_profile: HardwareProfileId
+    hardware_profile_note: str
+
+
+EngineState = Literal["idle", "running", "paused", "ended", "error"]
+
+
+class SourceInfo(_Strict):
+    kind: str
+    description: str
+    width: Optional[int] = None
+    height: Optional[int] = None
+    fps: Optional[float] = None
+    frame_count: Optional[int] = None
+    position: Optional[int] = None
+
+
+class EngineStatus(_Strict):
+    state: EngineState
+    session_id: Optional[str]
+    error: Optional[str]
+    source: Optional[SourceInfo]
+    config_revision: int
+    epoch_wall_time: float
+    captured_frames: int
+    processed_frames: int
+    dropped_frames: int
+
+
+class FlowVectors(_Strict):
+    """Subsampled flow for canvas drawing: flat [x, y, dx, dy, ...] in processed px."""
+
+    spacing_px: int
+    data: list[float]
+
+
+class LiveMessage(_Strict):
+    type: Literal["live"] = "live"
+    status: EngineStatus
+    features: Optional[FeatureFrame]
+    performance: PerformanceSnapshot
+    images: dict[str, str] = Field(default_factory=dict, description="view name -> base64 JPEG")
+    flow_raw: Optional[FlowVectors] = None
+    flow_comp: Optional[FlowVectors] = None
+
+
+class ErrorResponse(_Strict):
+    error: str
+    detail: object = None
+
+
+SCHEMA_MODELS = [SimulatorConfig, FeatureFrame, PerformanceSnapshot, EngineStatus, LiveMessage, ErrorResponse]
