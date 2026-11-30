@@ -1,17 +1,39 @@
-"""Local FastAPI backend (simulator-specific).
+"""Local FastAPI backend (simulator-specific). Phase 2.1 security model (API-01, API-02).
 
-Binds to 127.0.0.1 by default. TrustedHostMiddleware rejects requests whose
-Host header is not localhost (DNS-rebinding protection). There is no
-filesystem access beyond listing video files inside the media directory.
+Threat model: a malicious web page open in the same browser as the simulator, or another local process.
+Controls:
+
+1. Loopback-only binding (enforced in ``__main__``) and a Host allow-list (DNS-rebinding protection).
+2. Exact browser-origin allow-list: ``http://127.0.0.1:<port>`` and ``http://localhost:<port>`` of this server,
+   plus development origins passed explicitly (``--dev-origin`` / ``MEDT_SIM_DEV_ORIGINS``). No CORS headers are
+   ever sent, so cross-origin pages cannot read responses or pass a preflight for custom headers.
+3. A per-process random control token (``secrets.token_urlsafe(32)``), generated at startup and never logged or
+   stored. It is required (``X-MEDT-Token``) on every state-changing request (POST/PATCH/PUT/DELETE) and on
+   WebSockets without a browser Origin. Browsers obtain it from ``GET /api/session-token``. That route only
+   answers requests whose Origin is allowed, or which carry ``Sec-Fetch-Site: same-origin`` and no foreign Origin.
+4. State-changing requests that carry an Origin header must use an allowed origin. A missing Origin is NOT
+   treated as trusted: the token is still required.
+5. WebSocket ``/ws/live``: an Origin header must be allowed; a request with no Origin needs the token header.
+   A foreign Origin is rejected before any data is sent.
+
+Non-browser clients (scripts): start the server with ``MEDT_SIM_TOKEN=<secret>`` in the environment to choose
+the token, then send it as ``X-MEDT-Token``. Prefer running the engine in-process (``scripts/benchmark.py``).
+
+Limitations: this relies on standard browser Origin / Sec-Fetch-* behaviour (Chromium, Firefox, Safari).
+A local process running as the same user can still read process memory or the environment; that is out of
+scope for a localhost engineering tool.
 """
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
+import os
+import secrets
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
-from fastapi import Body, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -20,11 +42,18 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import __version__, extensions
 from .contracts import SCHEMA_MODELS, EngineStatus, PerformanceSnapshot, SimulatorConfig
-from .engine import Engine
+from .engine import Engine, EngineBusy, StopTimeout
 from .sources import SourceError, list_media, media_dir, probe_webcams
+from .vision.geometry import GeometryError
+
+log = logging.getLogger("medt_sim.api")
 
 FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
-ALLOWED_HOSTS = ["127.0.0.1", "localhost", "testserver", "[::1]"]
+ALLOWED_HOSTS = ["127.0.0.1", "localhost", "[::1]", "testserver"]
+TOKEN_HEADER = "x-medt-token"
+MAX_BODY_BYTES = 64 * 1024
+DEFAULT_MAX_SUBSCRIBERS = 4
+UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 
 def _err(status: int, error: str, detail: Any = None) -> JSONResponse:
@@ -35,9 +64,20 @@ def _validation_detail(e: ValidationError) -> list[dict]:
     return [{"loc": list(x["loc"]), "msg": x["msg"], "type": x["type"]} for x in e.errors()]
 
 
-def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True) -> FastAPI:
+def default_origins(port: int) -> list[str]:
+    return [f"http://127.0.0.1:{port}", f"http://localhost:{port}"]
+
+
+def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, port: int = 8765,
+               dev_origins: Iterable[str] = (), token: Optional[str] = None,
+               max_subscribers: int = DEFAULT_MAX_SUBSCRIBERS) -> FastAPI:
     owned = engine is None
     engine = engine or Engine()
+    env_dev = [o.strip() for o in os.environ.get("MEDT_SIM_DEV_ORIGINS", "").split(",") if o.strip()]
+    allowed_origins = set(default_origins(port)) | set(dev_origins) | set(env_dev)
+    control_token = token or os.environ.get("MEDT_SIM_TOKEN") or secrets.token_urlsafe(32)
+    probe_lock = asyncio.Lock()
+    subscribers = {"n": 0}
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -47,11 +87,36 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True) -> 
 
     app = FastAPI(title="MED-T System Integration Simulator", version=__version__, lifespan=lifespan)
     app.state.engine = engine
+    app.state.allowed_origins = allowed_origins
+    app.state.control_token = control_token  # in memory only; never logged
+
+    @app.middleware("http")
+    async def guard(request: Request, call_next):
+        origin = request.headers.get("origin")
+        if origin is not None and origin not in allowed_origins:
+            return _err(403, "forbidden_origin", "this origin may not use the simulator API")
+        if request.method in UNSAFE_METHODS and request.url.path.startswith("/api/"):
+            if not secrets.compare_digest(request.headers.get(TOKEN_HEADER, ""), control_token):
+                return _err(403, "missing_or_invalid_token", "state-changing requests require the control token")
+            size = request.headers.get("content-length")
+            if size is not None and (not size.isdigit() or int(size) > MAX_BODY_BYTES):
+                return _err(413, "request_too_large", f"maximum request body is {MAX_BODY_BYTES} bytes")
+        return await call_next(request)
+
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
 
     @app.exception_handler(RequestValidationError)
     async def _req_validation(_: Request, exc: RequestValidationError):
         return _err(422, "invalid_request", [{"loc": list(e["loc"]), "msg": e["msg"]} for e in exc.errors()])
+
+    # ------------------------------------------------------------ auth
+    @app.get("/api/session-token")
+    def session_token(request: Request):
+        origin = request.headers.get("origin")
+        site = request.headers.get("sec-fetch-site")
+        if (origin is not None and origin in allowed_origins) or (origin is None and site == "same-origin"):
+            return JSONResponse({"token": control_token}, headers={"Cache-Control": "no-store"})
+        return _err(403, "forbidden", "token is only issued to the simulator's own pages")
 
     # ------------------------------------------------------------ status
     @app.get("/api/health")
@@ -85,37 +150,60 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True) -> 
     async def probe(max_index: int = 3):
         if not 0 <= max_index <= 8:
             return _err(422, "invalid_request", "max_index must be 0..8")
-        if engine.state in ("running", "paused") and engine.config.source.kind == "webcam":
+        s = engine.session
+        if s is not None and s.state in ("running", "paused") and s.config.source.kind == "webcam":
             return _err(409, "busy", "stop the webcam session before probing")
-        return {"cameras": await asyncio.to_thread(probe_webcams, max_index)}
+        if probe_lock.locked():
+            return _err(409, "busy", "a camera probe is already running")
+        async with probe_lock:
+            return {"cameras": await asyncio.to_thread(probe_webcams, max_index)}
 
     # ------------------------------------------------------------ config
     @app.get("/api/config", response_model=SimulatorConfig)
     def get_config():
         return engine.config
 
-    @app.patch("/api/config")
-    async def patch_config(patch: dict = Body(...)):
-        patch.pop("revision", None)
+    async def _guarded(fn, *args):
         try:
-            new = await asyncio.to_thread(engine.update_config, patch)
+            return await asyncio.to_thread(fn, *args), None
         except ValidationError as e:
-            return _err(422, "invalid_config", _validation_detail(e))
-        except (ValueError, SourceError) as e:
-            return _err(422, "invalid_config", str(e))
-        except Exception as e:  # source failed to (re)open
-            return _err(409, "apply_failed", str(e))
-        return new.model_dump()
+            return None, _err(422, "invalid_config", _validation_detail(e))
+        except GeometryError as e:
+            return None, _err(422, "invalid_geometry", str(e))
+        except SourceError as e:
+            return None, _err(409, "source_unavailable", str(e))
+        except EngineBusy as e:
+            return None, _err(409, "engine_busy", str(e))
+        except StopTimeout as e:
+            return None, _err(500, "stop_timeout", str(e))
+        except ValueError as e:
+            return None, _err(422, "invalid_config", str(e))
+        except RuntimeError as e:
+            return None, _err(409, "invalid_state", str(e))
+        except Exception:  # API-02: details stay in the local log
+            log.exception("unexpected error in %s", getattr(fn, "__name__", fn))
+            return None, _err(500, "internal_error", "unexpected error; see the server log")
+
+    @app.patch("/api/config")
+    async def patch_config(request: Request):
+        body = await request.body()
+        if len(body) > MAX_BODY_BYTES:  # also covers chunked bodies without Content-Length
+            return _err(413, "request_too_large", f"maximum request body is {MAX_BODY_BYTES} bytes")
+        try:
+            import json
+            patch = json.loads(body)
+        except Exception:
+            return _err(422, "invalid_request", "body must be a JSON object")
+        if not isinstance(patch, dict):
+            return _err(422, "invalid_request", "body must be a JSON object")
+        patch.pop("revision", None)
+        new, err = await _guarded(engine.update_config, patch)
+        return err or new.model_dump()
 
     # ----------------------------------------------------------- control
     async def _control(fn):
-        try:
-            await asyncio.to_thread(fn)
-        except SourceError as e:
-            return _err(409, "source_unavailable", str(e))
-        except RuntimeError as e:
-            return _err(409, "invalid_state", str(e))
-        return engine.status().model_dump()
+        _, err = await _guarded(fn)
+        return err or engine.status().model_dump()
 
     @app.post("/api/control/start")
     async def start():
@@ -141,30 +229,45 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True) -> 
     @app.websocket("/ws/live")
     async def live(ws: WebSocket):
         host = (ws.headers.get("host") or "").rsplit(":", 1)[0]
+        origin = ws.headers.get("origin")
         if host not in ALLOWED_HOSTS:
             await ws.close(code=1008)
             return
-        await ws.accept()
-        last_seq = -1
-
-        async def drain():  # detect client close without blocking the sender
-            with contextlib.suppress(WebSocketDisconnect, RuntimeError):
-                while True:
-                    await ws.receive_text()
-
-        reader = asyncio.create_task(drain())
+        if origin is not None:
+            if origin not in allowed_origins:
+                await ws.close(code=1008)  # foreign page: nothing is sent
+                return
+        elif not secrets.compare_digest(ws.headers.get(TOKEN_HEADER, ""), control_token):
+            await ws.close(code=1008)  # non-browser client without the token
+            return
+        if subscribers["n"] >= max_subscribers:
+            await ws.close(code=1013)  # try again later
+            return
+        subscribers["n"] += 1
         try:
-            while not reader.done():
-                seq, text = engine.latest_message()
-                if seq != last_seq and text:
-                    last_seq = seq
-                    await ws.send_text(text)  # a slow client only delays its own loop
-                else:
-                    await asyncio.sleep(0.02)
-        except (WebSocketDisconnect, RuntimeError):
-            pass
+            await ws.accept()
+            last_seq = -1
+
+            async def drain():  # detect client close without blocking the sender
+                with contextlib.suppress(WebSocketDisconnect, RuntimeError):
+                    while True:
+                        await ws.receive_text()
+
+            reader = asyncio.create_task(drain())
+            try:
+                while not reader.done():
+                    seq, text = engine.latest_message()
+                    if seq != last_seq and text:
+                        last_seq = seq
+                        await ws.send_text(text)  # a slow client only delays its own loop
+                    else:
+                        await asyncio.sleep(0.02)
+            except (WebSocketDisconnect, RuntimeError):
+                pass
+            finally:
+                reader.cancel()
         finally:
-            reader.cancel()
+            subscribers["n"] -= 1
 
     # ---------------------------------------------------------- frontend
     if serve_frontend and FRONTEND_DIST.is_dir():

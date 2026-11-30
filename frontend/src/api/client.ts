@@ -34,19 +34,51 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+/**
+ * API-01: state-changing requests carry the per-process control token in `X-MEDT-Token`.
+ * The token is fetched from the backend (only served to this app's own origin), kept in memory only,
+ * and refreshed once if the backend restarted (403 missing_or_invalid_token).
+ */
+let tokenPromise: Promise<string> | null = null;
+
+export function resetToken() {
+  tokenPromise = null;
+}
+
+async function getToken(): Promise<string> {
+  if (!tokenPromise) {
+    tokenPromise = (async () => {
+      const res = await fetch("/api/session-token", { credentials: "same-origin" });
+      if (!res.ok) throw new ApiError(res.status, "token_unavailable", "could not obtain the control token");
+      return ((await res.json()) as { token: string }).token;
+    })().catch((e) => {
+      tokenPromise = null;
+      throw e;
+    });
+  }
+  return tokenPromise;
+}
+
+async function request<T>(method: string, path: string, body?: unknown, retry = true): Promise<T> {
+  const mutating = method !== "GET";
   let res: Response;
   try {
-    res = await fetch(path, {
-      method,
-      headers: body === undefined ? undefined : { "Content-Type": "application/json" },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-  } catch {
+    const headers: Record<string, string> = {};
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    if (mutating) headers["X-MEDT-Token"] = await getToken();
+    res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  } catch (e) {
+    if (e instanceof ApiError) throw e;
     throw new ApiError(0, "backend_unreachable", "Backend is not reachable");
   }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new ApiError(res.status, data.error ?? "http_error", data.detail ?? res.statusText);
+  if (!res.ok) {
+    if (mutating && retry && res.status === 403 && data.error === "missing_or_invalid_token") {
+      resetToken();
+      return request<T>(method, path, body, false);
+    }
+    throw new ApiError(res.status, data.error ?? "http_error", data.detail ?? res.statusText);
+  }
   return data as T;
 }
 
