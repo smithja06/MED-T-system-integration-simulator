@@ -19,7 +19,8 @@ def test_benchmark_runner_report_is_consistent(tmp_path):
     assert a["captured"] == a["completed"] + a["superseded"] + a["discarded"] + a["failed"] + a["queued"] + a["in_flight"]
     tp = rep["throughput"]
     assert 1.5 < rep["window"]["duration_s"] < 3.5
-    assert tp["capture_fps"] == round(tp["captured"] / rep["window"]["duration_s"], 3)
+    # duration_s is rounded to 4 dp in the report, so recompute with a tolerance
+    assert abs(tp["capture_fps"] - tp["captured"] / rep["window"]["duration_s"]) < 0.01
     assert rep["latency_ms_after_warmup"]["total"]["n"] == tp["completed"]
     assert rep["measurement_class"] == "desktop_measured" and rep["host"]["opencv"]
     lines = ev.read_text().splitlines()
