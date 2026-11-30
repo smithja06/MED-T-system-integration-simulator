@@ -1,0 +1,20 @@
+import { defineConfig } from "@playwright/test";
+
+const port = Number(process.env.MEDT_SIM_E2E_PORT ?? 8799);
+const python = process.env.MEDT_SIM_PYTHON ?? (process.platform === "win32" ? String.raw`.venv\Scripts\python.exe` : ".venv/bin/python");
+
+/** Browser tests against the REAL backend serving the production build (run `npm run build` first). */
+export default defineConfig({
+  testDir: "e2e",
+  timeout: 60_000,
+  workers: 1,
+  use: { baseURL: `http://127.0.0.1:${port}`, viewport: { width: 1600, height: 1000 } },
+  webServer: {
+    command: `${python} -m medt_sim --port ${port}`,
+    cwd: "..",
+    env: { PYTHONPATH: "backend" },
+    url: `http://127.0.0.1:${port}/api/health`,
+    reuseExistingServer: false,
+    timeout: 60_000,
+  },
+});

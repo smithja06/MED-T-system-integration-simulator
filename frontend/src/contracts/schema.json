@@ -1,0 +1,1738 @@
+{
+  "$defs": {
+    "Bounds": {
+      "additionalProperties": false,
+      "description": "Half-open pixel bounds [x0, x1) x [y0, y1) in processed-image coordinates.",
+      "properties": {
+        "x0": {
+          "title": "X0",
+          "type": "integer"
+        },
+        "x1": {
+          "title": "X1",
+          "type": "integer"
+        },
+        "y0": {
+          "title": "Y0",
+          "type": "integer"
+        },
+        "y1": {
+          "title": "Y1",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "x0",
+        "y0",
+        "x1",
+        "y1"
+      ],
+      "title": "Bounds",
+      "type": "object"
+    },
+    "CombinedOutput": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "notes": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Notes",
+          "type": "array"
+        },
+        "per_patch": {
+          "additionalProperties": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "array"
+          },
+          "default": {},
+          "title": "Per Patch",
+          "type": "object"
+        },
+        "strategy": {
+          "title": "Strategy",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "strategy",
+        "version",
+        "label",
+        "per_patch",
+        "notes"
+      ],
+      "title": "CombinedOutput",
+      "type": "object"
+    },
+    "CompensationConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "max_global_shift_px": {
+          "default": 100.0,
+          "description": "Simulator plausibility check on the predicted global flow",
+          "exclusiveMinimum": 0,
+          "title": "Max Global Shift Px",
+          "type": "number"
+        },
+        "min_good_matches": {
+          "default": 8,
+          "description": "Reference 8",
+          "maximum": 1000,
+          "minimum": 4,
+          "title": "Min Good Matches",
+          "type": "integer"
+        },
+        "min_inlier_ratio": {
+          "default": 0.3,
+          "description": "Simulator plausibility check",
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Min Inlier Ratio",
+          "type": "number"
+        },
+        "mode": {
+          "default": "none",
+          "enum": [
+            "none",
+            "homography_orb"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "orb_features": {
+          "default": 1000,
+          "description": "Reference 1000",
+          "maximum": 10000,
+          "minimum": 50,
+          "title": "Orb Features",
+          "type": "integer"
+        },
+        "ransac_threshold_px": {
+          "default": 3.0,
+          "description": "Reference 3.0",
+          "exclusiveMinimum": 0,
+          "maximum": 50,
+          "title": "Ransac Threshold Px",
+          "type": "number"
+        }
+      },
+      "required": [
+        "mode",
+        "orb_features",
+        "min_good_matches",
+        "ransac_threshold_px",
+        "min_inlier_ratio",
+        "max_global_shift_px"
+      ],
+      "title": "CompensationConfig",
+      "type": "object"
+    },
+    "CompensationInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "good_matches": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Good Matches"
+        },
+        "inlier_ratio": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Inlier Ratio"
+        },
+        "inliers": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Inliers"
+        },
+        "label": {
+          "default": "Experimental (production-derived ORB+RANSAC homography from DIS_SubtractRotation.py)",
+          "title": "Label",
+          "type": "string"
+        },
+        "max_global_shift_px": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Global Shift Px"
+        },
+        "mode": {
+          "enum": [
+            "none",
+            "homography_orb"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "disabled",
+            "ok",
+            "no_history",
+            "insufficient_features",
+            "estimation_failed",
+            "implausible"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mode",
+        "status",
+        "good_matches",
+        "inliers",
+        "inlier_ratio",
+        "max_global_shift_px",
+        "label"
+      ],
+      "title": "CompensationInfo",
+      "type": "object"
+    },
+    "EdgeConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "canny_high": {
+          "default": 150,
+          "description": "Reference default 150",
+          "maximum": 1000,
+          "minimum": 1,
+          "title": "Canny High",
+          "type": "integer"
+        },
+        "canny_low": {
+          "default": 60,
+          "description": "Reference default 60",
+          "maximum": 1000,
+          "minimum": 0,
+          "title": "Canny Low",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "canny_low",
+        "canny_high"
+      ],
+      "title": "EdgeConfig",
+      "type": "object"
+    },
+    "EngineStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "captured_frames": {
+          "title": "Captured Frames",
+          "type": "integer"
+        },
+        "config_revision": {
+          "title": "Config Revision",
+          "type": "integer"
+        },
+        "dropped_frames": {
+          "title": "Dropped Frames",
+          "type": "integer"
+        },
+        "epoch_wall_time": {
+          "title": "Epoch Wall Time",
+          "type": "number"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Error"
+        },
+        "processed_frames": {
+          "title": "Processed Frames",
+          "type": "integer"
+        },
+        "session_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Session Id"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SourceInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "enum": [
+            "idle",
+            "running",
+            "paused",
+            "ended",
+            "error"
+          ],
+          "title": "State",
+          "type": "string"
+        }
+      },
+      "required": [
+        "state",
+        "session_id",
+        "error",
+        "source",
+        "config_revision",
+        "epoch_wall_time",
+        "captured_frames",
+        "processed_frames",
+        "dropped_frames"
+      ],
+      "title": "EngineStatus",
+      "type": "object"
+    },
+    "ErrorResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "detail": {
+          "default": null,
+          "title": "Detail"
+        },
+        "error": {
+          "title": "Error",
+          "type": "string"
+        }
+      },
+      "required": [
+        "error",
+        "detail"
+      ],
+      "title": "ErrorResponse",
+      "type": "object"
+    },
+    "FeatureFrame": {
+      "additionalProperties": false,
+      "properties": {
+        "capture_ns": {
+          "title": "Capture Ns",
+          "type": "integer"
+        },
+        "combined": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CombinedOutput"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "compensation": {
+          "$ref": "#/$defs/CompensationInfo"
+        },
+        "config_revision": {
+          "title": "Config Revision",
+          "type": "integer"
+        },
+        "flow_interval": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FlowInterval"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "flow_reset_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Why this frame has no flow history, if so",
+          "title": "Flow Reset Reason"
+        },
+        "frame_id": {
+          "title": "Frame Id",
+          "type": "integer"
+        },
+        "grid_cols": {
+          "title": "Grid Cols",
+          "type": "integer"
+        },
+        "grid_mode": {
+          "enum": [
+            "6x4",
+            "4x4"
+          ],
+          "title": "Grid Mode",
+          "type": "string"
+        },
+        "grid_rows": {
+          "title": "Grid Rows",
+          "type": "integer"
+        },
+        "normalization": {
+          "$ref": "#/$defs/FeatureNormalization",
+          "default": {
+            "edge_range": [
+              0.0,
+              1.0
+            ],
+            "edge_unit": "fraction (edge pixels / valid pixels)",
+            "motion_display_full_scale_px": 20.0,
+            "motion_unit": "px per processed-frame pair"
+          }
+        },
+        "patches": {
+          "items": {
+            "$ref": "#/$defs/PatchFeature"
+          },
+          "title": "Patches",
+          "type": "array"
+        },
+        "processed_size": {
+          "$ref": "#/$defs/Size"
+        },
+        "processing_end_ns": {
+          "title": "Processing End Ns",
+          "type": "integer"
+        },
+        "processing_start_ns": {
+          "title": "Processing Start Ns",
+          "type": "integer"
+        },
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "source_frame_index": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Source Frame Index"
+        },
+        "source_kind": {
+          "title": "Source Kind",
+          "type": "string"
+        },
+        "source_size": {
+          "$ref": "#/$defs/Size"
+        },
+        "source_time_s": {
+          "title": "Source Time S",
+          "type": "number"
+        },
+        "stage_ms": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "title": "Stage Ms",
+          "type": "object"
+        },
+        "valid_region": {
+          "$ref": "#/$defs/Bounds"
+        }
+      },
+      "required": [
+        "frame_id",
+        "session_id",
+        "config_revision",
+        "source_kind",
+        "source_frame_index",
+        "source_time_s",
+        "capture_ns",
+        "processing_start_ns",
+        "processing_end_ns",
+        "source_size",
+        "processed_size",
+        "valid_region",
+        "grid_mode",
+        "grid_rows",
+        "grid_cols",
+        "flow_interval",
+        "flow_reset_reason",
+        "compensation",
+        "normalization",
+        "stage_ms",
+        "patches",
+        "combined"
+      ],
+      "title": "FeatureFrame",
+      "type": "object"
+    },
+    "FeatureNormalization": {
+      "additionalProperties": false,
+      "properties": {
+        "edge_range": {
+          "default": [
+            0.0,
+            1.0
+          ],
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Edge Range",
+          "type": "array"
+        },
+        "edge_unit": {
+          "default": "fraction (edge pixels / valid pixels)",
+          "title": "Edge Unit",
+          "type": "string"
+        },
+        "motion_display_full_scale_px": {
+          "default": 20.0,
+          "description": "Reference MAX_RELATIVE_MOTION_PX (display only)",
+          "title": "Motion Display Full Scale Px",
+          "type": "number"
+        },
+        "motion_unit": {
+          "default": "px per processed-frame pair",
+          "title": "Motion Unit",
+          "type": "string"
+        }
+      },
+      "required": [
+        "edge_unit",
+        "edge_range",
+        "motion_unit",
+        "motion_display_full_scale_px"
+      ],
+      "title": "FeatureNormalization",
+      "type": "object"
+    },
+    "FlowConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "max_frame_gap_s": {
+          "default": 0.5,
+          "description": "If source time between frames exceeds this, flow history is reset.",
+          "exclusiveMinimum": 0,
+          "maximum": 10,
+          "title": "Max Frame Gap S",
+          "type": "number"
+        },
+        "preset": {
+          "default": "ultrafast",
+          "description": "Reference: ULTRAFAST",
+          "enum": [
+            "ultrafast",
+            "fast",
+            "medium"
+          ],
+          "title": "Preset",
+          "type": "string"
+        }
+      },
+      "required": [
+        "preset",
+        "max_frame_gap_s"
+      ],
+      "title": "FlowConfig",
+      "type": "object"
+    },
+    "FlowInterval": {
+      "additionalProperties": false,
+      "properties": {
+        "dt_s": {
+          "description": "Source-time interval between the two frames",
+          "title": "Dt S",
+          "type": "number"
+        },
+        "frame_gap": {
+          "description": "Source frame index difference; >1 means frames were skipped",
+          "title": "Frame Gap",
+          "type": "integer"
+        },
+        "prev_frame_id": {
+          "title": "Prev Frame Id",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "prev_frame_id",
+        "frame_gap",
+        "dt_s"
+      ],
+      "title": "FlowInterval",
+      "type": "object"
+    },
+    "FlowVectors": {
+      "additionalProperties": false,
+      "description": "Subsampled flow for canvas drawing: flat [x, y, dx, dy, ...] in processed px.",
+      "properties": {
+        "data": {
+          "items": {
+            "type": "number"
+          },
+          "title": "Data",
+          "type": "array"
+        },
+        "spacing_px": {
+          "title": "Spacing Px",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "spacing_px",
+        "data"
+      ],
+      "title": "FlowVectors",
+      "type": "object"
+    },
+    "GridConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "default": "6x4",
+          "enum": [
+            "6x4",
+            "4x4"
+          ],
+          "title": "Mode",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "title": "GridConfig",
+      "type": "object"
+    },
+    "LiveMessage": {
+      "additionalProperties": false,
+      "properties": {
+        "features": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FeatureFrame"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "flow_comp": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FlowVectors"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "flow_raw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FlowVectors"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "images": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "view name -> base64 JPEG",
+          "title": "Images",
+          "type": "object"
+        },
+        "performance": {
+          "$ref": "#/$defs/PerformanceSnapshot"
+        },
+        "status": {
+          "$ref": "#/$defs/EngineStatus"
+        },
+        "type": {
+          "const": "live",
+          "default": "live",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "status",
+        "features",
+        "performance",
+        "images",
+        "flow_raw",
+        "flow_comp"
+      ],
+      "title": "LiveMessage",
+      "type": "object"
+    },
+    "MeasurementProvenance": {
+      "additionalProperties": false,
+      "properties": {
+        "host_cpu": {
+          "title": "Host Cpu",
+          "type": "string"
+        },
+        "host_platform": {
+          "title": "Host Platform",
+          "type": "string"
+        },
+        "logical_cpus": {
+          "title": "Logical Cpus",
+          "type": "integer"
+        },
+        "measurement_class": {
+          "const": "desktop_measured",
+          "default": "desktop_measured",
+          "title": "Measurement Class",
+          "type": "string"
+        },
+        "note": {
+          "title": "Note",
+          "type": "string"
+        },
+        "opencv": {
+          "title": "Opencv",
+          "type": "string"
+        },
+        "opencv_threads": {
+          "title": "Opencv Threads",
+          "type": "integer"
+        },
+        "python": {
+          "title": "Python",
+          "type": "string"
+        }
+      },
+      "required": [
+        "measurement_class",
+        "host_platform",
+        "host_cpu",
+        "logical_cpus",
+        "python",
+        "opencv",
+        "opencv_threads",
+        "note"
+      ],
+      "title": "MeasurementProvenance",
+      "type": "object"
+    },
+    "PatchFeature": {
+      "additionalProperties": false,
+      "properties": {
+        "bounds": {
+          "$ref": "#/$defs/Bounds"
+        },
+        "col": {
+          "title": "Col",
+          "type": "integer"
+        },
+        "edge_density": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Edge pixels / valid pixels, 0..1",
+          "title": "Edge Density"
+        },
+        "edge_valid": {
+          "title": "Edge Valid",
+          "type": "boolean"
+        },
+        "mean_dx_px": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mean Dx Px"
+        },
+        "mean_dy_px": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mean Dy Px"
+        },
+        "motion_comp_px": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Mean |residual flow| after compensation",
+          "title": "Motion Comp Px"
+        },
+        "motion_comp_valid": {
+          "title": "Motion Comp Valid",
+          "type": "boolean"
+        },
+        "motion_raw_px": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Mean |flow|, px per processed-frame pair",
+          "title": "Motion Raw Px"
+        },
+        "motion_raw_px_per_s": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "motion_raw_px / flow interval dt_s",
+          "title": "Motion Raw Px Per S"
+        },
+        "motion_valid": {
+          "title": "Motion Valid",
+          "type": "boolean"
+        },
+        "patch_id": {
+          "title": "Patch Id",
+          "type": "integer"
+        },
+        "row": {
+          "title": "Row",
+          "type": "integer"
+        },
+        "valid_pixels": {
+          "title": "Valid Pixels",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "patch_id",
+        "row",
+        "col",
+        "bounds",
+        "valid_pixels",
+        "edge_density",
+        "motion_raw_px",
+        "motion_raw_px_per_s",
+        "mean_dx_px",
+        "mean_dy_px",
+        "motion_comp_px",
+        "edge_valid",
+        "motion_valid",
+        "motion_comp_valid"
+      ],
+      "title": "PatchFeature",
+      "type": "object"
+    },
+    "PerformanceSnapshot": {
+      "additionalProperties": false,
+      "properties": {
+        "capture_fps": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Capture Fps"
+        },
+        "captured_frames": {
+          "title": "Captured Frames",
+          "type": "integer"
+        },
+        "dropped_by_reason": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Dropped By Reason",
+          "type": "object"
+        },
+        "dropped_frames": {
+          "title": "Dropped Frames",
+          "type": "integer"
+        },
+        "frame_age_ms_at_processing": {
+          "$ref": "#/$defs/StatSummary"
+        },
+        "frame_age_ms_at_publish": {
+          "$ref": "#/$defs/StatSummary"
+        },
+        "hardware_profile": {
+          "enum": [
+            "desktop_host",
+            "cm4_1gb"
+          ],
+          "title": "Hardware Profile",
+          "type": "string"
+        },
+        "hardware_profile_note": {
+          "title": "Hardware Profile Note",
+          "type": "string"
+        },
+        "process_cpu_percent": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Process Cpu Percent"
+        },
+        "process_rss_mb": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Process Rss Mb"
+        },
+        "processed_frames": {
+          "title": "Processed Frames",
+          "type": "integer"
+        },
+        "processing_fps": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Processing Fps"
+        },
+        "provenance": {
+          "$ref": "#/$defs/MeasurementProvenance"
+        },
+        "publish_fps": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Publish Fps"
+        },
+        "queue_capacity": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Queue Capacity",
+          "type": "object"
+        },
+        "queue_occupancy": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Queue Occupancy",
+          "type": "object"
+        },
+        "stage_ms": {
+          "additionalProperties": {
+            "$ref": "#/$defs/StatSummary"
+          },
+          "title": "Stage Ms",
+          "type": "object"
+        },
+        "window_s": {
+          "title": "Window S",
+          "type": "number"
+        }
+      },
+      "required": [
+        "window_s",
+        "capture_fps",
+        "processing_fps",
+        "publish_fps",
+        "stage_ms",
+        "frame_age_ms_at_processing",
+        "frame_age_ms_at_publish",
+        "captured_frames",
+        "processed_frames",
+        "dropped_frames",
+        "dropped_by_reason",
+        "queue_occupancy",
+        "queue_capacity",
+        "process_cpu_percent",
+        "process_rss_mb",
+        "provenance",
+        "hardware_profile",
+        "hardware_profile_note"
+      ],
+      "title": "PerformanceSnapshot",
+      "type": "object"
+    },
+    "PreprocessingConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "mirror_horizontal": {
+          "default": false,
+          "description": "Compatibility only (main edge pipeline mirrors). Canonical coordinates are unmirrored.",
+          "title": "Mirror Horizontal",
+          "type": "boolean"
+        },
+        "process_height": {
+          "default": 426,
+          "description": "Used only by reference_stretch.",
+          "maximum": 1920,
+          "minimum": 64,
+          "title": "Process Height",
+          "type": "integer"
+        },
+        "process_width": {
+          "default": 320,
+          "maximum": 1920,
+          "minimum": 64,
+          "title": "Process Width",
+          "type": "integer"
+        },
+        "resize_mode": {
+          "default": "preserve_aspect",
+          "description": "preserve_aspect: scale to process_width, height from aspect (no padding, no crop). reference_stretch: compatibility mode, stretch to process_width x process_height like DIS.py.",
+          "enum": [
+            "preserve_aspect",
+            "reference_stretch"
+          ],
+          "title": "Resize Mode",
+          "type": "string"
+        },
+        "rotation_deg": {
+          "default": 0,
+          "enum": [
+            0,
+            90,
+            180,
+            270
+          ],
+          "title": "Rotation Deg",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "resize_mode",
+        "process_width",
+        "process_height",
+        "rotation_deg",
+        "mirror_horizontal"
+      ],
+      "title": "PreprocessingConfig",
+      "type": "object"
+    },
+    "ProcessingConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "max_fps": {
+          "default": 0.0,
+          "description": "0 = unlimited",
+          "maximum": 240,
+          "minimum": 0,
+          "title": "Max Fps",
+          "type": "number"
+        }
+      },
+      "required": [
+        "max_fps"
+      ],
+      "title": "ProcessingConfig",
+      "type": "object"
+    },
+    "SimulatorConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "combined_strategy": {
+          "default": "none",
+          "description": "Name of a registered CombinedStrategy, or 'none'.",
+          "title": "Combined Strategy",
+          "type": "string"
+        },
+        "compensation": {
+          "$ref": "#/$defs/CompensationConfig",
+          "default": {
+            "max_global_shift_px": 100.0,
+            "min_good_matches": 8,
+            "min_inlier_ratio": 0.3,
+            "mode": "none",
+            "orb_features": 1000,
+            "ransac_threshold_px": 3.0
+          }
+        },
+        "edge": {
+          "$ref": "#/$defs/EdgeConfig",
+          "default": {
+            "canny_high": 150,
+            "canny_low": 60
+          }
+        },
+        "flow": {
+          "$ref": "#/$defs/FlowConfig",
+          "default": {
+            "max_frame_gap_s": 0.5,
+            "preset": "ultrafast"
+          }
+        },
+        "grid": {
+          "$ref": "#/$defs/GridConfig",
+          "default": {
+            "mode": "6x4"
+          }
+        },
+        "hardware_profile": {
+          "default": "desktop_host",
+          "enum": [
+            "desktop_host",
+            "cm4_1gb"
+          ],
+          "title": "Hardware Profile",
+          "type": "string"
+        },
+        "preprocessing": {
+          "$ref": "#/$defs/PreprocessingConfig",
+          "default": {
+            "mirror_horizontal": false,
+            "process_height": 426,
+            "process_width": 320,
+            "resize_mode": "preserve_aspect",
+            "rotation_deg": 0
+          }
+        },
+        "processing": {
+          "$ref": "#/$defs/ProcessingConfig",
+          "default": {
+            "max_fps": 0.0
+          }
+        },
+        "revision": {
+          "default": 0,
+          "description": "Server-assigned; increments on every accepted change.",
+          "title": "Revision",
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/SourceConfig",
+          "default": {
+            "kind": "synthetic",
+            "playback": "realtime",
+            "synthetic": {
+              "fps": 30.0,
+              "frame_count": null,
+              "height": 480,
+              "scene": "global_translation",
+              "seed": 1234,
+              "speed_px_per_frame": 2.0,
+              "width": 640
+            },
+            "video": {
+              "file": null,
+              "loop": false
+            },
+            "webcam": {
+              "backend": "auto",
+              "device_index": 0,
+              "fps": 30.0,
+              "height": 480,
+              "width": 640
+            }
+          }
+        },
+        "visualization": {
+          "$ref": "#/$defs/VisualizationConfig",
+          "default": {
+            "flow_vector_spacing_px": 12,
+            "jpeg_quality": 70,
+            "preview_fps": 10.0,
+            "send_images": true
+          }
+        }
+      },
+      "required": [
+        "revision",
+        "source",
+        "preprocessing",
+        "grid",
+        "edge",
+        "flow",
+        "compensation",
+        "processing",
+        "visualization",
+        "hardware_profile",
+        "combined_strategy"
+      ],
+      "title": "SimulatorConfig",
+      "type": "object"
+    },
+    "Size": {
+      "additionalProperties": false,
+      "properties": {
+        "height": {
+          "title": "Height",
+          "type": "integer"
+        },
+        "width": {
+          "title": "Width",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "width",
+        "height"
+      ],
+      "title": "Size",
+      "type": "object"
+    },
+    "SourceConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "default": "synthetic",
+          "enum": [
+            "synthetic",
+            "video",
+            "webcam"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "playback": {
+          "default": "realtime",
+          "description": "Applies to synthetic and video sources.",
+          "enum": [
+            "realtime",
+            "every_frame"
+          ],
+          "title": "Playback",
+          "type": "string"
+        },
+        "synthetic": {
+          "$ref": "#/$defs/SyntheticSourceConfig",
+          "default": {
+            "fps": 30.0,
+            "frame_count": null,
+            "height": 480,
+            "scene": "global_translation",
+            "seed": 1234,
+            "speed_px_per_frame": 2.0,
+            "width": 640
+          }
+        },
+        "video": {
+          "$ref": "#/$defs/VideoSourceConfig",
+          "default": {
+            "file": null,
+            "loop": false
+          }
+        },
+        "webcam": {
+          "$ref": "#/$defs/WebcamSourceConfig",
+          "default": {
+            "backend": "auto",
+            "device_index": 0,
+            "fps": 30.0,
+            "height": 480,
+            "width": 640
+          }
+        }
+      },
+      "required": [
+        "kind",
+        "playback",
+        "synthetic",
+        "video",
+        "webcam"
+      ],
+      "title": "SourceConfig",
+      "type": "object"
+    },
+    "SourceInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "fps": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fps"
+        },
+        "frame_count": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Frame Count"
+        },
+        "height": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Height"
+        },
+        "kind": {
+          "title": "Kind",
+          "type": "string"
+        },
+        "position": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Position"
+        },
+        "width": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Width"
+        }
+      },
+      "required": [
+        "kind",
+        "description",
+        "width",
+        "height",
+        "fps",
+        "frame_count",
+        "position"
+      ],
+      "title": "SourceInfo",
+      "type": "object"
+    },
+    "StatSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "count": {
+          "title": "Count",
+          "type": "integer"
+        },
+        "last": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Last"
+        },
+        "max": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Max"
+        },
+        "mean": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Mean"
+        },
+        "p50": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "P50"
+        },
+        "p95": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "P95"
+        },
+        "p99": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "P99"
+        }
+      },
+      "required": [
+        "count",
+        "last",
+        "mean",
+        "p50",
+        "p95",
+        "p99",
+        "max"
+      ],
+      "title": "StatSummary",
+      "type": "object"
+    },
+    "SyntheticSourceConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "fps": {
+          "default": 30.0,
+          "exclusiveMinimum": 0,
+          "maximum": 240,
+          "title": "Fps",
+          "type": "number"
+        },
+        "frame_count": {
+          "anyOf": [
+            {
+              "minimum": 2,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "None = endless",
+          "title": "Frame Count"
+        },
+        "height": {
+          "default": 480,
+          "maximum": 1920,
+          "minimum": 64,
+          "title": "Height",
+          "type": "integer"
+        },
+        "scene": {
+          "default": "global_translation",
+          "enum": [
+            "uniform",
+            "static_shapes",
+            "translating_object",
+            "global_translation"
+          ],
+          "title": "Scene",
+          "type": "string"
+        },
+        "seed": {
+          "default": 1234,
+          "minimum": 0,
+          "title": "Seed",
+          "type": "integer"
+        },
+        "speed_px_per_frame": {
+          "default": 2.0,
+          "maximum": 64,
+          "minimum": -64,
+          "title": "Speed Px Per Frame",
+          "type": "number"
+        },
+        "width": {
+          "default": 640,
+          "maximum": 1920,
+          "minimum": 64,
+          "title": "Width",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "scene",
+        "width",
+        "height",
+        "fps",
+        "speed_px_per_frame",
+        "seed",
+        "frame_count"
+      ],
+      "title": "SyntheticSourceConfig",
+      "type": "object"
+    },
+    "VideoSourceConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "File name inside the media directory (no paths).",
+          "title": "File"
+        },
+        "loop": {
+          "default": false,
+          "title": "Loop",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "file",
+        "loop"
+      ],
+      "title": "VideoSourceConfig",
+      "type": "object"
+    },
+    "VisualizationConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "flow_vector_spacing_px": {
+          "default": 12,
+          "description": "Reference FLOW_VECTOR_SPACING 12",
+          "maximum": 64,
+          "minimum": 4,
+          "title": "Flow Vector Spacing Px",
+          "type": "integer"
+        },
+        "jpeg_quality": {
+          "default": 70,
+          "maximum": 95,
+          "minimum": 20,
+          "title": "Jpeg Quality",
+          "type": "integer"
+        },
+        "preview_fps": {
+          "default": 10.0,
+          "maximum": 30,
+          "minimum": 1,
+          "title": "Preview Fps",
+          "type": "number"
+        },
+        "send_images": {
+          "default": true,
+          "title": "Send Images",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "preview_fps",
+        "jpeg_quality",
+        "flow_vector_spacing_px",
+        "send_images"
+      ],
+      "title": "VisualizationConfig",
+      "type": "object"
+    },
+    "WebcamSourceConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "backend": {
+          "default": "auto",
+          "enum": [
+            "auto",
+            "dshow",
+            "msmf",
+            "v4l2"
+          ],
+          "title": "Backend",
+          "type": "string"
+        },
+        "device_index": {
+          "default": 0,
+          "maximum": 16,
+          "minimum": 0,
+          "title": "Device Index",
+          "type": "integer"
+        },
+        "fps": {
+          "default": 30.0,
+          "exclusiveMinimum": 0,
+          "maximum": 120,
+          "title": "Fps",
+          "type": "number"
+        },
+        "height": {
+          "default": 480,
+          "maximum": 2160,
+          "minimum": 120,
+          "title": "Height",
+          "type": "integer"
+        },
+        "width": {
+          "default": 640,
+          "maximum": 3840,
+          "minimum": 160,
+          "title": "Width",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "device_index",
+        "width",
+        "height",
+        "fps",
+        "backend"
+      ],
+      "title": "WebcamSourceConfig",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "EngineStatus": {
+      "$ref": "#/$defs/EngineStatus"
+    },
+    "ErrorResponse": {
+      "$ref": "#/$defs/ErrorResponse"
+    },
+    "FeatureFrame": {
+      "$ref": "#/$defs/FeatureFrame"
+    },
+    "LiveMessage": {
+      "$ref": "#/$defs/LiveMessage"
+    },
+    "PerformanceSnapshot": {
+      "$ref": "#/$defs/PerformanceSnapshot"
+    },
+    "SimulatorConfig": {
+      "$ref": "#/$defs/SimulatorConfig"
+    }
+  },
+  "title": "MedtSimContracts",
+  "type": "object"
+}
