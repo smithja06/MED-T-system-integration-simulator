@@ -14,3 +14,10 @@
 
 **Consequences.**
 - The team's implementation, a future one by the project lead, or experimental strategies can be added without changing the engine (see `combined-pipeline-integration.md`).
+
+**Phase 2.1 amendment (EXT-01):**
+- Strategy inputs are a deep-copied `FeatureFrame` plus read-only array views.
+- Output is validated: per-patch length equals the active grid, and values are finite or `None`. Failures are reported in `FeatureFrame.combined_error`; the features stay valid.
+- The strategy instance persists across unrelated config changes and receives an optional `reset(reason)` on continuity breaks.
+- Its time is included in `stage_ms.total`.
+- The frontend does not render `CombinedOutput` yet. A renderer will follow when the team's output schema is known.

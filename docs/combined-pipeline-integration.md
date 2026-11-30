@@ -33,11 +33,18 @@ At frame level it also carries:
 
 ```python
 from medt_sim.extensions import StrategyInputs
-inputs.features       # FeatureFrame (read-only; do not mutate)
-inputs.gray           # np.ndarray uint8 HxW: the exact grayscale both extractors used
-inputs.flow           # np.ndarray float32 HxWx2 raw DIS flow, or None (no history)
-inputs.residual_flow  # np.ndarray float32 HxWx2 compensated flow, or None
+inputs.features       # FeatureFrame: a deep copy owned by this call (mutations do not reach the engine)
+inputs.gray           # read-only np.ndarray uint8 HxW: the exact grayscale both extractors used
+inputs.flow           # read-only np.ndarray float32 HxWx2 raw DIS flow, or None (no history)
+inputs.residual_flow  # read-only np.ndarray float32 HxWx2 compensated flow, or None
 ```
+
+The arrays are read-only views (`flags.writeable == False`); writing raises `ValueError`. Copy them if you need scratch space.
+
+**Lifetime (Phase 2.1):**
+- One instance per engine session.
+- It is re-created only when `combined_strategy` changes, so state survives unrelated config changes such as thresholds or grid.
+- If the strategy defines `reset(reason: str)`, it is called whenever optical-flow continuity breaks: pause/resume of a webcam, video loop, preprocessing or flow change, or a frame gap.
 
 ## 3. Output contract
 
@@ -51,8 +58,11 @@ CombinedOutput(
 )
 ```
 
-- Lists are in `patch_id` order.
-- Use `None` for unavailable values.
+- Lists are in `patch_id` order. **Each list must have exactly one entry per active patch** (24 on 6×4, 16 on 4×4).
+- Values must be finite floats or `None` for unavailable values.
+- Invalid output (wrong length, NaN or inf, wrong type), or an exception, is dropped and reported in `FeatureFrame.combined_error`. The independent features are unaffected.
+- Strategy time is reported as `stage_ms.combined_strategy` and is **included** in `stage_ms.total`.
+- The frontend does **not** render `CombinedOutput` yet. It is available on `/ws/live` and in tests. A renderer will be added when the team's output schema is known.
 - Do **not** encode wire-protocol states here. Classification into V1 nibbles or any new protocol version is a Phase 4 contract (`system-contracts.md` §5-6, ADR-0009).
 
 ## 4. Where to put it

@@ -7,4 +7,6 @@ Follow `AGENTS.md`. It is the shared guidance for all agents in this repository.
 - Production-derived code goes only in `backend/medt_sim/vision/reference/`, with headers, a `PROVENANCE.md` entry and reference-compat tests.
 - Edge density and DIS are independent extractors. Combined logic goes through `CombinedStrategy`. No classification before Phase 4.
 - Never fabricate measurements. The CM4 profile is a label only.
-- Start with the latest `docs/phase-NN-handoff.md` (currently `docs/phase-02-handoff.md`), then `docs/setup.md`.
+- Sessions own resources (ADR-0011); state-changing API calls need the control token (ADR-0012); keep the accounting invariant (ADR-0013).
+- The repository is public. Do not add non-public MED-T material.
+- Start with the latest handoff (currently `docs/phase-02.1-handoff.md`), then `docs/setup.md`.

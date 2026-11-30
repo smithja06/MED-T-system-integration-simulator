@@ -4,6 +4,21 @@ Status:
 - **Phase 2:** the configuration, feature, telemetry and status contracts are implemented in `backend/medt_sim/contracts.py` (authoritative).
 - **Proposal:** §4 entries marked *(Phase 3+)*, and §5-6, §9.
 
+## 0a. Phase 2.1 changes (summary)
+
+- **Identity:** every frame and publication is identified by `(session_id, frame_id, config_revision)`. `session_id` is a fresh `uuid4().hex` per Start, Restart or source switch, and `frame_id` restarts at 0 per session.
+- **FeatureFrame** gains:
+  - `continuity_generation`;
+  - `time_basis` (`video_pts`, `video_nominal_index`, `synthetic_nominal_index`, `host_monotonic_capture`);
+  - `combined_error`.
+- **FlowInterval** has `capture_frame_gap`, `source_frame_gap` (nullable), `dt_s` (source basis) and `host_dt_s`.
+- **EngineStatus** has `requested_config_revision`, `applied_config_revision` and `workers_alive`. Its `config_revision` field and the capture/processed counters were removed (see accounting).
+- **PerformanceSnapshot** has `throughput: ThroughputWindow` (one common window), `accounting: SessionAccounting` (disjoint invariant), `latency_window_s`, `latency_note` and `session_id`. The independent `capture_fps` / `processing_fps` / `dropped_*` fields were removed.
+- **LiveMessage** gains `seq`, `published_ns` and `freshness`. New `PublisherError` envelope.
+- **CompensationInfo** gains `valid_fraction` and status `invalid_transform`.
+- **Config:** `preprocessing.mirror_horizontal` was removed (422 if sent); `visualization.mirror_display` added (presentation only).
+- **Errors:** new 422 `invalid_geometry`, 409 `engine_busy`, 500 `stop_timeout`, 403 `forbidden_origin` / `missing_or_invalid_token`, 413 `request_too_large`.
+
 ## 0. Phase 2 implementation (authoritative summary)
 
 | Model | Purpose |

@@ -213,6 +213,16 @@ Production design:
 It renders the physical 4×4 with the firmware transpose applied. A physical LED board can be driven later by sending the same bytes over PySerial (HIL).
 
 
+## 5.0 Phase 2.1 revision
+
+Sections 5-5.1 below describe Phase 2. Phase 2.1 replaced the lifecycle and accounting:
+- **ADR-0011:** session-scoped engine, lifecycle lock, transactional source switch, continuity generations, worker-owned sources, bounded shutdown.
+- **ADR-0013:** common-window throughput, disjoint accounting, frame-identity presentation in the UI.
+- **ADR-0012:** local browser security.
+- **CV-02:** `vision/geometry.py` validates processed geometry.
+
+Where 5-5.1 disagree with these ADRs, the ADRs win.
+
 ## 5. Real-time execution model (ADR-0004, implemented)
 
 | Thread | Responsibility | Bounded by |

@@ -63,3 +63,16 @@ It does not establish:
 - **Total processing time** (`stage_ms.total`) covers preprocessing through per-patch record construction. It excludes `FeatureFrame` validation, engine bookkeeping, and publishing (JPEG and JSON encoding run on the publisher thread).
 - **CM4 profile:** selecting `cm4_1gb` changes labels only. There is no CM4 timing model.
 - **Windows asyncio:** `ConnectionResetError [WinError 10054]` log lines can appear when a browser tab closes. They are harmless.
+
+## 6. Phase 2.1 specifics
+
+- **Throughput vs totals:** dashboard rates use one common window (2 s, flagged `partial` early in a session and `frozen` after stop). Session totals are cumulative. Latency percentiles use a 10 s look-back. The three must not be mixed. Pipeline time is not camera-to-motor latency.
+- **Paused sessions:** the throughput window keeps sliding while paused, so rates fall towards 0. This is expected.
+- **Timing basis:**
+  - Video uses container presentation timestamps when OpenCV reports them, finite and increasing (`video_pts`). Otherwise it uses nominal index/fps time, labelled `video_nominal_index`.
+  - Webcam time is the host monotonic time when `read()` returns. The source frame gap is unavailable (`null`).
+- **Mirroring:** display only. Canonical features match the `main` pipeline's mirrored output only approximately (Canny asymmetry, ≤0.0057 density on IMG_4228).
+- **Geometry:** processed images below 32 px per side, or with patches below 8 px, are rejected. Very thin images could crash DIS natively.
+- **Stuck camera driver:** if `read()` never returns, Stop reports an error after the join timeout, and the camera stays held until the driver returns.
+- **Compensation:** a high-inlier homography may follow a dominant foreground object; the static background then shows large residual flow (reproduced in tests).
+- **Security:** protections assume a standard browser (Origin, `Sec-Fetch-Site`). Only Chromium was tested. Other same-user processes are out of scope.

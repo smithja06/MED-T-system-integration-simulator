@@ -19,3 +19,14 @@ Likelihood (L) and impact (I) are rated H / M / L.
 | R-13 | Firmware holds the last frame forever if the link drops, which is a safety and UX issue on real ERMs. | M | M | Surface it in the simulator. Propose a firmware staleness timeout (protocol and firmware change, not made here). | Firmware |
 | R-14 | Per-frame relative normalisation always activates motors, even in an empty scene. | H | M | Offer fixed and running normalisation. Raise with the CV subteam. | CV |
 | R-15 | The upstream edge pipeline crashes at end of video (`cv2.flip` before the `ok` check) and mirrors the image. | H | L | Don't reuse its loop. Document the mirroring. | CV |
+
+## Phase 2.1 updates (2026-11-29)
+
+| ID | Risk | L | I | Mitigation | Status |
+|---|---|---|---|---|---|
+| R-16 | Repository is public while project materials were assumed private (PROV-01). | H | M | Records corrected. No further MED-T material until the project lead confirms publication scope. Visibility is not changed by agents. | Open: owner project lead |
+| R-17 | OpenCV DIS performs out-of-bounds access on tiny images (access violation seen at 320×20). | M | H | Geometry floors run before any DIS call (CV-02). The probe never runs below the floors. | Mitigated |
+| R-18 | A camera driver that never returns from `read()` leaves an unkillable thread. | L | M | Bounded join; `state=error`; source not released; new sessions refused until it exits (RT-03). Phase 3 subprocesses can be terminated. | Mitigated, residual |
+| R-19 | Browser protections rely on standard Origin / `Sec-Fetch-*` behaviour; only Chromium was tested. | L | M | Token on all state changes regardless of Origin; Firefox and Safari tests in Phase 7. | Open |
+| R-20 | Desktop timings vary with host load. In-engine Phase 2.1 timings were about 35-40 % above the Phase 2 figures while OneDrive sync used 15-18 % CPU, but an interleaved A/B showed no baseline pipeline regression, so the load is the suspected (not proven) cause. | M | L | Record host load with benchmarks; use interleaved A/B for regressions; consider a checkout outside OneDrive. | Open |
+| R-01 | Combined pipeline still pending | | | `CombinedStrategy` contract hardened (EXT-01). | Blocked on Q-11 |

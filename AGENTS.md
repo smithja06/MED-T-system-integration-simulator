@@ -43,9 +43,13 @@ This guidance applies to every coding agent (Claude Code, Codex, others) working
 - No finalised classification or tactile semantics until Phase 4 is approved.
 - `None`/`null` means unavailable. Never substitute 0.
 - Contracts: `backend/medt_sim/contracts.py` is authoritative. After changing it, run `python scripts/export_schemas.py` and `cd frontend && npm run gen:types`. Never hand-edit `generated.ts`.
-- Runtime: size-1 latest slots, monotonic ns time, config applied between frames, a single stop event (ADR-0004). Nothing may block the asyncio loop: wrap engine calls in `asyncio.to_thread`.
+- Runtime (ADR-0011): every Start, Restart and source switch is a new `Session` that owns its source, workers, slot, pipeline and accounting. Lifecycle operations take `Engine._lifecycle`. Workers must never take it and must only touch their own `Session`. Discontinuities use continuity generations, never one-frame markers. Nothing may block the asyncio loop: wrap engine calls in `asyncio.to_thread`.
+- Accounting (ADR-0013): keep `captured == completed + superseded + discarded + failed + queued + in_flight` true under `Session.lock`. Rates must use one common window. Never present pipeline time as end-to-end latency.
+- Frontend: render frame-bound views only from one `usePresentation` presentation (one `session:frame:revision` key).
+- Security (ADR-0012): loopback-only; exact origin allow-list; every state-changing route requires `X-MEDT-Token`; never log the token; no CORS.
 - Frontend: React for layout and controls; imperative Canvas (`src/visualization/draw.ts`) for images, vectors and heatmaps (ADR-0007). No per-pixel or per-vector React elements.
-- Server binds to 127.0.0.1, with the Host header restricted. No filesystem access beyond names in the media directory.
+- No filesystem access beyond names in the media directory (one validation rule for listing and opening).
+- The repository is **public** (verified 2026-11-29). Do not add non-public MED-T material.
 - Edge density and DIS are not depth or distance. Don't label them as such.
 
 ## Workflow

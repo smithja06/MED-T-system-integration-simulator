@@ -19,3 +19,5 @@
 - Simple and low-latency.
 - Revisit with process isolation only if profiling shows GIL contention.
 - The same engine runs headless on a CM4 for benchmarking.
+
+**Phase 2.1 amendment:** worker ownership, lifecycle serialisation and continuity generations are now defined by ADR-0011; accounting and windows by ADR-0013.

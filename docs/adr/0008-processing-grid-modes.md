@@ -16,3 +16,9 @@
   4. firmware output channel mapping: Phase 3/4.
 - The legacy LED firmware transpose (`ledIndex = row + 4*col`) belongs to layer 4 and is documented in `binary-protocol.md` §6. CV code never applies it.
 - Switching grids does not reset optical-flow history: the flow field is full-frame and is only re-aggregated.
+
+**Phase 2.1 amendment (CV-01):**
+- `preprocessing.mirror_horizontal` was removed. Processing always uses canonical unmirrored coordinates.
+- `visualization.mirror_display` mirrors images, patch rectangles, labels and flow vectors (`x -> W - x`, `dx -> -dx`) in the browser only. Clicks are mapped back to canonical coordinates, so patch ids never change.
+- The `main` edge pipeline's mirrored patch `(r, c)` corresponds approximately to canonical `(r, cols-1-c)`. Canny is not mirror-symmetric, so the measured maximum difference is 0.0057 in density (`test_mirrored_reference_equals_canonical_with_reversed_columns`).
+- Future physical channel maps (Phase 3/4) must start from canonical ids, never from display coordinates.

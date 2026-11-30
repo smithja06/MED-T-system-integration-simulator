@@ -2,7 +2,7 @@
 name = "medt-sim"
 version = "0.2.0"
 description = "MED-T System Integration Simulator (local engineering tool)"
-requires-python = ">=3.11"
+requires-python = ">=3.12"  # hard floor from numpy 2.5.5; only 3.14.2 has been validated
 license = { text = "Apache-2.0" }
 
 [tool.setuptools.packages.find]

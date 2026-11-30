@@ -39,12 +39,33 @@ Scope, results and deviations are in `phase-02-handoff.md`; criteria are in `pha
 
 ---
 
+## Phase 2.1: Review remediation (**complete, awaiting re-review**)
+
+See `phase-02.1-handoff.md` and `phase-02-review-remediation.md`. Resolved:
+- the three blockers (RT-01, PERF-01, API-01);
+- RT-02, RT-03, CV-01, CV-02, CV-03, UI-01, SETUP-01, PROV-01, EXT-01 (essential).
+
+Partially resolved: API-02, COMP-01. Deferred: FW-01 to Phase 3.
+
+---
+
 ## Phase 3: Production binary communication and firmware simulation
 
 - **Objective:** run real V1 packets through a virtual UART into the **real** V1 firmware, compiled natively, with a packet inspector.
 - **Dependencies:**
   - Phase 2;
   - g++ available (MinGW here; WSL2 or Linux g++ for others).
+- **Phase 2.1 requirements (FW-01, ADR-0011):**
+  - Before accepting native integration, the native harness must:
+    - assert complete decoded arrays;
+    - preserve the last valid state after rejects;
+    - record timestamped GPIO/PWM traces;
+    - advance the virtual µs clock in `delayMicroseconds`;
+    - test split arrivals, corruption, truncation with and without a delimiter, overflow and recovery, duplicate ids, and wraparound at 0xFFFF;
+    - keep legacy arrival-order behaviour and the channel transpose.
+  - The firmware subprocess and virtual UART are **session-owned** resources with bounded shutdown.
+  - Host identity `(session_id, frame_id, config_revision)` stays separate from the 16-bit V1 wire id.
+  - g++ becomes a prerequisite.
 - **Phase 1.1 constraint (ADR-0009):** label "native legacy 16-patch firmware (unmodified)" separately from any "experimental 24-patch receiver". Input to the 16-patch firmware comes from the `4x4` processing grid, never from truncating 24 patches.
 - **Tasks:**
   1. `backend/medt_sim/protocol/v1.py`: production-derived encoder; codecs `v1_bd_nibble`, `sk17_dense`.

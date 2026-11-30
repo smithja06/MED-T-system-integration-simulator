@@ -1,9 +1,12 @@
 # Source Provenance
 
-**Authorisation.**
-- The project lead confirmed on 2026-11-29 that this repository is private and that reuse of the relevant MED-T source within it, for simulator development, is authorised.
-- The upstream repository is public and Apache-2.0 licensed.
-- **The agent did not independently verify repository visibility.**
+**Authorisation and publication record.**
+- On 2026-11-29 the project lead stated that this repository is private and authorised reuse of the relevant MED-T source within it for simulator development.
+- The upstream MED-T repository is public and Apache-2.0 licensed.
+- **Verified visibility (Phase 2.1, 2026-11-29):** the unauthenticated GitHub API reports `smithja06/MED-T-system-integration-simulator` as `"private": false, "visibility": "public"`. Codex independently observed the same. **The repository is public**, contrary to the earlier statement.
+- Commits through `282b133` were pushed to `origin/main` on 2026-11-29 at the project lead's explicit request, after the Phase 2 handoff had described them as local-only.
+- Visibility has **not** been changed by any agent.
+- **Open item:** confirm whether publishing this derived Apache-2.0 code and the accompanying documentation in a public repository is authorised. No further MED-T material is added until it is.
 
 **Licensing.**
 
@@ -42,6 +45,14 @@ These modules reproduce production behaviour but are written for the simulator. 
 | `vision/optical_flow.py` | Same DIS call and magnitude mean as DIS.py. It differs in linspace bounds (documented by `test_documented_difference_linspace_vs_floor_bounds`), finite-pixel filtering, history and reset rules, and the extra dx/dy and px/s outputs. |
 | `vision/motion_compensation.py` | Wraps `estimate_global_camera_flow`. Its plausibility checks and "unavailable instead of raw fallback" behaviour are simulator additions. |
 | `vision/preprocessing.py` | `reference_stretch` reproduces `DIS.py:390` exactly (tested). `preserve_aspect` is simulator-specific. |
+
+## Pinned reference fixture
+
+| File | Upstream identity | Content hash |
+|---|---|---|
+| `MedT-ESP32 test/scripts/DepthMetricTesting/IMG_4228.MOV` | Git blob `4a8d368b5c5470ef4578e8450a9de1709e1d2e6b` at `27a34f6` | SHA-256 `10a3b44bac45158ff7ffad8e127e68d32bf1b830669ae4bf9ad906f913e8fee2` |
+
+`test_reference_compat.py` fails (it does not skip) if the clip is present but its hash differs, or if fewer than 6 frames / 3 pairs decode. It is never committed here.
 
 ## Running the compatibility tests
 

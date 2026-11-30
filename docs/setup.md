@@ -1,15 +1,22 @@
 # Setup and Windows Development
 
-Validated on 2026-11-29 with Windows 11 Pro, Python 3.14.2, Node 24.13 and npm 11.21. Docker is **not** required.
+Validated on 2026-11-29 with Windows 11 Pro, **Python 3.14.2**, **Node 24.13** and npm 11.21. These are the only versions that have been exercised. Docker is **not** required.
 
 ## 1. Prerequisites
 
-| Tool | Version | Needed for |
-|---|---|---|
-| Python | 3.11 or newer (3.14.2 validated) | backend |
-| Node.js + npm | 20 or newer (24.13 validated) | building the UI. Not needed at runtime once `frontend/dist` exists. |
-| Git | any | cloning |
-| Webcam | optional | live input |
+| Tool | Validated | Hard floor from locked dependencies | Needed for |
+|---|---|---|---|
+| Python | 3.14.2 | >= 3.12 (numpy 2.5.5) | backend |
+| Node.js + npm | 24.13 / 11.21 | build: `^20.19 \|\| >=22.12` (Vite 8.4); dev/test tools: `^22.13 \|\| ^24 \|\| >=26` (Vitest 5.1, jsdom 29.1) | building and testing the UI. Not needed at runtime once `frontend/dist` exists. |
+| Git | any | | cloning |
+| Webcam | optional | | live input |
+| g++ (C++14) | MinGW 6.3.0 (Phase 1 spike) | | **Phase 3 only** (native firmware host). Not needed for Phase 2.x. |
+
+Versions between the floor and the validated version have **not** been tested. The setup script refuses versions below the floors and warns on unvalidated ones.
+
+**Reproducibility limits:**
+- The frontend is locked (`package-lock.json`, `npm ci`).
+- Python pins only direct dependencies (`requirements*.txt`) and upgrades pip during setup, so transitive packages can differ between machines. A hash-locked environment is Phase 7 scope.
 
 ## 2. One-command setup (PowerShell)
 
@@ -21,6 +28,13 @@ powershell -ExecutionPolicy Bypass -File scripts\setup_windows.ps1 -Dev   # + py
 ```
 
 The script creates `.venv`, installs the pinned `requirements*.txt`, runs `npm ci` and `npm run build`, and with `-Dev` installs Playwright Chromium.
+
+To pick an interpreter, pass a path (spaces are fine) or the `py` launcher:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\setup_windows.ps1 -Python "C:\Program Files\Python314\python.exe"
+powershell -ExecutionPolicy Bypass -File scripts\setup_windows.ps1 -Python py -PythonArgs "-3.14"
+```
 
 ## 3. Manual setup (any shell)
 
@@ -44,12 +58,32 @@ Open http://127.0.0.1:8765.
 
 ### Frontend development (hot reload)
 
-Run the backend as above, then in another terminal:
+The backend only accepts browser requests from its own origin unless a development origin is allowed explicitly (ADR-0012):
 
 ```powershell
+powershell -ExecutionPolicy Bypass -File scripts\run_windows.ps1 -DevOrigin http://127.0.0.1:5173
 cd frontend
 npm run dev            # http://127.0.0.1:5173, proxies /api and /ws to :8765
 ```
+
+## 4a. Security model (summary of ADR-0012)
+
+- The server binds to **loopback only**. `--host` with a non-loopback address is refused.
+- Browsers: only `http://127.0.0.1:<port>`, `http://localhost:<port>` and explicitly allowed dev origins may call the API or open `/ws/live`.
+- Every state-changing request (start, stop, pause, resume, restart, config change, camera probe) needs the per-process control token in `X-MEDT-Token`. The UI fetches it automatically. It is never logged or written to disk.
+- **Scripts and non-browser clients:** prefer the in-process tools (`scripts/benchmark.py`). For HTTP control, choose the token at launch with `$env:MEDT_SIM_TOKEN="<secret>"`, then send that header. Without it, script requests are rejected (403), including WebSocket connections.
+
+## 4b. Benchmarks
+
+```powershell
+.\.venv\Scripts\python.exe scripts\benchmark.py --source synthetic --duration 30
+.\.venv\Scripts\python.exe scripts\benchmark.py --source video --video IMG_4228.MOV --duration 10 --compensation homography_orb
+.\.venv\Scripts\python.exe scripts\benchmark.py --source video --video IMG_4228.MOV --playback every_frame --frames 242 --grid 4x4 --cv-threads 1
+```
+
+- Output is JSON: host metadata, a single common throughput window after warm-up, session accounting, and per-stage p50/p95/p99/max.
+- Add `--events-out events.jsonl` to keep the raw event log (bounded by `--max-events`).
+- Results are host measurements, never CM4 figures.
 
 ## 5. Video files
 
@@ -103,6 +137,9 @@ cd frontend; npm run gen:types
 |---|---|
 | UI shows "Backend unavailable" | The backend isn't running on :8765, or you opened the Vite dev server without starting the backend. |
 | `GET /` returns 404 JSON | `frontend/dist` is missing. Run `npm run build`. |
+| 403 `missing_or_invalid_token` from a script | Expected: set `MEDT_SIM_TOKEN` when launching the server and send `X-MEDT-Token` (section 4a). |
+| 403 `forbidden_origin` while using `npm run dev` | Start the backend with `-DevOrigin http://127.0.0.1:5173`. |
+| 422 `invalid_geometry` | The processed size is below 32 px per side or gives patches under 8 px. Increase the processing width, or use a less extreme aspect ratio. |
 | `ConnectionResetError [WinError 10054]` in the server log | Windows asyncio noise when a browser tab closes a WebSocket abruptly. Harmless. |
 | Very low processing FPS with `reference_stretch` 720×960 | Expected: about 4× the pixels of the 320-px default. |
 | Video file not listed | Wrong directory or extension. Check `GET /api/sources` → `media_dir_configured`. |

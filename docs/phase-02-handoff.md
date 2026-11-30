@@ -1,5 +1,10 @@
 # Phase 2 Handoff: Functional Computer Vision Engine
 
+> **Correction (Phase 2.1, 2026-11-29):**
+> - The statements below that the branch was "local only, not pushed" were true when written. The commits were later pushed to `origin/main` (through `282b133`) at the project lead's request.
+> - The repository is **public** (verified). See `PROVENANCE.md`.
+> - Codex's review of this phase and its remediation: `phase-02-review-remediation.md`.
+
 **Date:** 2026-11-29.
 **Next:** Codex independent review, then project-lead approval.
 **Phase 3 not started.**
