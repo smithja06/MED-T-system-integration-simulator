@@ -37,11 +37,30 @@ def load(path: Path, names, inject=None):
     return ns, {n.name: n for n in keep}
 
 
-def video_frames(n=6, step=5):
+# PROV-01: pinned fixture identity. Git blob 4a8d368b5c5470ef4578e8450a9de1709e1d2e6b at Full-Pipeline-LED-Array
+# 27a34f6; SHA-256 of the file content below. Tests fail (not skip) if the clip is present but differs or cannot
+# be decoded, so the comparisons can never pass vacuously.
+CLIP_SHA256 = "10a3b44bac45158ff7ffad8e127e68d32bf1b830669ae4bf9ad906f913e8fee2"
+MIN_FRAMES = 6
+
+
+def _sha256(path: Path) -> str:
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def video_frames(n=MIN_FRAMES, step=5):
+    """Return n frames: pairs (i, i+1) taken every `step` frames. Asserts identity and successful decoding."""
     p = Path(FP) / DIS_DIR / "IMG_4228.MOV"
     if not p.is_file():
         pytest.skip("reference video IMG_4228.MOV not available")
+    assert _sha256(p) == CLIP_SHA256, "reference clip does not match the pinned fixture"
     cap = cv2.VideoCapture(str(p))
+    assert cap.isOpened(), "pinned reference clip could not be opened by this OpenCV build"
     frames = []
     i = 0
     while len(frames) < n:
@@ -52,7 +71,14 @@ def video_frames(n=6, step=5):
             frames.append(f)
         i += 1
     cap.release()
+    assert len(frames) >= n and len(frames) % 2 == 0, f"decoded only {len(frames)} frames (need {n})"
     return frames
+
+
+def pairs(frames):
+    ps = list(zip(frames[::2], frames[1::2]))
+    assert len(ps) >= MIN_FRAMES // 2
+    return ps
 
 
 needs_main = pytest.mark.skipif(not MAIN, reason="MEDT_REFERENCE_MAIN_ROOT not set")
@@ -76,7 +102,9 @@ def test_edge_density_matches_reference(width):
     ns, _ = load(Path(MAIN) / "EdgeDensity/all_in_one_depth_edge_pipeline.py",
                  ["patch_means", "edge_density_patch_values"], {"ROWS": 6, "COLS": 4})
     ex = EdgeDensityExtractor(60, 150)
-    for f in video_frames():
+    frames = video_frames()
+    assert len(frames) >= MIN_FRAMES
+    for f in frames:
         pre = preprocess(f, PreprocessingConfig(process_width=width))
         ref = ns["edge_density_patch_values"](pre.bgr)  # original: BGR -> gray -> Canny -> patch_means
         g = make_grid("6x4", pre.gray.shape[1], pre.gray.shape[0])
@@ -90,7 +118,7 @@ def test_vendored_dis_grid_matches_original():
                  {"GRID_ROWS": 6, "GRID_COLUMNS": 4})
     frames = video_frames()
     dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_ULTRAFAST)
-    for a, b in zip(frames[::2], frames[1::2]):
+    for a, b in pairs(frames):
         ga = cv2.cvtColor(cv2.resize(a, (720, 960)), cv2.COLOR_BGR2GRAY)
         gb = cv2.cvtColor(cv2.resize(b, (720, 960)), cv2.COLOR_BGR2GRAY)
         flow = dis.calc(ga, gb, None)
@@ -109,7 +137,7 @@ def test_reference_stretch_pipeline_matches_dis_py():
     cfg = PreprocessingConfig(resize_mode="reference_stretch", process_width=720, process_height=960)
     frames = video_frames()
     dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_ULTRAFAST)
-    for a, b in zip(frames[::2], frames[1::2]):
+    for a, b in pairs(frames):
         # original script path
         ga = cv2.cvtColor(cv2.resize(a, (720, 960)), cv2.COLOR_BGR2GRAY)
         gb = cv2.cvtColor(cv2.resize(b, (720, 960)), cv2.COLOR_BGR2GRAY)
@@ -147,7 +175,7 @@ def test_vendored_homography_matches_original():
     ns, _ = load(Path(FP) / DIS_DIR / "DIS_SubtractRotation.py", ["estimate_global_camera_flow"],
                  {"orb": orb, "matcher": matcher, "MINIMUM_GOOD_MATCHES": 8, "RANSAC_REPROJECTION_THRESHOLD": 3.0})
     frames = video_frames()
-    for a, b in zip(frames[::2], frames[1::2]):
+    for a, b in pairs(frames):
         ga = cv2.cvtColor(cv2.resize(a, (580, 720)), cv2.COLOR_BGR2GRAY)
         gb = cv2.cvtColor(cv2.resize(b, (580, 720)), cv2.COLOR_BGR2GRAY)
         r = ns["estimate_global_camera_flow"](ga, gb)
@@ -157,3 +185,33 @@ def test_vendored_homography_matches_original():
             assert v[0] is None
         else:
             np.testing.assert_allclose(v[0], r[0], rtol=0, atol=1e-4)
+
+
+@needs_main
+@needs_fp
+def test_mirrored_reference_equals_canonical_with_reversed_columns():
+    """CV-01: the main edge pipeline mirrors frames (line 368). Its patch (r, c) corresponds to the simulator's
+    canonical patch (r, cols-1-c). The mapping is documented, not applied silently.
+
+    It is APPROXIMATE, not exact: Canny is not mirror-symmetric (it puts a step edge on the left pixel in
+    both orientations, so mirroring moves edges by 1 px). Measured on 6 IMG_4228 frames at 320 px: max |diff| 0.0057
+    (density units). Tolerance 0.01."""
+    ns, _ = load(Path(MAIN) / "EdgeDensity/all_in_one_depth_edge_pipeline.py",
+                 ["patch_means", "edge_density_patch_values"], {"ROWS": 6, "COLS": 4})
+    ex = EdgeDensityExtractor(60, 150)
+    frames = video_frames()
+    for f in frames:
+        pre = preprocess(f, PreprocessingConfig(process_width=320))
+        ref_mirrored = ns["edge_density_patch_values"](cv2.flip(pre.bgr, 1))
+        g = make_grid("6x4", pre.gray.shape[1], pre.gray.shape[0])
+        canonical = ex.extract(pre.gray, g).density
+        np.testing.assert_allclose(canonical[:, ::-1], ref_mirrored, rtol=0, atol=0.01)
+
+
+def test_corrupt_or_mismatched_clip_fails_instead_of_skipping(tmp_path, monkeypatch):
+    d = tmp_path / DIS_DIR
+    d.mkdir(parents=True)
+    (d / "IMG_4228.MOV").write_bytes(b"not a video")
+    monkeypatch.setattr(__import__(__name__), "FP", str(tmp_path))
+    with pytest.raises(AssertionError, match="pinned fixture"):
+        video_frames()

@@ -68,13 +68,12 @@ def test_reference_stretch_mode_reproduces_dis_resize():
     assert pre.gray.shape == (960, 720)
 
 
-def test_no_implicit_mirror_and_explicit_rotation():
+def test_no_mirroring_in_processing_and_explicit_rotation():
     img = np.zeros((100, 200, 3), np.uint8)
     img[:, :10] = 255  # bright stripe on the left
     pre = preprocess(img, PreprocessingConfig(process_width=200))
     assert pre.gray[:, :5].mean() > 200 and pre.gray[:, -5:].mean() < 10
-    mir = preprocess(img, PreprocessingConfig(process_width=200, mirror_horizontal=True))
-    assert mir.gray[:, -5:].mean() > 200
+    assert "mirror_horizontal" not in PreprocessingConfig.model_fields  # CV-01: presentation-only now
     rot = preprocess(img, PreprocessingConfig(process_width=100, rotation_deg=90))
     assert rot.gray.shape == (200, 100)
     assert processed_size(PreprocessingConfig(process_width=100, rotation_deg=90), 200, 100) == (100, 200)

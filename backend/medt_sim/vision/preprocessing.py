@@ -7,7 +7,8 @@ Differences from the reference scripts (see docs/provenance.md):
   and no cropping: the valid region is the whole processed image.
   ``reference_stretch`` reproduces the DIS.py behaviour.
 * The main edge pipeline mirrors frames (cv2.flip(frame, 1)). The simulator
-  never mirrors unless ``mirror_horizontal`` is set explicitly.
+  never mirrors: features are always computed on the canonical unmirrored
+  image (CV-01). Mirroring is a presentation option in the UI only.
 * The reference scripts convert to grayscale at different points (edge
   pipeline: full resolution; DIS.py: after resizing). The simulator resizes
   first, then converts once, and shares the grayscale frame between the
@@ -56,8 +57,6 @@ def preprocess(image_bgr: np.ndarray, cfg: PreprocessingConfig) -> Preprocessed:
     img = image_bgr
     if cfg.rotation_deg:
         img = cv2.rotate(img, _ROTATIONS[cfg.rotation_deg])
-    if cfg.mirror_horizontal:
-        img = cv2.flip(img, 1)
     w, h = processed_size(cfg, src_w, src_h)
     if (img.shape[1], img.shape[0]) != (w, h):
         if cfg.resize_mode == "reference_stretch":
