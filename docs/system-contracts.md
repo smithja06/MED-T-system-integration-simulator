@@ -1,0 +1,163 @@
+# System Contracts
+
+Status: Phase 1 proposal. These contracts are implemented in Phase 2-4.
+
+## 1. Authority rules
+
+| Layer | Authoritative representation | Other representations |
+|---|---|---|
+| In-process data (frames, features, states, telemetry, config) | **Python Pydantic v2 models** in `simulator/contracts/` (numpy arrays carried as typed fields with validated shape and dtype) | JSON Schema exported from Pydantic (`python -m simulator.contracts.export`). The browser uses the exported schema, with a CI check that it is current. No hand-written TS duplicates. |
+| Bytes on the wire | **The production encoder and decoder** (`binary-protocol.md`) plus golden fixtures | The simulator's Python codec must reproduce the fixtures byte for byte. C++ sees only bytes. |
+| Firmware internal state | The firmware's own globals, read through the native bridge's trace | No re-declared C++ structs on the Python side beyond the trace record. |
+| Configuration on disk | JSON files validated by the Pydantic `ExperimentConfig` / `HardwareProfile` | none |
+
+**Rule:** a new field goes into the Pydantic model first. Anything else is derived from it.
+
+## 2. Identity and time
+
+- `frame_id`: uint64 assigned at capture, monotonically increasing per session, never reused. The wire `frame_id` is `frame_id & 0xFFFF` (V1 is 16-bit). The mapping is kept in telemetry.
+- `session_id`: UUID per run.
+- All timestamps are `time.perf_counter_ns()` (monotonic) relative to the session start, in an `int` nanosecond field with suffix `_ns`. Wall-clock time (`time.time_ns()`) is recorded once per session for correlation only.
+- Each stage appends a `StageTiming(stage: str, start_ns, end_ns)` to the frame's trace.
+
+## 3. Canonical patch grid
+
+- **Grid:** `GRID_ROWS = 6`, `GRID_COLS = 4`, `N = 24`. Index `p = r * 4 + c`, where `r = 0` is the top image row and `c = 0` is the **left of the unmirrored camera image**. This is row-major.
+- **Compatibility:**
+  - Matches `DIS.py:20-21, 89-107` and `main:…pipeline.py:38-39, 116-119` (C-order flatten).
+  - **Does not** match `brightnessThreshold.py` (4×6). That script is legacy for grid purposes, and any reuse goes through a declared translation.
+- **Cell bounds:** `np.linspace(0, dim, n+1, dtype=int)`, as in `main:…pipeline.py:111-112`, which covers the full frame. `DIS.py` floor-divides and drops remainder pixels. The DIS adapter offers a `bounds="dis_floor"` compatibility mode for golden comparison and uses `linspace` by default. This is documented as a deviation.
+- **Mirroring:** the `main` edge pipeline flips the frame horizontally (`:368`). The simulator never mirrors inside processing. A `display_mirror` flag affects the UI only. The edge-density compatibility test feeds an explicitly flipped frame where needed.
+- **Physical mapping is separate:** `PatchToChannelMap` (§9) maps `p` to motor or LED channels. The V1 LED firmware's transpose (`ledIndex = row + 4*col`) lives in that map's LED profile, never in the CV code.
+
+## 4. Contracts
+
+The type notation below is Python. `ndarray[...]` means a validated numpy array.
+
+```text
+CapturedFrame
+  frame_id: int; session_id: UUID; capture_ns: int
+  source: Literal["webcam","video","synthetic","hil_camera"]; source_ref: str
+  source_frame_index: int | None          # index within a video file
+  image_bgr: ndarray[H,W,3,uint8]
+  source_fps: float | None
+
+PreprocessedFrame
+  frame_id; capture_ns
+  gray: ndarray[h,w,uint8]; bgr_small: ndarray[h,w,3,uint8] | None
+  resize: {from_wh, to_wh, mode: "stretch"|"letterbox"|"crop"}   # DIS.py uses "stretch"
+  timings: list[StageTiming]
+
+RawFlow
+  frame_id; prev_frame_id; dt_ns: int
+  flow: ndarray[h,w,2,float32]            # px per frame, OpenCV DIS convention (dx, dy)
+  method: "dis"; preset: str; params: dict
+
+CompensatedFlow
+  frame_id; method: "none"|"median"|"affine_ransac"|"homography_orb"
+  residual: ndarray[h,w,2,float32]
+  global_model: list[list[float]] | None  # 2x3 or 3x3
+  inliers: int | None; matches: int | None
+  status: "ok"|"fallback_raw"|"insufficient_features"
+  # fallback_raw MUST be propagated (DIS_SubtractRotation.py:524-527 hides it)
+
+PatchFeatures
+  frame_id; grid: "6x4"
+  edge_density: ndarray[6,4,float32]      # fraction of Canny pixels, 0..1
+  motion_mag: ndarray[6,4,float32]        # mean |flow| (raw or residual), px/frame
+  motion_source: "raw"|"residual"
+  extra: dict[str, ndarray[6,4,float32]]  # e.g. brightness, sobel
+  timings
+
+LogicalState
+  frame_id
+  levels: dict[str, ndarray[6,4,uint8]]   # e.g. {"edge": 0..2, "motion": 0..2}
+  intensity: ndarray[6,4,uint8]           # 0..K-1 (K = 3 for V1, 5 for 5-level preset)
+  pattern: ndarray[6,4,uint8]             # pattern id (V1: blink-rate index)
+  classifier: str; classifier_version: str
+  thresholds_used: dict
+
+TactileCommand
+  frame_id; created_ns; valid_until_ns   # staleness deadline
+  patch_states: list[int]                 # length N in canonical order, codec-specific values
+  codec: "v1_bd_nibble"|"sk17_dense"|...  # explicit, never inferred
+  patch_count: int
+
+EncodedPacket
+  frame_id; wire_frame_id: int; codec; protocol: "V1"|"SK17"
+  raw: bytes; wire: bytes; encoded_ns
+
+DecodedPacket   (from firmware trace, not from a Python decoder)
+  wire_frame_id: int | None; accepted: bool
+  reject_reason: str | None   # only derivable where the bridge adds a probe (see firmware notes)
+  applied_ns: int             # virtual firmware time
+
+FirmwareOutputCommand   (per firmware tick, from mock HAL trace)
+  t_us: int; kind: "gpio"|"pca_pin"|"pca_pwm"
+  pin_or_channel: int; value: int
+
+ChannelDrive   (derived: duty per physical channel over a window)
+  t_us; channel: int; duty: float 0..1; on: bool
+
+VirtualMotorState
+  t_us; channel; commanded_duty: float; estimated_speed_frac: float 0..1
+  estimated_accel_g: float | None; model: str; model_calibrated: bool
+
+PerformanceSample
+  t_ns; fps_in; fps_proc; fps_out
+  stage_ms: dict[str, float]; e2e_ms: float; frame_age_ms: float
+  queue_depth: dict[str,int]; dropped_frames: int; dropped_packets: int
+  cpu_pct: float | None; rss_mb: float | None
+  measurement_class: "desktop"|"desktop_constrained"|"estimate_uncalibrated"|"model_calibrated"|"cm4_measured"
+
+HardwareProfile        -> hardware-profiles.md
+ExperimentConfig
+  name; source; preprocess; flow (DIS preset/params); compensation; features
+  normalization: {method: "fixed"|"percentile_frame"|"minmax_frame"|"running", params}
+  smoothing: {ema_alpha | None}; hysteresis: {enter, exit} per level
+  classifier: {preset: "v1_9state"|"intensity5"|..., params}
+  codec; uart: {baud, drop_p, corrupt_p, delay_ms, buffer_bytes}; firmware: {variant}
+  motor_model; seed: int
+```
+
+## 5. Normalisation and classification presets
+
+| Preset | Source | Behaviour |
+|---|---|---|
+| `percentile_frame` | `main:…pipeline.py:141-167` | 33rd/67th per-frame percentiles. Production-derived. |
+| `minmax_frame` | `brightnessThreshold.py:177-221` | min + {0.35, 0.70}·range, with a low-contrast floor. Production-derived. |
+| `fixed` | simulator-specific | Absolute thresholds, so a uniform scene stays LOW. |
+| `running` | simulator-specific | EMA of percentiles. |
+
+The `v1_9state` classifier maps two 3-level features into `(b, d)` for the V1 codec. **Which feature plays "brightness" and which plays "depth" in the edge + DIS pipeline is undefined in source** (Q-02). The default mapping is edge → high bits (pattern) and motion → low bits (intensity), and it is configurable.
+
+## 6. State codecs
+
+A codec translates `LogicalState` into a list of `patch_states`. It is an explicit, named, versioned object.
+
+- `v1_bd_nibble`: `(pattern_level << 2) | intensity_level`, levels 0..2. **Production-derived.**
+- `sk17_dense`: `a*3 + b`. **Production-derived, but placeholder upstream.**
+- `intensity5_experimental`: **simulator-only**. It is not decodable by current firmware, and the UI labels it "no firmware".
+
+## 7. Validation strategy across languages
+
+1. Pydantic is the single source of truth for in-process data, exported as JSON Schema for the browser.
+2. Wire bytes are checked by golden fixtures produced by the real encoder and accepted or rejected by the real decoder (`spikes/phase1-protocol-verification/`, promoted in Phase 3).
+3. The firmware bridge outputs a line-delimited JSON trace whose record shape is defined once in Pydantic and validated on ingest.
+
+## 8. Ordering of evidence for each frame
+
+`CapturedFrame → PreprocessedFrame → RawFlow → CompensatedFlow → PatchFeatures → LogicalState → TactileCommand → EncodedPacket → (virtual UART) → DecodedPacket → FirmwareOutputCommand* → ChannelDrive → VirtualMotorState`
+
+All records share `frame_id`, or `wire_frame_id` after the UART. The UART adapter records `(wire_frame_id → frame_id)` so latency can be traced end to end.
+
+## 9. Patch-to-channel mapping
+
+```text
+PatchToChannelMap
+  profile: str                      # e.g. "led_4x4_v1", "erm_6x4_provisional"
+  entries: list[{patch: int, channel: int, kind: "led"|"erm", row: int, col: int}]
+  unmapped_patches: list[int]       # e.g. 8 of 24 when using the 16-LED board
+```
+
+For `led_4x4_v1`, firmware only accepts 16 patches. Feeding the canonical 6×4 grid needs a declared **reduction** (e.g. rows 1-4 only, or 2×1 pooling) that is visible in the UI. This is simulator-specific, and Q-03 asks the team to decide it.
