@@ -1,11 +1,15 @@
 /* AUTO-GENERATED from backend Pydantic contracts by scripts/export_schemas.py + json-schema-to-typescript. Do not edit. */
 
-export type CapturedFrames = number;
-export type ConfigRevision = number;
-export type DroppedFrames = number;
+/**
+ * Revision the current session's processing has applied
+ */
+export type AppliedConfigRevision = number | null;
 export type EpochWallTime = number;
 export type Error = string | null;
-export type ProcessedFrames = number;
+/**
+ * Latest accepted configuration
+ */
+export type RequestedConfigRevision = number;
 export type SessionId = string | null;
 export type Description = string;
 export type Fps = number | null;
@@ -15,29 +19,63 @@ export type Kind = string;
 export type Position = number | null;
 export type Width = number | null;
 export type State = "idle" | "running" | "paused" | "ended" | "error";
+/**
+ * Live capture/processing threads owned by the engine (any session)
+ */
+export type WorkersAlive = number;
 export type Error1 = string;
 export type CaptureNs = number;
 export type Label = string;
 export type Notes = string[];
 export type Strategy = string;
 export type Version = string;
+/**
+ * Strategy failure or invalid output; features remain valid
+ */
+export type CombinedError = string | null;
 export type GoodMatches = number | null;
 export type InlierRatio = number | null;
 export type Inliers = number | null;
 export type Label1 = string;
 export type MaxGlobalShiftPx = number | null;
 export type Mode = "none" | "homography_orb";
-export type Status = "disabled" | "ok" | "no_history" | "insufficient_features" | "estimation_failed" | "implausible";
-export type ConfigRevision1 = number;
+export type Status =
+  | "disabled"
+  | "ok"
+  | "no_history"
+  | "insufficient_features"
+  | "estimation_failed"
+  | "implausible"
+  | "invalid_transform";
 /**
- * Source-time interval between the two frames
+ * Fraction of predicted global-flow pixels that are finite
+ */
+export type ValidFraction = number | null;
+/**
+ * Revision of the configuration actually applied to this frame
+ */
+export type ConfigRevision = number;
+/**
+ * Flow is only computed between frames of the same generation
+ */
+export type ContinuityGeneration = number;
+/**
+ * Difference of engine frame ids (captures). >1: captured frames were superseded between the processed pair
+ */
+export type CaptureFrameGap = number;
+/**
+ * Interval between the two frames on the source time basis (see time_basis)
  */
 export type DtS = number;
 /**
- * Source frame index difference; >1 means frames were skipped
+ * Interval between the two host capture timestamps (monotonic)
  */
-export type FrameGap = number;
+export type HostDtS = number;
 export type PrevFrameId = number;
+/**
+ * Source frame-index difference; None when the source has no frame index (webcam)
+ */
+export type SourceFrameGap = number | null;
 /**
  * Why this frame has no flow history, if so
  */
@@ -95,11 +133,37 @@ export type SessionId1 = string;
 export type SourceFrameIndex = number | null;
 export type SourceKind = string;
 export type SourceTimeS = number;
+export type TimeBasis = "video_pts" | "video_nominal_index" | "synthetic_nominal_index" | "host_monotonic_capture";
 export type Data = number[];
 export type SpacingPx = number;
-export type CaptureFps = number | null;
-export type CapturedFrames1 = number;
-export type DroppedFrames1 = number;
+/**
+ * live: running session; paused: frozen while paused; historical: session ended (video/synthetic only); none: no frame data
+ */
+export type Freshness = "live" | "paused" | "historical" | "none";
+export type Captured = number;
+export type Completed = number;
+/**
+ * Removed from the slot by stop/shutdown
+ */
+export type Discarded = number;
+/**
+ * Processing raised an exception for this frame
+ */
+export type Failed = number;
+export type InFlight = number;
+/**
+ * Publisher ticks that re-sent an already published frame or status only
+ */
+export type PublicationsRepeat = number;
+/**
+ * Distinct (session, frame) results published to clients
+ */
+export type PublicationsUnique = number;
+export type Queued = number;
+/**
+ * Overwritten in the capture slot by a newer frame (realtime mode)
+ */
+export type Superseded = number;
 export type Count = number;
 export type Last = number | null;
 export type Max = number | null;
@@ -109,10 +173,13 @@ export type P95 = number | null;
 export type P99 = number | null;
 export type HardwareProfile = "desktop_host" | "cm4_1gb";
 export type HardwareProfileNote = string;
+export type LatencyNote = string;
+/**
+ * Look-back window for stage_ms and frame-age percentiles
+ */
+export type LatencyWindowS = number;
 export type ProcessCpuPercent = number | null;
 export type ProcessRssMb = number | null;
-export type ProcessedFrames1 = number;
-export type ProcessingFps = number | null;
 export type HostCpu = string;
 export type HostPlatform = string;
 export type LogicalCpus = number;
@@ -121,9 +188,36 @@ export type Note = string;
 export type Opencv = string;
 export type OpencvThreads = number;
 export type Python = string;
+export type SessionId2 = string | null;
+export type SnapshotNs = number;
+export type CaptureFps = number | null;
+export type Captured1 = number;
+export type Completed1 = number;
+export type DurationS = number;
+export type EndNs = number;
+/**
+ * True if the session has stopped/ended; end_ns is the session end
+ */
+export type Frozen = boolean;
+export type NominalWindowS = number;
+/**
+ * True if the session is younger than the nominal window
+ */
+export type Partial = boolean;
+export type ProcessingFps = number | null;
 export type PublishFps = number | null;
-export type WindowS = number;
+export type PublishedUnique = number;
+export type StartNs = number;
+export type PublishedNs = number;
+/**
+ * Publisher sequence number
+ */
+export type Seq = number;
 export type Type = "live";
+export type Error2 = string;
+export type PublishedNs1 = number;
+export type Seq1 = number;
+export type Type1 = "error";
 /**
  * Name of a registered CombinedStrategy, or 'none'.
  */
@@ -167,10 +261,6 @@ export type MaxFrameGapS = number;
 export type Preset = "ultrafast" | "fast" | "medium";
 export type Mode2 = "6x4" | "4x4";
 export type HardwareProfile1 = "desktop_host" | "cm4_1gb";
-/**
- * Compatibility only (main edge pipeline mirrors). Canonical coordinates are unmirrored.
- */
-export type MirrorHorizontal = boolean;
 /**
  * Used only by reference_stretch.
  */
@@ -219,6 +309,10 @@ export type Width3 = number;
  */
 export type FlowVectorSpacingPx = number;
 export type JpegQuality = number;
+/**
+ * Presentation only: the UI mirrors images, bounds and vectors. Patch ids and feature values are unaffected (canonical unmirrored coordinates).
+ */
+export type MirrorDisplay = boolean;
 export type PreviewFps = number;
 export type SendImages = boolean;
 
@@ -228,6 +322,7 @@ export interface MedtSimContracts {
   FeatureFrame?: FeatureFrame;
   LiveMessage?: LiveMessage;
   PerformanceSnapshot?: PerformanceSnapshot;
+  PublisherError?: PublisherError;
   SimulatorConfig?: SimulatorConfig;
 }
 /**
@@ -235,15 +330,14 @@ export interface MedtSimContracts {
  * via the `definition` "EngineStatus".
  */
 export interface EngineStatus {
-  captured_frames: CapturedFrames;
-  config_revision: ConfigRevision;
-  dropped_frames: DroppedFrames;
+  applied_config_revision: AppliedConfigRevision;
   epoch_wall_time: EpochWallTime;
   error: Error;
-  processed_frames: ProcessedFrames;
+  requested_config_revision: RequestedConfigRevision;
   session_id: SessionId;
   source: SourceInfo | null;
   state: State;
+  workers_alive: WorkersAlive;
 }
 /**
  * This interface was referenced by `MedtSimContracts`'s JSON-Schema
@@ -270,14 +364,18 @@ export interface Detail {
   [k: string]: unknown;
 }
 /**
+ * Identity of a frame is (session_id, frame_id, config_revision). frame_id restarts at 0 in every session.
+ *
  * This interface was referenced by `MedtSimContracts`'s JSON-Schema
  * via the `definition` "FeatureFrame".
  */
 export interface FeatureFrame {
   capture_ns: CaptureNs;
   combined: CombinedOutput | null;
+  combined_error: CombinedError;
   compensation: CompensationInfo;
-  config_revision: ConfigRevision1;
+  config_revision: ConfigRevision;
+  continuity_generation: ContinuityGeneration;
   flow_interval: FlowInterval | null;
   flow_reset_reason: FlowResetReason;
   frame_id: FrameId;
@@ -295,6 +393,7 @@ export interface FeatureFrame {
   source_size: Size;
   source_time_s: SourceTimeS;
   stage_ms: StageMs;
+  time_basis: TimeBasis;
   valid_region: Bounds;
 }
 /**
@@ -323,15 +422,18 @@ export interface CompensationInfo {
   max_global_shift_px: MaxGlobalShiftPx;
   mode: Mode;
   status: Status;
+  valid_fraction: ValidFraction;
 }
 /**
  * This interface was referenced by `MedtSimContracts`'s JSON-Schema
  * via the `definition` "FlowInterval".
  */
 export interface FlowInterval {
+  capture_frame_gap: CaptureFrameGap;
   dt_s: DtS;
-  frame_gap: FrameGap;
+  host_dt_s: HostDtS;
   prev_frame_id: PrevFrameId;
+  source_frame_gap: SourceFrameGap;
 }
 export interface FeatureNormalization {
   edge_range: EdgeRange;
@@ -383,6 +485,8 @@ export interface StageMs {
   [k: string]: number;
 }
 /**
+ * features, images and flow vectors in one message always come from the SAME (session, frame, revision).
+ *
  * This interface was referenced by `MedtSimContracts`'s JSON-Schema
  * via the `definition` "LiveMessage".
  */
@@ -390,8 +494,11 @@ export interface LiveMessage {
   features: FeatureFrame | null;
   flow_comp: FlowVectors | null;
   flow_raw: FlowVectors | null;
+  freshness: Freshness;
   images: Images;
   performance: PerformanceSnapshot;
+  published_ns: PublishedNs;
+  seq: Seq;
   status: EngineStatus;
   type: Type;
 }
@@ -416,26 +523,44 @@ export interface Images {
  * via the `definition` "PerformanceSnapshot".
  */
 export interface PerformanceSnapshot {
-  capture_fps: CaptureFps;
-  captured_frames: CapturedFrames1;
-  dropped_by_reason: DroppedByReason;
-  dropped_frames: DroppedFrames1;
+  accounting: SessionAccounting | null;
   frame_age_ms_at_processing: StatSummary;
   frame_age_ms_at_publish: StatSummary;
   hardware_profile: HardwareProfile;
   hardware_profile_note: HardwareProfileNote;
+  latency_note: LatencyNote;
+  latency_window_s: LatencyWindowS;
   process_cpu_percent: ProcessCpuPercent;
   process_rss_mb: ProcessRssMb;
-  processed_frames: ProcessedFrames1;
-  processing_fps: ProcessingFps;
   provenance: MeasurementProvenance;
-  publish_fps: PublishFps;
   queue_capacity: QueueCapacity;
   queue_occupancy: QueueOccupancy;
+  session_id: SessionId2;
+  snapshot_ns: SnapshotNs;
   stage_ms: StageMs1;
-  window_s: WindowS;
+  throughput: ThroughputWindow | null;
 }
-export interface DroppedByReason {
+/**
+ * Cumulative, disjoint frame accounting for one session.
+ *
+ * captured == completed + superseded + discarded + failed + queued + in_flight  (always; one lock)
+ *
+ * This interface was referenced by `MedtSimContracts`'s JSON-Schema
+ * via the `definition` "SessionAccounting".
+ */
+export interface SessionAccounting {
+  captured: Captured;
+  completed: Completed;
+  discarded: Discarded;
+  discarded_by_reason: DiscardedByReason;
+  failed: Failed;
+  in_flight: InFlight;
+  publications_repeat: PublicationsRepeat;
+  publications_unique: PublicationsUnique;
+  queued: Queued;
+  superseded: Superseded;
+}
+export interface DiscardedByReason {
   [k: string]: number;
 }
 /**
@@ -475,6 +600,36 @@ export interface StageMs1 {
   [k: string]: StatSummary;
 }
 /**
+ * Event counts and rates over ONE common window [start_ns, end_ns] (engine-epoch monotonic ns).
+ *
+ * This interface was referenced by `MedtSimContracts`'s JSON-Schema
+ * via the `definition` "ThroughputWindow".
+ */
+export interface ThroughputWindow {
+  capture_fps: CaptureFps;
+  captured: Captured1;
+  completed: Completed1;
+  duration_s: DurationS;
+  end_ns: EndNs;
+  frozen: Frozen;
+  nominal_window_s: NominalWindowS;
+  partial: Partial;
+  processing_fps: ProcessingFps;
+  publish_fps: PublishFps;
+  published_unique: PublishedUnique;
+  start_ns: StartNs;
+}
+/**
+ * This interface was referenced by `MedtSimContracts`'s JSON-Schema
+ * via the `definition` "PublisherError".
+ */
+export interface PublisherError {
+  error: Error2;
+  published_ns: PublishedNs1;
+  seq: Seq1;
+  type: Type1;
+}
+/**
  * This interface was referenced by `MedtSimContracts`'s JSON-Schema
  * via the `definition` "SimulatorConfig".
  */
@@ -511,7 +666,6 @@ export interface GridConfig {
   mode: Mode2;
 }
 export interface PreprocessingConfig {
-  mirror_horizontal: MirrorHorizontal;
   process_height: ProcessHeight;
   process_width: ProcessWidth;
   resize_mode: ResizeMode;
@@ -550,6 +704,7 @@ export interface WebcamSourceConfig {
 export interface VisualizationConfig {
   flow_vector_spacing_px: FlowVectorSpacingPx;
   jpeg_quality: JpegQuality;
+  mirror_display: MirrorDisplay;
   preview_fps: PreviewFps;
   send_images: SendImages;
 }
@@ -603,7 +758,6 @@ export interface GridConfig1 {
  * via the `definition` "PreprocessingConfig".
  */
 export interface PreprocessingConfig1 {
-  mirror_horizontal: MirrorHorizontal;
   process_height: ProcessHeight;
   process_width: ProcessWidth;
   resize_mode: ResizeMode;
@@ -655,6 +809,7 @@ export interface VideoSourceConfig1 {
 export interface VisualizationConfig1 {
   flow_vector_spacing_px: FlowVectorSpacingPx;
   jpeg_quality: JpegQuality;
+  mirror_display: MirrorDisplay;
   preview_fps: PreviewFps;
   send_images: SendImages;
 }

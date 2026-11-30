@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { LiveMessage } from "../contracts/generated";
+import type { LiveMessage, PublisherError } from "../contracts/generated";
 
 export type ConnectionState = "connecting" | "open" | "closed";
 
@@ -8,6 +8,8 @@ export interface LiveStream {
   message: LiveMessage | null;
   receivedAt: number | null;
   retryInMs: number | null;
+  /** Latest publisher error envelope from the backend, cleared by the next good message (UI-01). */
+  publisherError: PublisherError | null;
 }
 
 type SocketFactory = (url: string) => WebSocket;
@@ -22,7 +24,7 @@ const defaultFactory: SocketFactory = (u) => new WebSocket(u);
 /** Subscribes to /ws/live. Reconnects with capped backoff. Never sends anything that controls the engine.
  *  `factory` must be referentially stable (module-level), or the socket is re-created every render. */
 export function useLiveStream(url: string = liveUrl(), factory: SocketFactory = defaultFactory): LiveStream {
-  const [state, setState] = useState<LiveStream>({ connection: "connecting", message: null, receivedAt: null, retryInMs: null });
+  const [state, setState] = useState<LiveStream>({ connection: "connecting", message: null, receivedAt: null, retryInMs: null, publisherError: null });
   const attempt = useRef(0);
 
   useEffect(() => {
@@ -38,11 +40,16 @@ export function useLiveStream(url: string = liveUrl(), factory: SocketFactory = 
         setState((s) => ({ ...s, connection: "open" }));
       };
       ws.onmessage = (ev: MessageEvent) => {
+        let msg: { type?: string };
         try {
-          const msg = JSON.parse(ev.data as string);
-          if (msg.type === "live") setState({ connection: "open", message: msg as LiveMessage, receivedAt: Date.now(), retryInMs: null });
+          msg = JSON.parse(ev.data as string);
         } catch {
-          /* ignore malformed frame */
+          return; // ignore malformed frame
+        }
+        if (msg.type === "live") {
+          setState({ connection: "open", message: msg as LiveMessage, receivedAt: Date.now(), retryInMs: null, publisherError: null });
+        } else if (msg.type === "error") {
+          setState((s) => ({ ...s, connection: "open", publisherError: msg as PublisherError, receivedAt: Date.now() }));
         }
       };
       ws.onclose = () => {

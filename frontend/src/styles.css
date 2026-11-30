@@ -125,3 +125,10 @@ tr.dim td { color: var(--muted); opacity: .6; }
   .side-by-side { grid-template-columns: 1fr; }
   .metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
+
+/* Phase 2.1 */
+.subhead { font-size: 11.5px; margin: 10px 0 6px; font-weight: 600; color: var(--accent-2); display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.metrics { grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); }
+.fresh-live { color: var(--ok); border-color: #1d5c46; }
+.fresh-paused, .fresh-historical { color: var(--warn); border-color: #5b4a17; }
+.fresh-none { color: var(--muted); }

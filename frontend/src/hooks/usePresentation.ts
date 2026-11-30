@@ -1,0 +1,75 @@
+import { useEffect, useRef, useState } from "react";
+import type { LiveMessage } from "../contracts/generated";
+
+/**
+ * UI-01: atomic frame presentation.
+ *
+ * A "presentation" is one LiveMessage plus its decoded images. It is committed only when ALL of its images
+ * have decoded, and only if no NEWER message has been committed meanwhile (monotonic arrival sequence).
+ * Every view, overlay, inspector and toolbar reads from the same presentation, so pixels, patch bounds,
+ * vectors and feature values always share one (session_id, frame_id, config_revision) identity.
+ *
+ * While the newest frame is still decoding, the previous coherent presentation stays visible and `pending`
+ * is true. A message without features (stopped session, error) clears the presentation immediately.
+ */
+
+export type ImageDecoder = (b64: string) => Promise<CanvasImageSource>;
+
+export const defaultDecoder: ImageDecoder = async (b64) => {
+  const img = new Image();
+  img.src = `data:image/jpeg;base64,${b64}`;
+  await img.decode();
+  return img;
+};
+
+export interface DecodedImages {
+  original: CanvasImageSource | null;
+  gray: CanvasImageSource | null;
+  edges: CanvasImageSource | null;
+}
+
+export interface Presentation {
+  key: string;
+  message: LiveMessage;
+  images: DecodedImages;
+}
+
+export function frameKey(m: LiveMessage | null | undefined): string | null {
+  const f = m?.features;
+  return f ? `${f.session_id}:${f.frame_id}:${f.config_revision}` : null;
+}
+
+const VIEWS = ["original", "gray", "edges"] as const;
+
+export function usePresentation(message: LiveMessage | null, decoder: ImageDecoder = defaultDecoder) {
+  const [presented, setPresented] = useState<Presentation | null>(null);
+  const arrival = useRef(0); // sequence of messages that started decoding
+  const committed = useRef(0); // sequence of the committed presentation
+  const lastKey = useRef<string | null>(null);
+
+  useEffect(() => {
+    const key = frameKey(message);
+    if (!message || !key) {
+      // stopped / no data: drop the presentation so stale (camera) imagery is not shown as live
+      arrival.current += 1;
+      committed.current = arrival.current;
+      lastKey.current = null;
+      setPresented(null);
+      return;
+    }
+    if (key === lastKey.current) return; // same frame re-sent (status-only repeat)
+    lastKey.current = key;
+    const seq = ++arrival.current;
+    const imgs = message.images ?? {};
+    Promise.all(VIEWS.map((v) => (imgs[v] ? decoder(imgs[v]).catch(() => null) : Promise.resolve(null)))).then(
+      ([original, gray, edges]) => {
+        if (seq <= committed.current) return; // a newer frame (or a clear) was already committed
+        committed.current = seq;
+        setPresented({ key, message, images: { original, gray, edges } });
+      },
+    );
+  }, [message, decoder]);
+
+  const latestKey = frameKey(message);
+  return { presented, pending: latestKey != null && presented?.key !== latestKey };
+}

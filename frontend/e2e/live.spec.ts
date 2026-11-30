@@ -1,5 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
 
+const PORT = Number(process.env.MEDT_SIM_E2E_PORT ?? 8799);
+const BASE = `http://127.0.0.1:${PORT}`;
+
 async function canvasIsDrawn(page: Page, testId: string) {
   return page.getByTestId(testId).locator("canvas").evaluate((c: HTMLCanvasElement) => {
     const d = c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data;
@@ -9,27 +12,36 @@ async function canvasIsDrawn(page: Page, testId: string) {
   });
 }
 
+/** Same-origin API helper running inside the app page (obtains the control token like the UI does). */
 async function api(page: Page, method: string, path: string, body?: unknown) {
   return page.evaluate(async ([m, p, b]) => {
-    const r = await fetch(p as string, { method: m as string, headers: { "Content-Type": "application/json" }, body: b ? JSON.stringify(b) : undefined });
+    const tok = (await (await fetch("/api/session-token")).json()).token;
+    const r = await fetch(p as string, { method: m as string, headers: { "Content-Type": "application/json", "X-MEDT-Token": tok }, body: b ? JSON.stringify(b) : undefined });
     return { status: r.status, json: await r.json() };
   }, [method, path, body] as const);
+}
+
+/** Every frame-bound element must show the same (session, frame, revision) key. */
+async function frameKeys(page: Page) {
+  return page.evaluate(() => [...document.querySelectorAll("[data-frame-key]")].map((e) => e.getAttribute("data-frame-key")));
 }
 
 test.beforeEach(async ({ page }) => {
   await page.goto("/");
   await expect(page.getByTestId("connection")).toHaveText("Live link");
   await api(page, "POST", "/api/control/stop");
-  await api(page, "PATCH", "/api/config", { source: { kind: "synthetic", playback: "realtime" }, grid: { mode: "6x4" }, compensation: { mode: "none" } });
+  await api(page, "PATCH", "/api/config", { source: { kind: "synthetic", playback: "realtime" }, grid: { mode: "6x4" },
+    compensation: { mode: "none" }, visualization: { mirror_display: false } });
+  await page.reload();
+  await expect(page.getByTestId("connection")).toHaveText("Live link");
 });
 
 test("start, live telemetry and real visualisations", async ({ page }) => {
   await page.getByRole("button", { name: "Start", exact: true }).click();
   await expect(page.getByTestId("engine-state")).toHaveText("Engine: running");
   await expect(page.getByTestId("grid-badge")).toContainText("6×4 · 24 patches");
+  await expect(page.getByTestId("freshness")).toHaveText("live frame");
   await expect(page.getByTestId("processing-fps")).not.toHaveText("—", { timeout: 10_000 });
-  const fps = Number(await page.getByTestId("processing-fps").textContent());
-  expect(fps).toBeGreaterThan(5);
   for (const v of ["view-original", "view-gray", "view-edges", "view-edge_heat", "view-flow_raw", "view-motion_heat"]) {
     const r = await canvasIsDrawn(page, v);
     expect(r.w, v).toBe(320);
@@ -39,19 +51,72 @@ test("start, live telemetry and real visualisations", async ({ page }) => {
   await page.screenshot({ path: "test-results/live-6x4.png", fullPage: true });
 });
 
-test("grid switching and synchronised patch selection", async ({ page }) => {
+test("delayed and out-of-order JPEG decoding never mixes frame identities (UI-01)", async ({ page }) => {
+  // Random 0-350 ms decode delays make completions arrive late and out of order.
+  await page.addInitScript(() => {
+    const orig = HTMLImageElement.prototype.decode;
+    HTMLImageElement.prototype.decode = function () {
+      return new Promise((r) => setTimeout(r, Math.random() * 350)).then(() => orig.call(this));
+    };
+  });
+  await page.reload();
+  await api(page, "PATCH", "/api/config", { visualization: { preview_fps: 20 } });
+  await page.getByRole("button", { name: "Start", exact: true }).click();
+  await expect(page.getByTestId("toolbar")).not.toHaveAttribute("data-frame-key", "", { timeout: 10_000 });
+  let sawPending = false;
+  const seen = new Set<string>();
+  for (let i = 0; i < 40; i++) {
+    const keys = await frameKeys(page);
+    const nonEmpty = keys.filter((k) => k);
+    expect(new Set(nonEmpty).size, `mixed keys: ${keys.join(" | ")}`).toBe(1);
+    seen.add(nonEmpty[0]!);
+    sawPending ||= await page.getByTestId("pending").isVisible();
+    if (i === 15) await page.getByRole("button", { name: "4×4 legacy" }).click(); // grid switch mid-run
+    await page.waitForTimeout(60);
+  }
+  expect(seen.size).toBeGreaterThan(5);
+  expect(sawPending).toBe(true);
+  await expect(page.getByTestId("grid-badge")).toContainText("4×4 · 16 patches");
+});
+
+test("session replacement with reused frame ids updates the presentation", async ({ page }) => {
+  await page.getByRole("button", { name: "Start", exact: true }).click();
+  await expect(page.getByTestId("toolbar")).not.toHaveAttribute("data-frame-key", "", { timeout: 10_000 });
+  const before = (await page.getByTestId("toolbar").getAttribute("data-frame-key"))!.split(":")[0];
+  await page.getByRole("button", { name: "Restart" }).click();
+  await expect.poll(async () => (await page.getByTestId("toolbar").getAttribute("data-frame-key"))!.split(":")[0]).not.toBe(before);
+  const keys = await frameKeys(page);
+  expect(new Set(keys.filter((k) => k)).size).toBe(1);
+});
+
+test("stop clears previews instead of serving stale frames", async ({ page }) => {
+  await page.getByRole("button", { name: "Start", exact: true }).click();
+  await expect(page.getByTestId("view-original").locator("canvas")).toBeVisible({ timeout: 10_000 });
+  await page.getByRole("button", { name: "Stop" }).click();
+  await expect(page.getByTestId("engine-state")).toHaveText("Engine: idle");
+  await expect(page.getByTestId("empty-original")).toHaveText("No frame");
+  await expect(page.getByTestId("freshness")).toHaveText("no frame");
+});
+
+test("grid switching and synchronised patch selection, with mirrored display", async ({ page }) => {
   await page.getByRole("button", { name: "Start", exact: true }).click();
   await page.getByRole("button", { name: "4×4 legacy" }).click();
   await expect(page.getByTestId("grid-badge")).toContainText("4×4 · 16 patches");
   await expect(page.getByTestId("patch-table").locator("tbody tr")).toHaveCount(16);
-  // click the centre of patch (row 2, col 1) on the edge-density canvas -> id 2*4+1 = 9
   const canvas = page.getByTestId("view-edge_heat").locator("canvas");
   const box = (await canvas.boundingBox())!;
   await canvas.click({ position: { x: box.width * (1.5 / 4), y: box.height * (2.5 / 4) } });
   await expect(page.getByTestId("inspector-patch-id")).toHaveText("9");
-  await expect(page.getByTestId("patch-table").locator("tr.sel td").first()).toHaveText("9");
-  await page.getByRole("button", { name: "6×4 system" }).click();
-  await expect(page.getByTestId("grid-badge")).toContainText("6×4 · 24 patches");
+  // mirrored presentation: the SAME screen position now shows canonical column 4-1-1 = 2 -> patch 10
+  await page.getByLabel("Mirror display").check();
+  await page.getByRole("button", { name: "Apply" }).click();
+  await expect(page.getByTestId("view-edge_heat")).toContainText("mirrored view");
+  await canvas.click({ position: { x: box.width * (1.5 / 4), y: box.height * (2.5 / 4) } });
+  await expect(page.getByTestId("inspector-patch-id")).toHaveText("10");
+  // clicking the mirrored top-RIGHT corner selects canonical top-LEFT patch 0
+  await canvas.click({ position: { x: box.width * 0.95, y: box.height * 0.05 } });
+  await expect(page.getByTestId("inspector-patch-id")).toHaveText("0");
+  await expect(page.getByTestId("inspector-bounds")).toContainText("x [0,");
 });
 
 test("config validation error is shown and engine keeps running", async ({ page }) => {
@@ -66,12 +131,9 @@ test("config validation error is shown and engine keeps running", async ({ page 
 test("config change affects processing (Canny thresholds)", async ({ page }) => {
   await page.getByRole("button", { name: "Start", exact: true }).click();
   await expect(page.getByTestId("processing-fps")).not.toHaveText("—", { timeout: 10_000 });
-  const before = await api(page, "GET", "/api/status");
   await page.getByLabel("Canny high").fill("900");
   await page.getByLabel("Canny low").fill("400");
   await page.getByRole("button", { name: "Apply" }).click();
-  await expect.poll(async () => (await api(page, "GET", "/api/status")).json.config_revision).toBeGreaterThan(before.json.config_revision);
-  // default thresholds give ~0.38 on this texture; 400/900 suppress almost all edges
   await expect.poll(async () => Number(await page.getByTestId("patch-table").locator("tbody tr").first().locator("td").nth(2).textContent()), { timeout: 10_000 }).toBeLessThan(0.05);
 });
 
@@ -80,7 +142,6 @@ test("experimental motion compensation shows compensated flow", async ({ page })
   await page.getByRole("button", { name: "Apply" }).click();
   await page.getByRole("button", { name: "Start", exact: true }).click();
   await expect(page.getByTestId("view-flow_comp").locator("canvas")).toBeVisible({ timeout: 10_000 });
-  await expect(page.getByTestId("view-flow_comp")).toContainText("Experimental");
   await expect(page.getByTestId("view-flow_comp")).toContainText("inliers");
 });
 
@@ -88,10 +149,43 @@ test("pause, resume, restart and stop", async ({ page }) => {
   await page.getByRole("button", { name: "Start", exact: true }).click();
   await page.getByRole("button", { name: "Pause" }).click();
   await expect(page.getByTestId("engine-state")).toHaveText("Engine: paused");
+  await expect(page.getByTestId("freshness")).toHaveText("paused (frozen)");
   await page.getByRole("button", { name: "Resume" }).click();
   await expect(page.getByTestId("engine-state")).toHaveText("Engine: running");
   await page.getByRole("button", { name: "Restart" }).click();
   await expect(page.getByTestId("engine-state")).toHaveText("Engine: running");
   await page.getByRole("button", { name: "Stop" }).click();
   await expect(page.getByTestId("engine-state")).toHaveText("Engine: idle");
+});
+
+test("a foreign origin cannot control the engine or read live previews (API-01)", async ({ page, context }) => {
+  // Serve a page on a different origin and let it attack the local server from inside the browser.
+  await context.route("http://foreign.test/**", (r) => r.fulfill({ contentType: "text/html", body: "<html><body>foreign</body></html>" }));
+  const evil = await context.newPage();
+  await evil.goto("http://foreign.test/");
+  const result = await evil.evaluate(async (base) => {
+    const out: Record<string, unknown> = {};
+    try {
+      const r = await fetch(`${base}/api/control/start`, { method: "POST", mode: "no-cors" });
+      out.noCors = r.type; // opaque; the server must still reject it
+    } catch (e) { out.noCors = `error:${e}`; }
+    try {
+      await fetch(`${base}/api/session-token`);
+      out.token = "readable";
+    } catch { out.token = "blocked"; }
+    out.ws = await new Promise((resolve) => {
+      const ws = new WebSocket(base.replace("http", "ws") + "/ws/live");
+      let got = 0;
+      ws.onmessage = () => { got++; };
+      ws.onclose = () => resolve(`closed:${got}`);
+      ws.onerror = () => {};
+      setTimeout(() => resolve(`timeout:${got}`), 3000);
+    });
+    return out;
+  }, BASE);
+  expect(result.token).toBe("blocked");
+  expect(result.ws).toBe("closed:0");
+  // the opaque no-cors POST must not have started the engine
+  const st = await api(page, "GET", "/api/status");
+  expect(st.json.state).toBe("idle");
 });

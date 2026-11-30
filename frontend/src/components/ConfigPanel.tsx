@@ -26,7 +26,9 @@ export function ConfigPanel({ config, sources, onApplied }: Props) {
   const [cameras, setCameras] = useState<ProbedCamera[] | null>(null);
   const [probeMsg, setProbeMsg] = useState<string | null>(null);
 
-  useEffect(() => setDraft(config), [config]);
+  // Reset the draft only when the server configuration actually changes revision (not on identical reloads).
+  const rev = config?.revision;
+  useEffect(() => setDraft(config), [rev]); // eslint-disable-line react-hooks/exhaustive-deps
   const dirty = useMemo(() => JSON.stringify(draft) !== JSON.stringify(config), [draft, config]);
   if (!draft) return <section className="panel"><h2>Configuration</h2><p className="muted">Loading…</p></section>;
 
@@ -152,7 +154,6 @@ export function ConfigPanel({ config, sources, onApplied }: Props) {
         {draft.preprocessing.resize_mode === "reference_stretch" && (
           <label>Height px (stretch)<input type="number" value={draft.preprocessing.process_height} onChange={num(["preprocessing", "process_height"])} /></label>
         )}
-        <label className="check"><input type="checkbox" checked={draft.preprocessing.mirror_horizontal} onChange={(e) => set(["preprocessing", "mirror_horizontal"])(e.target.checked)} /> Mirror (compatibility with main edge pipeline only)</label>
         {fieldErr("preprocessing") && <p className="field-error">{fieldErr("preprocessing")}</p>}
       </fieldset>
 
@@ -179,6 +180,7 @@ export function ConfigPanel({ config, sources, onApplied }: Props) {
           <label>Preview FPS<input type="number" value={draft.visualization.preview_fps} onChange={num(["visualization", "preview_fps"], 0.1)} /></label>
           <label>Vector px<input type="number" value={draft.visualization.flow_vector_spacing_px} onChange={num(["visualization", "flow_vector_spacing_px"])} /></label>
         </div>
+        <label className="check"><input type="checkbox" aria-label="Mirror display" checked={draft.visualization.mirror_display} onChange={(e) => set(["visualization", "mirror_display"])(e.target.checked)} /> Mirror display (presentation only; patch ids unchanged)</label>
         <label>Hardware profile (labelling)
           <select value={draft.hardware_profile} onChange={(e) => set(["hardware_profile"])(e.target.value)}>
             <option value="desktop_host">Desktop host (measured)</option>

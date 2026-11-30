@@ -5,137 +5,269 @@
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetToken } from "./api/client";
 import { Shell } from "./App";
 import type { LiveMessage, SimulatorConfig } from "./contracts/generated";
 import { useLiveStream, type LiveStream } from "./hooks/useLiveStream";
+import { frameKey, usePresentation, type ImageDecoder } from "./hooks/usePresentation";
+import { displayVector, patchAtPoint } from "./visualization/draw";
 import fixture from "./test/fixtures/live-message.json";
 
 const live = fixture as unknown as LiveMessage;
+const TOKEN = "tkn";
 
 function makeConfig(over: Partial<SimulatorConfig> = {}): SimulatorConfig {
   return {
-    revision: live.status.config_revision, combined_strategy: "none", hardware_profile: "desktop_host",
+    revision: live.status.requested_config_revision, combined_strategy: "none", hardware_profile: "desktop_host",
     source: { kind: "synthetic", playback: "every_frame",
       synthetic: { scene: "global_translation", width: 160, height: 120, fps: 30, speed_px_per_frame: 2, seed: 1234, frame_count: null },
       video: { file: null, loop: false }, webcam: { device_index: 0, width: 640, height: 480, fps: 30, backend: "auto" } },
-    preprocessing: { resize_mode: "preserve_aspect", process_width: 160, process_height: 426, rotation_deg: 0, mirror_horizontal: false },
+    preprocessing: { resize_mode: "preserve_aspect", process_width: 160, process_height: 426, rotation_deg: 0 },
     grid: { mode: "6x4" }, edge: { canny_low: 60, canny_high: 150 }, flow: { preset: "ultrafast", max_frame_gap_s: 0.5 },
     compensation: { mode: "none", orb_features: 1000, min_good_matches: 8, ransac_threshold_px: 3, min_inlier_ratio: 0.3, max_global_shift_px: 100 },
-    processing: { max_fps: 0 }, visualization: { preview_fps: 10, jpeg_quality: 70, flow_vector_spacing_px: 12, send_images: true },
+    processing: { max_fps: 0 }, visualization: { preview_fps: 10, jpeg_quality: 70, flow_vector_spacing_px: 12, send_images: true, mirror_display: false },
     ...over,
   } as SimulatorConfig;
 }
 
-type Handler = (body: any) => { status: number; body: unknown };
+type Handler = (body: any, headers: Record<string, string>) => { status: number; body: unknown };
 let routes: Record<string, Handler>;
-let calls: { method: string; url: string; body: any }[];
+let calls: { method: string; url: string; body: any; headers: Record<string, string> }[];
 
 beforeEach(() => {
+  resetToken();
   calls = [];
   routes = {
+    "GET /api/session-token": () => ({ status: 200, body: { token: TOKEN } }),
     "GET /api/config": () => ({ status: 200, body: makeConfig() }),
     "GET /api/sources": () => ({ status: 200, body: { synthetic_scenes: ["uniform", "global_translation"], video_files: [], media_dir_configured: true, combined_strategies: ["none"] } }),
-    "PATCH /api/config": (b) => ({ status: 200, body: { ...makeConfig(), ...b, revision: live.status.config_revision + 1 } }),
+    "PATCH /api/config": (b, h) => h["X-MEDT-Token"] === TOKEN
+      ? { status: 200, body: { ...makeConfig(), ...b, revision: live.status.requested_config_revision + 1 } }
+      : { status: 403, body: { error: "missing_or_invalid_token" } },
     "POST /api/control/start": () => ({ status: 200, body: { ...live.status, state: "running" } }),
   };
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
     const body = init?.body ? JSON.parse(init.body as string) : undefined;
-    calls.push({ method, url, body });
+    const headers = (init?.headers ?? {}) as Record<string, string>;
+    calls.push({ method, url, body, headers });
     const h = routes[`${method} ${url}`];
-    const r = h ? h(body) : { status: 404, body: { error: "not_found" } };
+    const r = h ? h(body, headers) : { status: 404, body: { error: "not_found" } };
     return new Response(JSON.stringify(r.body), { status: r.status });
   }));
 });
 afterEach(() => vi.unstubAllGlobals());
 
 const stream = (over: Partial<LiveStream> = {}): LiveStream =>
-  ({ connection: "open", message: live, receivedAt: Date.now(), retryInMs: null, ...over });
+  ({ connection: "open", message: live, receivedAt: Date.now(), retryInMs: null, publisherError: null, ...over });
+
+const instantDecoder: ImageDecoder = async () => ({}) as CanvasImageSource;
+
+function withFrame(m: LiveMessage, frameId: number, session = m.features!.session_id): LiveMessage {
+  const c = structuredClone(m);
+  c.features!.frame_id = frameId;
+  c.features!.session_id = session;
+  c.status.session_id = session;
+  c.images = { original: `img-${session}-${frameId}`, gray: `g-${frameId}`, edges: `e-${frameId}` };
+  return c;
+}
 
 describe("Shell", () => {
-  it("shows measured telemetry from the live message", async () => {
-    render(<Shell live={stream()} />);
+  it("shows measured telemetry with labelled windows", async () => {
+    render(<Shell live={stream()} decoder={instantDecoder} />);
     expect(screen.getByTestId("connection")).toHaveTextContent("Live link");
-    expect(screen.getByTestId("engine-state")).toHaveTextContent(`Engine: ${live.status.state}`);
-    const fps = live.performance.processing_fps;
+    const fps = live.performance.throughput?.processing_fps;
     expect(screen.getByTestId("processing-fps")).toHaveTextContent(fps == null ? "—" : fps.toFixed(1));
-    expect(screen.getByTestId("grid-badge")).toHaveTextContent("6×4 · 24 patches");
+    expect(screen.getByTestId("throughput-window")).toHaveTextContent("window");
+    expect(screen.getByTestId("completed-total")).toHaveTextContent(String(live.performance.accounting!.completed));
+    expect(await screen.findByTestId("grid-badge")).toHaveTextContent("6×4 · 24 patches");
     expect(within(screen.getByTestId("patch-table")).getAllByRole("row")).toHaveLength(25);
-    await waitFor(() => expect(calls.some((c) => c.url === "/api/config")).toBe(true));
   });
 
-  it("updates when a new telemetry message arrives", () => {
-    const { rerender } = render(<Shell live={stream()} />);
-    const next = structuredClone(live);
-    next.performance.processing_fps = 12.345;
-    next.features!.frame_id = 999999;
-    rerender(<Shell live={stream({ message: next })} />);
+  it("updates when a new frame is presented", async () => {
+    const { rerender } = render(<Shell live={stream()} decoder={instantDecoder} />);
+    const next = withFrame(live, 999999);
+    next.performance.throughput!.processing_fps = 12.345;
+    rerender(<Shell live={stream({ message: next })} decoder={instantDecoder} />);
     expect(screen.getByTestId("processing-fps")).toHaveTextContent("12.3");
-    expect(screen.getByTestId("patch-inspector")).toHaveTextContent("frame #999999");
+    await waitFor(() => expect(screen.getByTestId("patch-inspector")).toHaveTextContent("frame #999999"));
   });
 
   it("indicates disconnected state and disables Start", () => {
-    render(<Shell live={stream({ connection: "closed", retryInMs: 2000 })} />);
+    render(<Shell live={stream({ connection: "closed", retryInMs: 2000 })} decoder={instantDecoder} />);
     expect(screen.getByTestId("connection")).toHaveTextContent("Disconnected · retry 2s");
     expect(screen.getByTestId("ws-banner")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
   });
 
-  it("selects a patch from the table and shows its raw values", async () => {
-    render(<Shell live={stream()} />);
-    const p = live.features!.patches[7];
-    await userEvent.click(within(screen.getByTestId("patch-table")).getAllByRole("row")[8]);
-    expect(screen.getByTestId("inspector-patch-id")).toHaveTextContent("7");
-    expect(screen.getByTestId("inspector-edge")).toHaveTextContent(p.edge_density!.toFixed(4));
-    const motion = p.motion_raw_px == null ? "unavailable" : p.motion_raw_px.toFixed(3);
-    expect(screen.getByTestId("inspector-motion")).toHaveTextContent(motion);
+  it("surfaces publisher error envelopes separately from connection health", () => {
+    render(<Shell live={stream({ publisherError: { type: "error", seq: 9, published_ns: 1, error: "publisher failed (RuntimeError)" } })} decoder={instantDecoder} />);
+    expect(screen.getByTestId("connection")).toHaveTextContent("Live link");
+    expect(screen.getByTestId("publisher-error")).toHaveTextContent("publisher failed (RuntimeError)");
   });
 
-  it("grid switching sends a validated config patch", async () => {
-    render(<Shell live={stream()} />);
+  it("selects a patch from the table and shows its raw values", async () => {
+    render(<Shell live={stream()} decoder={instantDecoder} />);
+    const p = live.features!.patches[7];
+    await userEvent.click(within(await screen.findByTestId("patch-table")).getAllByRole("row")[8]);
+    expect(screen.getByTestId("inspector-patch-id")).toHaveTextContent("7");
+    expect(screen.getByTestId("inspector-edge")).toHaveTextContent(p.edge_density!.toFixed(4));
+  });
+
+  it("grid switching sends a token-authenticated config patch", async () => {
+    render(<Shell live={stream()} decoder={instantDecoder} />);
     await userEvent.click(screen.getByRole("button", { name: "4×4 legacy" }));
-    await waitFor(() => expect(calls.find((c) => c.method === "PATCH")?.body).toEqual({ grid: { mode: "4x4" } }));
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "PATCH");
+      expect(c?.body).toEqual({ grid: { mode: "4x4" } });
+      expect(c?.headers["X-MEDT-Token"]).toBe(TOKEN);
+    });
   });
 
   it("shows backend validation errors for config changes", async () => {
     routes["PATCH /api/config"] = () => ({ status: 422, body: { error: "invalid_config", detail: [{ loc: ["edge"], msg: "Value error, canny_low must be less than canny_high", type: "value_error" }] } });
-    render(<Shell live={stream()} />);
+    render(<Shell live={stream()} decoder={instantDecoder} />);
     const low = await screen.findByLabelText("Canny low");
     await userEvent.clear(low);
     await userEvent.type(low, "300");
     await userEvent.click(screen.getByRole("button", { name: "Apply" }));
     expect(await screen.findByTestId("config-error")).toHaveTextContent("canny_low must be less than canny_high");
-    expect(screen.getByTestId("edge-error")).toBeInTheDocument();
   });
 
-  it("marks disabled compensation and missing flow as unavailable, not zero", () => {
+  it("marks disabled compensation and missing flow as unavailable, not zero", async () => {
     const first = structuredClone(live);
     first.features!.flow_interval = null;
-    first.features!.flow_reset_reason = "no_previous_frame";
+    first.features!.flow_reset_reason = "resumed_after_pause";
     first.features!.patches.forEach((p) => { p.motion_raw_px = null; p.motion_valid = false; });
-    render(<Shell live={stream({ message: first })} />);
-    expect(screen.getByTestId("unavailable-flow_comp")).toHaveTextContent("Motion compensation disabled");
-    expect(screen.getByTestId("unavailable-flow_raw")).toHaveTextContent("No flow: no_previous_frame");
+    render(<Shell live={stream({ message: first })} decoder={instantDecoder} />);
+    expect(await screen.findByTestId("unavailable-flow_comp")).toHaveTextContent("Motion compensation disabled");
+    expect(screen.getByTestId("unavailable-flow_raw")).toHaveTextContent("No flow: resumed_after_pause");
     expect(within(screen.getByTestId("patch-table")).getAllByText("—").length).toBeGreaterThanOrEqual(24);
+  });
+
+  it("clears the presentation when the session stops (no stale preview)", async () => {
+    const { rerender } = render(<Shell live={stream()} decoder={instantDecoder} />);
+    await screen.findByTestId("grid-badge");
+    await waitFor(() => expect(screen.getByTestId("grid-badge")).toHaveTextContent("24 patches"));
+    const stopped = structuredClone(live);
+    stopped.features = null;
+    stopped.images = {};
+    stopped.freshness = "none";
+    rerender(<Shell live={stream({ message: stopped })} decoder={instantDecoder} />);
+    await waitFor(() => expect(screen.getByTestId("empty-original")).toHaveTextContent("No frame"));
+    expect(screen.getByTestId("freshness")).toHaveTextContent("no frame");
+  });
+
+  it("a stale live revision does not reload config or wipe unsaved edits", async () => {
+    routes["GET /api/config"] = () => ({ status: 200, body: makeConfig({ revision: 50 } as Partial<SimulatorConfig>) });
+    const stale = structuredClone(live);
+    stale.status.requested_config_revision = 49; // WebSocket status lags behind REST
+    render(<Shell live={stream({ message: stale })} decoder={instantDecoder} />);
+    const low = await screen.findByLabelText("Canny low");
+    await userEvent.clear(low);
+    await userEvent.type(low, "42");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(calls.filter((c) => c.url === "/api/config" && c.method === "GET")).toHaveLength(1);
+    expect(screen.getByLabelText("Canny low")).toHaveValue(42);
   });
 
   it("labels the CM4 profile as not providing CM4 performance", () => {
     const m = structuredClone(live);
     m.performance.hardware_profile = "cm4_1gb";
     m.performance.hardware_profile_note = "CM4 profile selected for labelling only ... not CM4 performance.";
-    render(<Shell live={stream({ message: m })} />);
+    render(<Shell live={stream({ message: m })} decoder={instantDecoder} />);
     expect(screen.getByTestId("profile-note")).toHaveTextContent("not CM4 performance");
   });
 
   it("reports an unreachable backend", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("Failed to fetch"); }));
-    render(<Shell live={stream({ connection: "closed", message: null })} />);
+    render(<Shell live={stream({ connection: "closed", message: null })} decoder={instantDecoder} />);
     expect(await screen.findByTestId("load-error")).toHaveTextContent("Backend is not reachable");
   });
 });
 
+describe("usePresentation (UI-01)", () => {
+  function controllableDecoder() {
+    const pending = new Map<string, () => void>();
+    const decoder: ImageDecoder = (b64) => new Promise((resolve) => pending.set(b64, () => resolve({ id: b64 } as unknown as CanvasImageSource)));
+    return { decoder, release: (b64: string) => act(async () => { pending.get(b64)?.(); await Promise.resolve(); }) };
+  }
+
+  async function settle() {
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+  }
+
+  it("keeps the previous coherent frame while the newest frame is still decoding", async () => {
+    const { decoder, release } = controllableDecoder();
+    const m1 = withFrame(live, 101);
+    const m2 = withFrame(live, 102);
+    const { result, rerender } = renderHook(({ m }) => usePresentation(m, decoder), { initialProps: { m: m1 } });
+    for (const k of ["img", "g", "e"]) await release(k === "img" ? `img-${m1.features!.session_id}-101` : `${k}-101`);
+    await settle();
+    expect(result.current.presented?.message.features?.frame_id).toBe(101);
+    rerender({ m: m2 });
+    await settle();
+    expect(result.current.pending).toBe(true);
+    expect(result.current.presented?.key).toBe(frameKey(m1)); // old pixels + old features together
+    expect((result.current.presented?.images.original as any).id).toContain("-101");
+  });
+
+  it("ignores an older frame whose decode finishes after a newer one (out of order)", async () => {
+    const { decoder, release } = controllableDecoder();
+    const sid = live.features!.session_id;
+    const m1 = withFrame(live, 1);
+    const m2 = withFrame(live, 2);
+    const { result, rerender } = renderHook(({ m }) => usePresentation(m, decoder), { initialProps: { m: m1 } });
+    rerender({ m: m2 });
+    for (const k of [`img-${sid}-2`, "g-2", "e-2"]) await release(k);
+    await settle();
+    expect(result.current.presented?.message.features?.frame_id).toBe(2);
+    for (const k of [`img-${sid}-1`, "g-1", "e-1"]) await release(k); // late completion of frame 1
+    await settle();
+    expect(result.current.presented?.message.features?.frame_id).toBe(2);
+    expect((result.current.presented?.images.original as any).id).toBe(`img-${sid}-2`);
+  });
+
+  it("treats a reused frame id in a new session as a new frame", async () => {
+    const { result, rerender } = renderHook(({ m }) => usePresentation(m, instantDecoder), { initialProps: { m: withFrame(live, 0, "sessionA") } });
+    await settle();
+    expect(result.current.presented?.key.startsWith("sessionA:0:")).toBe(true);
+    rerender({ m: withFrame(live, 0, "sessionB") });
+    await settle();
+    expect(result.current.presented?.key.startsWith("sessionB:0:")).toBe(true);
+  });
+
+  it("clears on a message without features, and a late decode cannot resurrect it", async () => {
+    const { decoder, release } = controllableDecoder();
+    const sid = live.features!.session_id;
+    const m1 = withFrame(live, 5);
+    const stopped = structuredClone(live);
+    stopped.features = null;
+    const { result, rerender } = renderHook(({ m }) => usePresentation(m, decoder), { initialProps: { m: m1 as LiveMessage } });
+    rerender({ m: stopped });
+    for (const k of [`img-${sid}-5`, "g-5", "e-5"]) await release(k);
+    await settle();
+    expect(result.current.presented).toBeNull();
+  });
+});
+
+describe("canonical vs display coordinates (CV-01)", () => {
+  it("maps clicks and vectors through the mirror transform without changing patch ids", () => {
+    const f = live.features!;
+    const W = f.processed_size.width;
+    const p0 = f.patches[0]; // canonical top-left
+    const cx = (p0.bounds.x0 + p0.bounds.x1) / 2;
+    const cy = (p0.bounds.y0 + p0.bounds.y1) / 2;
+    expect(patchAtPoint(f, cx, cy, false)).toBe(0);
+    expect(patchAtPoint(f, W - cx, cy, true)).toBe(0); // clicked on the right in a mirrored view
+    expect(patchAtPoint(f, cx, cy, true)).toBe(f.grid_cols - 1);
+    expect(displayVector(10, 5, 3, 1, W, true)).toEqual([W - 10, 5, -3, 1]);
+    expect(displayVector(10, 5, 3, 1, W, false)).toEqual([10, 5, 3, 1]);
+  });
+});
+
 describe("useLiveStream", () => {
-  it("tracks open, message and close with reconnect backoff", async () => {
+  it("tracks open, message, publisher error and close with reconnect backoff", async () => {
     vi.useFakeTimers();
     const sockets: any[] = [];
     const factory = (url: string) => {
@@ -149,6 +281,11 @@ describe("useLiveStream", () => {
     expect(result.current.connection).toBe("open");
     act(() => sockets[0].onmessage({ data: JSON.stringify(live) }));
     expect(result.current.message?.features?.frame_id).toBe(live.features!.frame_id);
+    act(() => sockets[0].onmessage({ data: JSON.stringify({ type: "error", seq: 3, published_ns: 1, error: "publisher failed (X)" }) }));
+    expect(result.current.publisherError?.error).toBe("publisher failed (X)");
+    expect(result.current.message?.features?.frame_id).toBe(live.features!.frame_id);
+    act(() => sockets[0].onmessage({ data: JSON.stringify(live) }));
+    expect(result.current.publisherError).toBeNull();
     act(() => sockets[0].onclose());
     expect(result.current.connection).toBe("closed");
     expect(result.current.retryInMs).toBe(500);

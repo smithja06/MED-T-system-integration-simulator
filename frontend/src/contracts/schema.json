@@ -216,10 +216,24 @@
             "no_history",
             "insufficient_features",
             "estimation_failed",
-            "implausible"
+            "implausible",
+            "invalid_transform"
           ],
           "title": "Status",
           "type": "string"
+        },
+        "valid_fraction": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Fraction of predicted global-flow pixels that are finite",
+          "title": "Valid Fraction"
         }
       },
       "required": [
@@ -229,6 +243,7 @@
         "inliers",
         "inlier_ratio",
         "max_global_shift_px",
+        "valid_fraction",
         "label"
       ],
       "title": "CompensationInfo",
@@ -264,17 +279,17 @@
     "EngineStatus": {
       "additionalProperties": false,
       "properties": {
-        "captured_frames": {
-          "title": "Captured Frames",
-          "type": "integer"
-        },
-        "config_revision": {
-          "title": "Config Revision",
-          "type": "integer"
-        },
-        "dropped_frames": {
-          "title": "Dropped Frames",
-          "type": "integer"
+        "applied_config_revision": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Revision the current session's processing has applied",
+          "title": "Applied Config Revision"
         },
         "epoch_wall_time": {
           "title": "Epoch Wall Time",
@@ -291,8 +306,9 @@
           ],
           "title": "Error"
         },
-        "processed_frames": {
-          "title": "Processed Frames",
+        "requested_config_revision": {
+          "description": "Latest accepted configuration",
+          "title": "Requested Config Revision",
           "type": "integer"
         },
         "session_id": {
@@ -326,6 +342,11 @@
           ],
           "title": "State",
           "type": "string"
+        },
+        "workers_alive": {
+          "description": "Live capture/processing threads owned by the engine (any session)",
+          "title": "Workers Alive",
+          "type": "integer"
         }
       },
       "required": [
@@ -333,11 +354,10 @@
         "session_id",
         "error",
         "source",
-        "config_revision",
+        "requested_config_revision",
+        "applied_config_revision",
         "epoch_wall_time",
-        "captured_frames",
-        "processed_frames",
-        "dropped_frames"
+        "workers_alive"
       ],
       "title": "EngineStatus",
       "type": "object"
@@ -363,6 +383,7 @@
     },
     "FeatureFrame": {
       "additionalProperties": false,
+      "description": "Identity of a frame is (session_id, frame_id, config_revision). frame_id restarts at 0 in every session.",
       "properties": {
         "capture_ns": {
           "title": "Capture Ns",
@@ -379,11 +400,30 @@
           ],
           "default": null
         },
+        "combined_error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Strategy failure or invalid output; features remain valid",
+          "title": "Combined Error"
+        },
         "compensation": {
           "$ref": "#/$defs/CompensationInfo"
         },
         "config_revision": {
+          "description": "Revision of the configuration actually applied to this frame",
           "title": "Config Revision",
+          "type": "integer"
+        },
+        "continuity_generation": {
+          "description": "Flow is only computed between frames of the same generation",
+          "title": "Continuity Generation",
           "type": "integer"
         },
         "flow_interval": {
@@ -492,6 +532,16 @@
           "title": "Stage Ms",
           "type": "object"
         },
+        "time_basis": {
+          "enum": [
+            "video_pts",
+            "video_nominal_index",
+            "synthetic_nominal_index",
+            "host_monotonic_capture"
+          ],
+          "title": "Time Basis",
+          "type": "string"
+        },
         "valid_region": {
           "$ref": "#/$defs/Bounds"
         }
@@ -500,9 +550,11 @@
         "frame_id",
         "session_id",
         "config_revision",
+        "continuity_generation",
         "source_kind",
         "source_frame_index",
         "source_time_s",
+        "time_basis",
         "capture_ns",
         "processing_start_ns",
         "processing_end_ns",
@@ -518,7 +570,8 @@
         "normalization",
         "stage_ms",
         "patches",
-        "combined"
+        "combined",
+        "combined_error"
       ],
       "title": "FeatureFrame",
       "type": "object"
@@ -603,25 +656,45 @@
     "FlowInterval": {
       "additionalProperties": false,
       "properties": {
+        "capture_frame_gap": {
+          "description": "Difference of engine frame ids (captures). >1: captured frames were superseded between the processed pair",
+          "title": "Capture Frame Gap",
+          "type": "integer"
+        },
         "dt_s": {
-          "description": "Source-time interval between the two frames",
+          "description": "Interval between the two frames on the source time basis (see time_basis)",
           "title": "Dt S",
           "type": "number"
         },
-        "frame_gap": {
-          "description": "Source frame index difference; >1 means frames were skipped",
-          "title": "Frame Gap",
-          "type": "integer"
+        "host_dt_s": {
+          "description": "Interval between the two host capture timestamps (monotonic)",
+          "title": "Host Dt S",
+          "type": "number"
         },
         "prev_frame_id": {
           "title": "Prev Frame Id",
           "type": "integer"
+        },
+        "source_frame_gap": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Source frame-index difference; None when the source has no frame index (webcam)",
+          "title": "Source Frame Gap"
         }
       },
       "required": [
         "prev_frame_id",
-        "frame_gap",
-        "dt_s"
+        "capture_frame_gap",
+        "source_frame_gap",
+        "dt_s",
+        "host_dt_s"
       ],
       "title": "FlowInterval",
       "type": "object"
@@ -670,6 +743,7 @@
     },
     "LiveMessage": {
       "additionalProperties": false,
+      "description": "features, images and flow vectors in one message always come from the SAME (session, frame, revision).",
       "properties": {
         "features": {
           "anyOf": [
@@ -703,6 +777,17 @@
           ],
           "default": null
         },
+        "freshness": {
+          "description": "live: running session; paused: frozen while paused; historical: session ended (video/synthetic only); none: no frame data",
+          "enum": [
+            "live",
+            "paused",
+            "historical",
+            "none"
+          ],
+          "title": "Freshness",
+          "type": "string"
+        },
         "images": {
           "additionalProperties": {
             "type": "string"
@@ -713,6 +798,15 @@
         },
         "performance": {
           "$ref": "#/$defs/PerformanceSnapshot"
+        },
+        "published_ns": {
+          "title": "Published Ns",
+          "type": "integer"
+        },
+        "seq": {
+          "description": "Publisher sequence number",
+          "title": "Seq",
+          "type": "integer"
         },
         "status": {
           "$ref": "#/$defs/EngineStatus"
@@ -726,7 +820,10 @@
       },
       "required": [
         "type",
+        "seq",
+        "published_ns",
         "status",
+        "freshness",
         "features",
         "performance",
         "images",
@@ -920,31 +1017,15 @@
     "PerformanceSnapshot": {
       "additionalProperties": false,
       "properties": {
-        "capture_fps": {
+        "accounting": {
           "anyOf": [
             {
-              "type": "number"
+              "$ref": "#/$defs/SessionAccounting"
             },
             {
               "type": "null"
             }
-          ],
-          "title": "Capture Fps"
-        },
-        "captured_frames": {
-          "title": "Captured Frames",
-          "type": "integer"
-        },
-        "dropped_by_reason": {
-          "additionalProperties": {
-            "type": "integer"
-          },
-          "title": "Dropped By Reason",
-          "type": "object"
-        },
-        "dropped_frames": {
-          "title": "Dropped Frames",
-          "type": "integer"
+          ]
         },
         "frame_age_ms_at_processing": {
           "$ref": "#/$defs/StatSummary"
@@ -963,6 +1044,16 @@
         "hardware_profile_note": {
           "title": "Hardware Profile Note",
           "type": "string"
+        },
+        "latency_note": {
+          "default": "Pipeline processing time on the host. NOT camera-to-motor end-to-end latency.",
+          "title": "Latency Note",
+          "type": "string"
+        },
+        "latency_window_s": {
+          "description": "Look-back window for stage_ms and frame-age percentiles",
+          "title": "Latency Window S",
+          "type": "number"
         },
         "process_cpu_percent": {
           "anyOf": [
@@ -986,34 +1077,8 @@
           ],
           "title": "Process Rss Mb"
         },
-        "processed_frames": {
-          "title": "Processed Frames",
-          "type": "integer"
-        },
-        "processing_fps": {
-          "anyOf": [
-            {
-              "type": "number"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "title": "Processing Fps"
-        },
         "provenance": {
           "$ref": "#/$defs/MeasurementProvenance"
-        },
-        "publish_fps": {
-          "anyOf": [
-            {
-              "type": "number"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "title": "Publish Fps"
         },
         "queue_capacity": {
           "additionalProperties": {
@@ -1029,6 +1094,21 @@
           "title": "Queue Occupancy",
           "type": "object"
         },
+        "session_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Session Id"
+        },
+        "snapshot_ns": {
+          "title": "Snapshot Ns",
+          "type": "integer"
+        },
         "stage_ms": {
           "additionalProperties": {
             "$ref": "#/$defs/StatSummary"
@@ -1036,23 +1116,27 @@
           "title": "Stage Ms",
           "type": "object"
         },
-        "window_s": {
-          "title": "Window S",
-          "type": "number"
+        "throughput": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThroughputWindow"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
-        "window_s",
-        "capture_fps",
-        "processing_fps",
-        "publish_fps",
+        "session_id",
+        "snapshot_ns",
+        "throughput",
+        "accounting",
+        "latency_window_s",
         "stage_ms",
         "frame_age_ms_at_processing",
         "frame_age_ms_at_publish",
-        "captured_frames",
-        "processed_frames",
-        "dropped_frames",
-        "dropped_by_reason",
+        "latency_note",
         "queue_occupancy",
         "queue_capacity",
         "process_cpu_percent",
@@ -1067,12 +1151,6 @@
     "PreprocessingConfig": {
       "additionalProperties": false,
       "properties": {
-        "mirror_horizontal": {
-          "default": false,
-          "description": "Compatibility only (main edge pipeline mirrors). Canonical coordinates are unmirrored.",
-          "title": "Mirror Horizontal",
-          "type": "boolean"
-        },
         "process_height": {
           "default": 426,
           "description": "Used only by reference_stretch.",
@@ -1114,8 +1192,7 @@
         "resize_mode",
         "process_width",
         "process_height",
-        "rotation_deg",
-        "mirror_horizontal"
+        "rotation_deg"
       ],
       "title": "PreprocessingConfig",
       "type": "object"
@@ -1136,6 +1213,105 @@
         "max_fps"
       ],
       "title": "ProcessingConfig",
+      "type": "object"
+    },
+    "PublisherError": {
+      "additionalProperties": false,
+      "properties": {
+        "error": {
+          "title": "Error",
+          "type": "string"
+        },
+        "published_ns": {
+          "title": "Published Ns",
+          "type": "integer"
+        },
+        "seq": {
+          "title": "Seq",
+          "type": "integer"
+        },
+        "type": {
+          "const": "error",
+          "default": "error",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "seq",
+        "published_ns",
+        "error"
+      ],
+      "title": "PublisherError",
+      "type": "object"
+    },
+    "SessionAccounting": {
+      "additionalProperties": false,
+      "description": "Cumulative, disjoint frame accounting for one session.\n\ncaptured == completed + superseded + discarded + failed + queued + in_flight  (always; one lock)",
+      "properties": {
+        "captured": {
+          "title": "Captured",
+          "type": "integer"
+        },
+        "completed": {
+          "title": "Completed",
+          "type": "integer"
+        },
+        "discarded": {
+          "description": "Removed from the slot by stop/shutdown",
+          "title": "Discarded",
+          "type": "integer"
+        },
+        "discarded_by_reason": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Discarded By Reason",
+          "type": "object"
+        },
+        "failed": {
+          "description": "Processing raised an exception for this frame",
+          "title": "Failed",
+          "type": "integer"
+        },
+        "in_flight": {
+          "title": "In Flight",
+          "type": "integer"
+        },
+        "publications_repeat": {
+          "description": "Publisher ticks that re-sent an already published frame or status only",
+          "title": "Publications Repeat",
+          "type": "integer"
+        },
+        "publications_unique": {
+          "description": "Distinct (session, frame) results published to clients",
+          "title": "Publications Unique",
+          "type": "integer"
+        },
+        "queued": {
+          "title": "Queued",
+          "type": "integer"
+        },
+        "superseded": {
+          "description": "Overwritten in the capture slot by a newer frame (realtime mode)",
+          "title": "Superseded",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "captured",
+        "completed",
+        "superseded",
+        "discarded",
+        "failed",
+        "queued",
+        "in_flight",
+        "discarded_by_reason",
+        "publications_unique",
+        "publications_repeat"
+      ],
+      "title": "SessionAccounting",
       "type": "object"
     },
     "SimulatorConfig": {
@@ -1190,7 +1366,6 @@
         "preprocessing": {
           "$ref": "#/$defs/PreprocessingConfig",
           "default": {
-            "mirror_horizontal": false,
             "process_height": 426,
             "process_width": 320,
             "resize_mode": "preserve_aspect",
@@ -1241,6 +1416,7 @@
           "default": {
             "flow_vector_spacing_px": 12,
             "jpeg_quality": 70,
+            "mirror_display": false,
             "preview_fps": 10.0,
             "send_images": true
           }
@@ -1589,6 +1765,99 @@
       "title": "SyntheticSourceConfig",
       "type": "object"
     },
+    "ThroughputWindow": {
+      "additionalProperties": false,
+      "description": "Event counts and rates over ONE common window [start_ns, end_ns] (engine-epoch monotonic ns).",
+      "properties": {
+        "capture_fps": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Capture Fps"
+        },
+        "captured": {
+          "title": "Captured",
+          "type": "integer"
+        },
+        "completed": {
+          "title": "Completed",
+          "type": "integer"
+        },
+        "duration_s": {
+          "title": "Duration S",
+          "type": "number"
+        },
+        "end_ns": {
+          "title": "End Ns",
+          "type": "integer"
+        },
+        "frozen": {
+          "description": "True if the session has stopped/ended; end_ns is the session end",
+          "title": "Frozen",
+          "type": "boolean"
+        },
+        "nominal_window_s": {
+          "title": "Nominal Window S",
+          "type": "number"
+        },
+        "partial": {
+          "description": "True if the session is younger than the nominal window",
+          "title": "Partial",
+          "type": "boolean"
+        },
+        "processing_fps": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Processing Fps"
+        },
+        "publish_fps": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Publish Fps"
+        },
+        "published_unique": {
+          "title": "Published Unique",
+          "type": "integer"
+        },
+        "start_ns": {
+          "title": "Start Ns",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start_ns",
+        "end_ns",
+        "duration_s",
+        "nominal_window_s",
+        "partial",
+        "frozen",
+        "captured",
+        "completed",
+        "published_unique",
+        "capture_fps",
+        "processing_fps",
+        "publish_fps"
+      ],
+      "title": "ThroughputWindow",
+      "type": "object"
+    },
     "VideoSourceConfig": {
       "additionalProperties": false,
       "properties": {
@@ -1636,6 +1905,12 @@
           "title": "Jpeg Quality",
           "type": "integer"
         },
+        "mirror_display": {
+          "default": false,
+          "description": "Presentation only: the UI mirrors images, bounds and vectors. Patch ids and feature values are unaffected (canonical unmirrored coordinates).",
+          "title": "Mirror Display",
+          "type": "boolean"
+        },
         "preview_fps": {
           "default": 10.0,
           "maximum": 30,
@@ -1653,7 +1928,8 @@
         "preview_fps",
         "jpeg_quality",
         "flow_vector_spacing_px",
-        "send_images"
+        "send_images",
+        "mirror_display"
       ],
       "title": "VisualizationConfig",
       "type": "object"
@@ -1728,6 +2004,9 @@
     },
     "PerformanceSnapshot": {
       "$ref": "#/$defs/PerformanceSnapshot"
+    },
+    "PublisherError": {
+      "$ref": "#/$defs/PublisherError"
     },
     "SimulatorConfig": {
       "$ref": "#/$defs/SimulatorConfig"

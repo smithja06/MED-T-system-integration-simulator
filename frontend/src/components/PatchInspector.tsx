@@ -15,21 +15,21 @@ function Validity({ ok, label }: { ok: boolean; label: string }) {
   return <span className={ok ? "flag ok" : "flag off"}>{label}{ok ? "" : " ✕"}</span>;
 }
 
-export function PatchInspector({ f, selected, onSelect }: { f: FeatureFrame | null; selected: number | null; onSelect: (id: number) => void }) {
-  if (!f) return <section className="panel"><h2>Patch inspector</h2><p className="muted">Start the engine to inspect patches.</p></section>;
+export function PatchInspector({ f, frameKey, selected, onSelect }: { f: FeatureFrame | null; frameKey: string | null; selected: number | null; onSelect: (id: number) => void }) {
+  if (!f) return <section className="panel" data-testid="patch-inspector" data-frame-key=""><h2>Patch inspector</h2><p className="muted">No frame. Start the engine to inspect patches.</p></section>;
   const p: PatchFeature | undefined = f.patches.find((q) => q.patch_id === selected) ?? undefined;
   return (
-    <section className="panel" data-testid="patch-inspector">
-      <h2>Patch inspector <span className="muted small">frame #{f.frame_id}</span></h2>
+    <section className="panel" data-testid="patch-inspector" data-frame-key={frameKey ?? ""}>
+      <h2>Patch inspector <span className="muted small">frame #{f.frame_id} · rev {f.config_revision}</span></h2>
       {p ? (
         <div className="kv-grid">
           <Row k="Patch id" v={<span data-testid="inspector-patch-id">{p.patch_id}</span>} />
           <Row k="Row, col" v={`${p.row}, ${p.col}`} />
-          <Row k="Pixel bounds" v={`x [${p.bounds.x0}, ${p.bounds.x1})  y [${p.bounds.y0}, ${p.bounds.y1})`} />
+          <Row k="Pixel bounds (canonical)" v={<span data-testid="inspector-bounds">{`x [${p.bounds.x0}, ${p.bounds.x1})  y [${p.bounds.y0}, ${p.bounds.y1})`}</span>} />
           <Row k="Valid pixels" v={p.valid_pixels} />
           <Row k="Edge density" v={<span data-testid="inspector-edge">{fmt(p.edge_density, 4)}</span>} />
           <Row k="Motion raw (px/frame pair)" v={<span data-testid="inspector-motion">{fmt(p.motion_raw_px, 3)}</span>} />
-          <Row k="Motion raw (px/s)" v={fmt(p.motion_raw_px_per_s, 1)} />
+          <Row k={`Motion raw (px/s, ${f.time_basis})`} v={fmt(p.motion_raw_px_per_s, 1)} />
           <Row k="Mean dx, dy (px)" v={p.mean_dx_px == null ? "unavailable" : `${p.mean_dx_px.toFixed(2)}, ${(p.mean_dy_px ?? 0).toFixed(2)}`} />
           <Row k="Motion compensated (px)" v={fmt(p.motion_comp_px, 3)} />
           <Row k="Validity" mono={false} v={<><Validity ok={p.edge_valid} label="edge" /> <Validity ok={p.motion_valid} label="motion" /> <Validity ok={p.motion_comp_valid} label="comp" /></>} />

@@ -3,6 +3,7 @@ import { ApiError, api, type SourcesInfo } from "./api/client";
 import { ConfigPanel } from "./components/ConfigPanel";
 import type { SimulatorConfig } from "./contracts/generated";
 import { useLiveStream, type LiveStream } from "./hooks/useLiveStream";
+import type { ImageDecoder } from "./hooks/usePresentation";
 import { LiveWorkspace } from "./workspaces/LiveWorkspace";
 
 const WORKSPACES = [
@@ -19,7 +20,7 @@ export function App() {
   return <Shell live={useLiveStream()} />;
 }
 
-export function Shell({ live }: { live: LiveStream }) {
+export function Shell({ live, decoder }: { live: LiveStream; decoder?: ImageDecoder }) {
   const [config, setConfig] = useState<SimulatorConfig | null>(null);
   const [sources, setSources] = useState<SourcesInfo | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -37,8 +38,10 @@ export function Shell({ live }: { live: LiveStream }) {
   }, []);
   useEffect(() => { void load(); }, [load]);
   // keep config in sync when another client (or a restart) changed it
-  const rev = live.message?.status.config_revision;
-  useEffect(() => { if (rev != null && config && rev !== config.revision) void load(); }, [rev, config, load]);
+  const rev = live.message?.status.requested_config_revision;
+  // Only a NEWER live revision triggers a reload; a stale WebSocket status (older revision) must not, or the
+  // reload loop would keep resetting the configuration panel while the user edits it.
+  useEffect(() => { if (rev != null && config && rev > config.revision) void load(); }, [rev, config, load]);
 
   const status = live.message?.status ?? null;
   const state = status?.state ?? "unknown";
@@ -79,7 +82,9 @@ export function Shell({ live }: { live: LiveStream }) {
           </span>
           <span className={`pill state-${state}`} data-testid="engine-state">Engine: {state}</span>
           <span className="pill neutral" title="Selected input source">{status?.source?.description ?? config?.source.kind ?? "—"}</span>
-          <span className="pill neutral mono" title="Active configuration revision">rev {status?.config_revision ?? "—"}</span>
+          <span className="pill neutral mono" title="Requested (latest accepted) / applied by the running session" data-testid="revisions">
+            rev {status?.requested_config_revision ?? "—"}{status?.applied_config_revision != null && status.applied_config_revision !== status.requested_config_revision ? ` (applied ${status.applied_config_revision})` : ""}
+          </span>
           <span className={`pill ${perf?.hardware_profile === "cm4_1gb" ? "warn" : "neutral"}`} title={perf?.hardware_profile_note}>
             {perf?.hardware_profile === "cm4_1gb" ? "Profile: CM4 1 GB (no model)" : "Profile: desktop host"} · measured on host
           </span>
@@ -112,9 +117,10 @@ export function Shell({ live }: { live: LiveStream }) {
         <main className="main">
           {loadError && <div className="banner error" role="alert" data-testid="load-error">Backend unavailable: {loadError} <button type="button" onClick={load}>Retry</button></div>}
           {live.connection !== "open" && !loadError && <div className="banner warn" data-testid="ws-banner">Live telemetry link is {live.connection}. Values shown may be stale.</div>}
+          {live.publisherError && <div className="banner error" role="alert" data-testid="publisher-error">Telemetry publisher error: {live.publisherError.error}. Displayed data may be stale.</div>}
           {status?.error && <div className="banner error" role="alert" data-testid="engine-error">Engine error: {status.error}</div>}
           {actionError && <div className="banner error" role="alert">{actionError}</div>}
-          <LiveWorkspace message={live.message} onGridMode={setGrid} />
+          <LiveWorkspace message={live.message} onGridMode={setGrid} decoder={decoder} mirror={config?.visualization.mirror_display ?? false} />
         </main>
 
         <aside className="aside">
