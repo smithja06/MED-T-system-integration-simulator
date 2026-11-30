@@ -1,18 +1,46 @@
-# MED-T-system-integration-simulator
-Develop a local-first, browser-based engineering simulator that executes the actual MED-T processing pipeline and replaces unavailable hardware with configurable virtual components.
+# MED-T System Integration Simulator
 
-## Status
+A local-first, browser-based engineering simulator for McMaster MED-T's Sensory Substitution project. It runs the actual MED-T processing algorithms and stands in for hardware that isn't available yet.
 
-Phase 1 (repository audit, architecture and specification) is complete and awaiting review. No simulator code exists yet.
+![Live workspace](docs/images/phase2-live-workspace.jpg)
+
+## Status: Phase 2 (functional CV engine), awaiting review
+
+| Area | State |
+|---|---|
+| Synthetic, video and webcam input | implemented |
+| Shared preprocessing (aspect-preserving, explicit orientation) | implemented |
+| Edge density (Canny), production-derived from MED-T `main` | implemented, reference-tested |
+| DIS optical flow, production-derived from MED-T `DIS.py` | implemented, reference-tested |
+| ORB + RANSAC homography ego-motion compensation | implemented, **experimental**, optional |
+| 6×4 (default) and 4×4 (legacy) processing grids | implemented |
+| Threaded latest-frame engine, measured telemetry | implemented |
+| FastAPI + WebSocket, React/TypeScript/Vite Live workspace | implemented |
+| Combined edge + DIS pipeline | **pending from the team**; extension point ready |
+| Classification, V1 packets, UART, firmware, ERM output | deferred (Phases 3-4) |
+
+## Quick start (Windows)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\setup_windows.ps1
+powershell -ExecutionPolicy Bypass -File scripts\run_windows.ps1
+```
+
+Then open http://127.0.0.1:8765. Full instructions, including Linux/WSL, tests and media, are in [docs/setup.md](docs/setup.md).
 
 ## Documentation
 
-- [Phase 1 handoff](docs/phase-01-handoff.md): start here
-- [Repository audit](docs/repository-audit.md) · [Binary protocol](docs/binary-protocol.md) · [System contracts](docs/system-contracts.md)
-- [Architecture](docs/architecture.md) · [ADRs](docs/adr/) · [Hardware profiles](docs/hardware-profiles.md)
-- [Simulation limitations](docs/simulation-limitations.md) · [Roadmap](docs/development-roadmap.md) · [MVP acceptance](docs/mvp-acceptance-criteria.md) · [Risks](docs/risk-register.md)
-- [Phase 1 protocol spike](spikes/phase1-protocol-verification/README.md)
+| | |
+|---|---|
+| Start here | [Phase 2 handoff](docs/phase-02-handoff.md) · [Phase 2 acceptance](docs/phase-02-acceptance-criteria.md) · [Setup](docs/setup.md) |
+| Architecture | [Architecture](docs/architecture.md) · [System contracts](docs/system-contracts.md) · [ADRs](docs/adr/) · [Combined-pipeline integration](docs/combined-pipeline-integration.md) |
+| Evidence | [Repository audit](docs/repository-audit.md) · [Binary protocol](docs/binary-protocol.md) · [Provenance](PROVENANCE.md) |
+| Planning | [Roadmap](docs/development-roadmap.md) · [MVP acceptance](docs/mvp-acceptance-criteria.md) · [Risks](docs/risk-register.md) · [Hardware profiles](docs/hardware-profiles.md) · [Limitations](docs/simulation-limitations.md) |
+| History | [Phase 1 handoff](docs/phase-01-handoff.md) · [Phase 1 protocol spike](spikes/phase1-protocol-verification/README.md) |
 
 Agent guidance: [AGENTS.md](AGENTS.md).
 
-The MED-T reference code (McMaster-MED-T/MEDT_SensorySubstitution) is Apache-2.0 licensed. Any code derived from it will carry provenance headers and that licence.
+## Licence
+
+- Simulator code: MIT ([LICENSE](LICENSE)).
+- Code derived from McMaster-MED-T/MEDT_SensorySubstitution: Apache-2.0 ([LICENSES/Apache-2.0.txt](LICENSES/Apache-2.0.txt)), see [NOTICE](NOTICE) and [PROVENANCE.md](PROVENANCE.md).

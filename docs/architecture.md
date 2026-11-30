@@ -1,100 +1,125 @@
 # Simulator Architecture
 
-Status: Phase 1 proposal. Evidence for existing behaviour is in `repository-audit.md`. Decisions are recorded in `adr/`.
+Status: **Phase 2 (implemented)**, revised by the Phase 1.1 amendments of 2026-11-29.
 
-## 1. Pipeline as it actually exists versus as intended
+- Sections 1-3 and 5-8 describe code that exists in this repository.
+- Section 4 (firmware and virtual hardware) is the plan for Phase 3 and later, and is unchanged from Phase 1 except where noted.
+- Evidence for upstream behaviour is in `repository-audit.md`; decisions are in `adr/`.
 
-**Exists in source.** These are disjoint scripts, and nothing connects them end to end.
+## 0. Phase 1.1 amendments (summary)
+
+| Topic | Decision | Record |
+|---|---|---|
+| Frontend | React + TypeScript + Vite, with Canvas for high-frequency drawing. Supersedes ADR-0005. | ADR-0007 |
+| Grids | Two processing grids: `6x4` (intended system, default) and `4x4` (legacy validation). Features are computed directly on the selected grid; no truncation of 24 to 16. Camera grid, logical patch ids, physical motor placement and firmware channel mapping are kept separate. | ADR-0008 (amends ADR-0006) |
+| Protocol | V1 (COBS, CRC-8, LE frame id, explicit count, 4-bit states, 0x00 delimiter, 115200 8N1) is the compatibility baseline. The `main` 17-byte skeleton is **not** adopted. Native legacy 16-patch firmware and any experimental 24-patch receiver will be distinguished. New state semantics need a new protocol version. | ADR-0009 |
+| Combined pipeline | Not in any visible branch, though reportedly demonstrated on 2026-11-24. Edge density and DIS run as independent extractors, and a `CombinedStrategy` extension point accepts a combined implementation later. No combined classifier ships. | ADR-0010, `combined-pipeline-integration.md` |
+| CV | Depth Anything V2 is excluded. Aspect ratio is preserved by default; frames are never mirrored unless explicitly configured; compatibility modes are labelled. | §3 |
+| Compensation | Uncompensated DIS is the baseline. The production ORB + homography method is an optional experimental mode with explicit status. | §3.3 |
+| Classification | Not implemented in Phase 2. The contract stays extensible: nine-state, configurable levels and patterns, explicit off, weighting. | `system-contracts.md` §5 |
+| Instrumentation | Real measurements from Phase 2 onwards. The CM4 profile labels only and never estimates. | §5.1 |
+| Hardware | CM4 1 GB, ESP32-S3-WROOM-1, DFR1154, 5 V ERM. Windows native; Docker is optional and not required. | `hardware-profiles.md` |
+
+## 1. Pipeline: upstream versus simulator
+
+**Upstream (disjoint scripts):** see `repository-audit.md` §2. No committed code combines edge density with DIS.
+
+**Simulator (implemented, Phase 2):**
 
 ```text
-[file/webcam] ─ resize 720x960 (stretch) ─ gray ─ DIS ULTRAFAST ─ 6x4 mean |flow| ─ imshow        (DIS.py)
-[file/webcam] ─ resize 580x720 ─ gray ─ DIS ─ minus ORB+RANSAC homography flow ─ 6x4 ─ imshow      (DIS_SubtractRotation.py)
-[webcam] ─ flip ─ Depth Anything V2 + Canny edge density ─ 6x4 ─ percentile 3-level ─ e*3+d ─ SK17 bytes ─ print   (main: EdgeDensity/…)
-[webcam] ─ gray ─ 4x6 mean ─ min/max 3-level ─ b<<2 ─ V1 packet (24) ─ print / COM6   (brightnessThreshold.py)
-[webcam] ─ Depth Anything 4x4 + gray 4x4 ─ (b<<2|d) ─ V1 packet (16) ─ UART 115200 ─▶ ESP32 V1 decoder ─ PCA9685 4x4 LEDs
-                                                                                  (Heatmap_Create&Send.py → ESP32_CodeForHeatmap.cpp)
+FrameSource (synthetic | video | webcam)
+  └─ capture thread ──▶ LatestSlot (capacity 1)
+                          └─ processing thread
+                               preprocess (rotate → [mirror] → resize → gray)        shared grayscale
+                               ├─ EdgeDensityExtractor  (Canny → edge px / valid px)   production-derived
+                               ├─ DisFlowExtractor      (DIS → per-patch |flow|, dx, dy) production-derived
+                               │     └─ [HomographyCompensator → residual]             experimental, optional
+                               └─ FeatureFrame (one per frame id; both feature sets)
+                                     └─ [CombinedStrategy]                              extension point, none by default
+  publisher thread (preview_fps) ──▶ LiveMessage JSON ──▶ /ws/live ──▶ React UI (Canvas)
 ```
 
-**Intended (from the brief):** Camera → preprocess → CM4 → edge density + DIS → compensation → 24-patch features → classification → binary packet → UART → ESP32 → ERM array.
-
-The simulator **composes the intended pipeline from the existing production pieces**. It labels each composition step that does not exist upstream as simulator-specific.
-
-## 2. Process and module layout
+## 2. Module layout (actual)
 
 ```text
-simulator/                    # Python package, importable without the UI
-  contracts/                  # Pydantic models (authoritative), JSON-Schema export
-  sources/                    # webcam, video file, synthetic patterns; capture worker
-  cv/
-    production/               # production-derived functions, with provenance headers
-      dis_flow.py             #   from DIS.py (calculate_dense_flow_grid, DIS params)
-      homography_comp.py      #   from DIS_SubtractRotation.py (estimate_global_camera_flow)
-      edge_density.py         #   from main:EdgeDensity/... (patch_means, edge_density_patch_values,
-                              #     percentile_thresholds, classify_three_level)
-      brightness.py           #   from brightnessThreshold.py (adaptive min/max)
-    compensation.py           # simulator: none / median / affine-RANSAC (+ wraps homography)
-    features.py               # simulator: builds PatchFeatures from production functions
-    classify.py               # simulator: presets, smoothing, hysteresis
-  protocol/
-    codecs.py                 # state codecs (v1_bd_nibble, sk17_dense, intensity5_experimental)
-    v1.py                     # production-derived V1 encoder (byte-identical to fixtures)
-    fixtures/                 # golden fixtures + manifest (reference SHA, generator version)
-  transport/
-    virtual_uart.py           # baud timing, bounded buffer, drop/corrupt/delay, seeded RNG
-    serial_port.py            # PySerial adapter for HIL (Phase 8)
-  firmware/
-    bridge.py                 # spawns native firmware host, steps virtual time, parses trace
-    native/                   # C++: mock HAL + host main; production sketch included by path
-      mock_arduino/  host_main.cpp  CMakeLists.txt or build.py
-    vendored/                 # pinned copy of production sketch(es) + NOTICE + SHA
-    compat_decoder.py         # labelled compatibility adapter (24-patch V1) when no firmware exists
-  output/
-    led_matrix.py             # reconstruct LED duty from PCA/GPIO trace
-    erm_model.py              # first-order ERM response, provisional constants
-  runtime/
-    engine.py                 # workers, queues, scheduler, shutdown
-    telemetry.py              # metrics ring buffers, percentiles, resource sampling
-  server/
-    app.py                    # FastAPI: REST config + WebSocket telemetry/preview
-    static/                   # browser UI (no build step for MVP; see ADR-0005)
-configs/                      # hardware profiles, experiment presets (JSON)
-tests/                        # pytest; native tests run via the bridge
+backend/medt_sim/
+  contracts.py          Pydantic models (authoritative); JSON Schema exported for the frontend
+  sources.py            SyntheticSource, VideoFileSource (media dir only), WebcamSource, probe
+  vision/
+    preprocessing.py    rotation, explicit mirror, aspect-preserving or reference-stretch resize, gray
+    grid.py             6x4 / 4x4 linspace grids, row-major ids, pixel bounds
+    edge_density.py     EdgeDensityExtractor
+    optical_flow.py     DisFlowExtractor (owns previous frame + reset rules), aggregation, vector subsampling
+    motion_compensation.py  HomographyCompensator (experimental) + plausibility checks
+    pipeline.py         FeaturePipeline: shared preprocessing → extractors → FeatureFrame
+    reference/          production-derived functions with provenance headers (Apache-2.0)
+  extensions.py         CombinedStrategy protocol + registry
+  engine.py             threads, LatestSlot, control, config revisions, publisher
+  telemetry.py          rolling stats, rate meters, psutil sampler, host provenance
+  api.py                FastAPI REST + /ws/live, localhost-only
+backend/tests/          pytest (unit, runtime, API, reference compatibility, opt-in webcam)
+frontend/src/
+  contracts/            schema.json + generated.ts (generated, never hand-edited)
+  api/ hooks/           REST client, WebSocket hook
+  visualization/        imperative canvas drawing (heatmaps, vectors, grid, hit-testing)
+  components/ workspaces/  React layout, config, inspector, performance
+frontend/e2e/           Playwright tests against the real backend
+scripts/                export_schemas.py, setup_windows.ps1
 ```
 
 Boundaries:
 
-- `simulator.cv`, `protocol`, `transport`, `firmware` and `output` have **no dependency** on `server` or `runtime`. Each can be tested headless.
-- The runtime depends on them. The server depends only on the runtime's public API.
-- Nothing hard-codes a repository location. The production sketch path comes from `simulator/firmware/vendored/` (default) or the `MEDT_REFERENCE_ROOT` env var for compatibility runs.
+- `vision/*` and `sources.py` do not import `engine`, `api` or `telemetry`.
+- `engine` does not import `api`.
+- The browser is a passive subscriber: it can change configuration and control the engine through validated REST calls, but it cannot affect the processing rate.
 
-## 3. Computer vision architecture
+## 3. Computer vision
 
-### 3.1 Reuse strategy (ADR-0002)
+### 3.1 Reuse (ADR-0002, unchanged)
 
-None of the production CV files can be imported: each runs its capture loop at module import. The functions themselves are pure and small. Therefore:
+Function bodies are reproduced unchanged in `vision/reference/`. Module globals became keyword parameters with the production defaults. `test_reference_compat.py` checks these against the original files loaded with `ast` (see `PROVENANCE.md`).
 
-- **Vendor the needed functions** into `simulator/cv/production/` with:
-  - a provenance header (source path, branch, SHA, line range, Apache-2.0 notice);
-  - the **unchanged function body**, with module globals turned into parameters and defaults equal to the production constants.
-- **Compatibility tests** load the original functions from the reference checkout via `ast` extraction (the same technique as the Phase 1 spike). They assert numerically identical outputs on frames from `IMG_4228.MOV`. These tests are skipped when `MEDT_REFERENCE_ROOT` is unset, so the simulator stays self-contained.
-- Everything else (resize policy, compensation variants, normalisation, hysteresis) is simulator-specific and labelled as such.
+### 3.2 Stages as implemented
 
-### 3.2 Stages
-
-| Stage | Baseline (production-derived) | Configurable / experimental (simulator) |
+| Stage | Implementation | Reference relationship |
 |---|---|---|
-| Resize | stretch to 720×960 (`DIS.py`) | letterbox or crop to preserve aspect; any size, default 240×320 for CM4 realism |
-| Grey | `cv2.cvtColor` BGR→GRAY | — |
-| Edge density | Canny(60,150) fraction per patch (`main:…:132-138`) | Sobel mean (`main:…:124-129`), thresholds |
-| Dense flow | `DISOpticalFlow_create(ULTRAFAST)`, defaults | other presets; `setFinestScale`/`PatchSize` etc. (commented in `DIS.py:45-48`) |
-| Compensation | none | median subtraction; affine (partial 2D, RANSAC) on a sparse grid of DIS vectors; ORB homography (production-derived) |
-| Aggregation | mean of |flow| per patch | mean of signed residual; robust (trimmed mean); with MIN/MAX clamps |
-| Normalisation | `percentile_frame`, `minmax_frame` | `fixed`, `running` |
-| Smoothing | — | EMA per patch |
-| Hysteresis | — | separate enter/exit thresholds per level |
-| Classification | 3-level per metric → V1 nibble | 5-intensity preset (simulator only), custom presets |
+| Rotation | `rotation_deg` ∈ {0, 90, 180, 270}, explicit | simulator |
+| Mirror | Off by default; `mirror_horizontal` is a compatibility option | `main` edge pipeline mirrors (line 368) |
+| Resize | `preserve_aspect` (default): width = `process_width`, height from aspect, `INTER_AREA` when downscaling. **No padding and no cropping**, so the valid region is the whole processed image. `reference_stretch`: `cv2.resize(img, (w, h))` with default `INTER_LINEAR`, exactly as `DIS.py:390`. | DIS.py stretches 9:16 to 3:4 |
+| Grayscale | Once, after resizing; shared by both extractors | edge pipeline converts at full resolution |
+| Grid | `np.linspace` bounds over the valid region (from `main` `patch_means`); every pixel in exactly one patch; ids `row*cols+col` | `DIS.py` floor-divides and drops remainder pixels (documented test) |
+| Edge density | `cv2.Canny(gray, low, high)`, then `count_nonzero / patch.size` per patch | numerically equal to `edge_density_patch_values` (atol 1e-6) |
+| DIS | `DISOpticalFlow_create(preset)` created once per flow config, then `calc(prev, cur, None)` | ULTRAFAST is the reference preset |
+| Aggregation | mean `cv2.magnitude` over finite pixels; also mean dx, dy and px/s; a patch is invalid if < 50 % of its pixels are finite | equal to `calculate_dense_flow_grid` when bounds coincide |
+| Compensation | `estimate_global_camera_flow` (ORB 1000, ratio 0.75, RANSAC 3 px), then plausibility checks (inlier ratio ≥ 0.3, max predicted shift ≤ 100 px), then residual | upstream falls back to raw flow silently; the simulator reports `null` plus a status |
 
-### 3.3 Ego-motion compensation evaluation
+### 3.3 Flow history and discontinuities
+
+`DisFlowExtractor` stores the previous grayscale frame with its frame id, source index and source time. Flow is computed only if every one of the following holds:
+
+- a previous frame exists;
+- it has the same processed shape;
+- the source index has increased;
+- `0 < dt ≤ max_frame_gap_s` (default 0.5 s).
+
+Otherwise the frame carries `flow_reset_reason`, and its motion values are `null`. Explicit resets:
+
+- new session or source;
+- restart;
+- video loop wrap (`source_discontinuity`);
+- preprocessing or flow config change;
+- webcam resume after pause.
+
+Grid changes do **not** reset flow: the flow field is computed on the full image and only re-aggregated.
+
+Dropped frames: in realtime mode the processor takes the newest frame, so a flow pair can span several source frames. `flow_interval.frame_gap` and `dt_s` record this exactly. `motion_raw_px` is displacement per *processed pair*; `motion_raw_px_per_s` divides by the source-time interval. The two must not be confused.
+
+### 3.4 Compensation evaluation
+
+Implemented in Phase 2: `none` (baseline) and `homography_orb` (production-derived, experimental).
+The *median* and *affine* rows below are still proposals; they are not implemented.
+
+Measured cost of `homography_orb` at 320×569 on the desktop host is about 9-17 ms per frame (p50), see the Phase 2 handoff. This answers the Phase 1 note "unmeasured; expected to be the most expensive".
 
 | Method | Cost | Handles | Fails on |
 |---|---|---|---|
@@ -113,13 +138,17 @@ None of the production CV files can be imported: each runs its capture loop at m
   - lens undistortion after DFR1154 calibration;
   - foreground-mask exclusion from the global estimate.
 
-### 3.4 What the metrics mean
+### 3.5 What the metrics mean
 
-- **Edge density** is the fraction of Canny edge pixels: a texture and clutter proxy.
-- **DIS magnitude** is apparent image motion in pixels per frame. After compensation the residual is dominated by **parallax and independent motion**, which correlates with proximity *only under translation*, and only relative to scene depth.
-- **Neither metric provides metric depth or obstacle distance.** The UI and docs must not label these values as "depth" or "distance". The upstream "Depth" naming refers to Depth Anything, which is not in the baseline.
+Unchanged:
 
-## 4. Firmware and virtual hardware
+- **Edge density** is a texture proxy.
+- **DIS magnitude** is apparent image motion.
+- Neither metric is depth or distance.
+
+## 4. Firmware and virtual hardware (Phase 3+ plan, not implemented)
+
+> Phase 1.1: Phase 3 must label "native legacy 16-patch firmware (unmodified)" separately from any "experimental 24-patch receiver". The compatibility adapter or derived sketch described below falls under the latter. See ADR-0009.
 
 ### 4.1 Native execution of the real firmware (ADR-0003). **Feasible; demonstrated in Phase 1.**
 
@@ -183,105 +212,85 @@ Production design:
 
 It renders the physical 4×4 with the firmware transpose applied. A physical LED board can be driven later by sending the same bytes over PySerial (HIL).
 
-## 5. Real-time execution model (ADR-0004)
 
-```text
- capture thread ──▶ [latest-frame slot, size 1, overwrite] ──▶ processing thread
-                                                                │ TactileCommand (valid_until)
-                                                                ▼
-                                             [command slot, size 1, overwrite]
-                                                                │
-                              output scheduler thread (fixed rate, default 20 Hz = upstream 50 ms)
-                               ├─ stale check: now > valid_until → send nothing / send "safe" state (configurable)
-                               ├─ encode → virtual UART (bounded byte FIFO) → firmware bridge
-                               └─ or PySerial (HIL)
- telemetry: each stage pushes to a lock-free ring (deque maxlen); publisher at 10 Hz snapshots + percentiles
- preview:   processing thread publishes the latest annotated frame ref; WebSocket task JPEG-encodes at ≤ 10-15 FPS
-```
+## 5. Real-time execution model (ADR-0004, implemented)
 
-- **Python threads, one process.**
-  - OpenCV's `calc` / `Canny` / `resize` release the GIL, so threads give real parallelism for the heavy work and keep shared state simple.
-  - `multiprocessing` is deferred until profiling shows GIL contention. It costs copies and complicates Windows spawn.
-- **Latest-frame semantics everywhere:** a slow consumer never builds a backlog.
-  - Every overwrite increments `dropped_frames` with its reason.
-  - Video files offer two modes: `realtime` (paced by source FPS, frames dropped when processing is slow) and `every_frame` (deterministic, used by tests and experiments).
-- **Monotonic time:** everything uses `perf_counter_ns`. Frame age = `now - capture_ns` at each stage. End-to-end latency = capture → packet applied in firmware virtual time (mapped back to wall time) → ERM 50 % response.
-- **Stale commands:** each command carries `valid_until_ns = capture_ns + max_age` (default 150 ms). The scheduler never transmits a command older than that.
-  - Upstream firmware has **no staleness timeout** and holds the last frame forever. The simulator reports "firmware would hold stale state", and it does not invent firmware behaviour.
-- **Non-blocking telemetry:** the publisher thread reads snapshots, and WebSocket sends are fire-and-forget with a per-client queue of 1 (latest wins). The UI refresh rate is independent of the processing rate.
-- **Shutdown:**
-  1. A single `stop` `threading.Event`.
-  2. Threads are joined with timeouts in reverse order: UI → scheduler → processing → capture.
-  3. `cap.release()`, serial close, firmware subprocess `terminate` → `kill`.
-  4. The FastAPI lifespan hook triggers it, along with SIGINT/SIGBREAK on Windows.
+| Thread | Responsibility | Bounded by |
+|---|---|---|
+| `capture` | Reads the source. **realtime:** paced at nominal FPS for seekable sources; `LatestSlot.put` overwrites, and the superseded frame counts as `superseded_by_newer_frame`. **every_frame:** `put_wait` blocks until the slot is empty, with no drops. Webcams are always realtime. | `LatestSlot` capacity 1 |
+| `processing` | Takes the newest frame. Applies a pending config **between** frames, so every `FeatureFrame.config_revision` matches the parameters used. Runs the pipeline and stores `latest`. Optional `max_fps` rate limit. | — |
+| `publisher` | At `preview_fps`: JPEG-encodes previews, subsamples flow vectors, builds a telemetry snapshot and serialises **one** JSON message. Lives for the engine's lifetime. | one cached message |
+| asyncio (uvicorn) | REST handlers run engine calls in `asyncio.to_thread`. Each WebSocket client loop sends the latest cached message when its sequence number changes. A slow client delays only its own coroutine. | per-client 1 message |
 
-### 5.1 Instrumentation
+- **Accounting:** after `stop()`, `captured == processed + dropped` (tested). Drop reasons: `superseded_by_newer_frame`, `discarded_on_stop`, `discarded_on_restart`.
+- **Monotonic time:** `perf_counter_ns`, reported relative to `epoch_wall_time`.
+- **Shutdown:** a stop event, joins with a 5 s timeout (an error if exceeded), source `release()`, and the FastAPI lifespan calls `engine.shutdown()`. `test_start_stop_repeatedly_without_leaks` checks this 20 times.
+- **No multiprocessing:** measured processing at 320 px wide takes about 3-6 ms per frame (§`phase-02-handoff.md`), well within a 33 ms budget. Revisit only if profiling on the CM4 shows GIL contention.
 
-| Metric | Definition |
+### 5.1 Instrumentation (implemented)
+
+Capture, processing and publish FPS (2 s window). Per-stage ms (last, mean, p50, p95, p99 and max over a 10 s window):
+
+- `preprocess`
+- `edge_density`
+- `dis_flow`
+- `flow_aggregation`
+- `motion_compensation`
+- `combined_strategy`
+- `total`
+
+Also reported:
+
+- frame age at processing start and at publish;
+- captured, processed and dropped counts, with drops by reason;
+- slot occupancy and capacity;
+- process CPU % (psutil; sum over cores) and RSS;
+- host provenance (CPU, threads, OS, Python, OpenCV).
+
+`measurement_class` is always `desktop_measured`. The `cm4_1gb` profile changes only the label and the warning text, and **never** produces estimated values.
+
+## 6. Application stack (as built)
+
+| Component | Status |
 |---|---|
-| Input FPS | frames captured per second (EMA and 1 s window) |
-| Processing FPS | `PatchFeatures` produced per second |
-| Output FPS | packets handed to the transport per second, and packets applied by firmware per second |
-| Stage time | per stage `end_ns - start_ns`: resize, grey, edge, DIS, compensation, aggregation, classification, encode |
-| End-to-end latency | capture → firmware applied (and → ERM 50 %) |
-| Frame age | at the processing start and at transmit |
-| Percentiles | median, p95 and p99 over a rolling 10 s window (numpy over the ring) |
-| CPU / memory | `psutil` process CPU % and RSS, sampled at 1 Hz |
-| Queue depth | occupancy of the slots and of the UART FIFO bytes |
-| Drops | frames overwritten, commands expired, packets dropped (buffer or fault), packets rejected by firmware |
+| Python 3.14.2, OpenCV 5.1 (headless), NumPy 2.5 | used; pinned in `requirements.txt` |
+| FastAPI 0.165, uvicorn, Pydantic 2.14, psutil | used |
+| React 19, TypeScript 7, Vite 8 | used (ADR-0007) |
+| Canvas 2D | all images, heatmaps, vectors and overlays |
+| Vitest + Testing Library (jsdom) | component and hook tests |
+| Playwright 1.65 (Chromium) | browser tests against the real backend |
+| json-schema-to-typescript | generates `generated.ts` from Pydantic JSON Schema |
+| PySerial, native C++ firmware host | Phase 3+ (not installed yet) |
+| Docker / WSL2 | optional, not required (Docker is not on PATH on the dev machine) |
 
-Every sample is tagged with a `measurement_class`:
+## 7. UI
 
-- `desktop`
-- `desktop_constrained` (e.g. Docker `--cpus=4 --memory=1g`)
-- `estimate_uncalibrated`
-- `model_calibrated`
-- `cm4_measured`
+**Live workspace (implemented):**
 
-**A constrained desktop run is not a CM4 emulation.** The Cortex-A72 at 1.5 GHz, its memory bandwidth and NEON-versus-AVX OpenCV paths all differ. The UI shows the class next to every number.
+- Application shell: status pills, and controls (start, pause/resume, restart, stop) enabled per state.
+- Seven synchronised canvas views:
+  - source frame;
+  - grayscale;
+  - Canny edges;
+  - edge-density heatmap;
+  - DIS vectors;
+  - DIS magnitude heatmap;
+  - compensated flow (experimental).
+- Display options: grid, patch-id and value overlays, and absolute or frame-relative heat scale (display only).
+- Patch inspector, with selection shared across all views and the table.
+- Performance panel.
+- Configuration panel, validated by the backend.
 
-## 6. Application stack evaluation
+**Deferred workspaces** are listed in the navigation, disabled and labelled with their phase:
 
-| Component | Verdict | Reason |
-|---|---|---|
-| Python, OpenCV, NumPy | **Adopt** | Every production CV script uses them. Pin `opencv-python` (or `-headless`) and numpy in `requirements.txt` (upstream has none). |
-| FastAPI + uvicorn | **Adopt** | Minimal REST plus WebSocket, and Pydantic is native. |
-| WebSockets | **Adopt** | Telemetry and preview push. |
-| Pydantic v2 + JSON config | **Adopt** | Authoritative contracts (§system-contracts). |
-| PySerial | **Adopt** (HIL only) | Already used upstream. |
-| Native C++ firmware host | **Adopt** | Proven by the spike. Build with g++ (MinGW or WSL). A plain `build.py` invoking g++ is enough; CMake is optional later. |
-| React + TS + Vite | **Defer** (ADR-0005) | For the Dec 1 MVP, use static ES-module JS with Canvas, served by FastAPI. There is no Node toolchain for subteams to install. Revisit in Phase 7 if UI complexity warrants it. |
-| Canvas | **Adopt** | Patch grid, flow arrows, motor array. Low overhead at 10-15 Hz. |
-| Pytest | **Adopt** | Main test runner, which also drives the native host. |
-| Native C++ tests | **Adopt**, light | Run through pytest via the bridge. No separate framework. |
-| Vitest / Playwright | **Defer** | Playwright smoke test in Phase 6-7 only. |
-| Docker / WSL2 profiles | **Optional, Phase 5+** | Used for `desktop_constrained` measurements. Docker was not on PATH on the dev machine at audit time. |
-| Depth Anything / torch | **Exclude from baseline** | Not part of the edge + DIS pipeline. Heavy for CM4 1 GB. Optional plugin later. |
+- packet inspector (Phase 3);
+- tactile lab (Phase 4);
+- performance lab (Phase 5);
+- experiments (Phase 6).
 
-No databases, cloud services or message brokers. Recordings are written as files: JSONL telemetry plus optional MP4/NPZ.
+## 8. Repository organisation and future integration (ADR-0001, unchanged)
 
-## 7. UI workspaces
-
-MVP is Live simulation + Packet inspector. The rest is phased.
-
-| Workspace | Content | Phase |
-|---|---|---|
-| Live simulation | source preview with 6×4 overlay, features, states, virtual LED/ERM array, latency strip | 2, 4 |
-| CV lab | raw vs. residual flow, compensation status, threshold sliders, per-patch history | 2, 5 |
-| Tactile lab | codec and preset selection, channel map, ERM model parameters, response plots | 4 |
-| Packet inspector | live hex, decoded fields, CRC, accept/reject, fault injection controls | 3 |
-| Performance | FPS, stage times, p50/p95/p99, CPU/RSS, drops, measurement class | 5 |
-| Experiments | run a config over a video in `every_frame` mode, export CSV/JSONL, compare runs | 6 |
-| System config | hardware profile and experiment JSON editor with validation | 6 |
-
-## 8. Repository organisation and future integration (ADR-0001)
-
-- **Now:** the simulator lives in this personal repository, self-contained.
-  - Production-derived code is **vendored with provenance** (`vendored/` plus provenance headers) and pinned to the reference SHA in `simulator/PROVENANCE.md`. Phase 2 creates that file.
-  - A `tools/check_provenance.py` compares vendored files against a reference checkout when `MEDT_REFERENCE_ROOT` is set, and reports drift. **This avoids silent manual sync.**
-  - The copy is pinned, and drift is detected and reported. It is never silently edited.
-- **Later (manual, by the project lead):** copy the `simulator/` tree into a dedicated branch of the MED-T repository.
-  - At that point the vendored production files can be replaced by relative imports of the in-repo originals, once those originals are refactored into importable modules upstream.
-  - Until then, vendored copies plus the drift check are the single-source-of-truth mechanism.
-- **Path independence:** code uses package-relative paths only. There are no submodules and no external repository dependencies.
-- **Branch caveat:** `Full-Pipeline-LED-Array` and `main` have unrelated histories (`repository-audit.md` §1.1). The target branch for integration must be chosen deliberately.
+- Production-derived code lives only in `backend/medt_sim/vision/reference/`, with provenance headers, `PROVENANCE.md` and `LICENSES/Apache-2.0.txt`.
+- Paths are package-relative.
+- The media directory is configurable with `MEDT_SIM_MEDIA_DIR`.
+- Reference checkouts are needed only for the compatibility tests (`MEDT_REFERENCE_ROOT`, `MEDT_REFERENCE_MAIN_ROOT`).

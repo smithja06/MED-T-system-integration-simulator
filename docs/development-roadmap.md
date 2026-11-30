@@ -1,6 +1,6 @@
 # Development Roadmap
 
-Today is 2026-11-29. Systems Control demonstration: **2026-12-01**. Subteam use: **2026-12-03**. Project lead supervision budget: about 6 h, plus remote CLI.
+Updated 2026-11-29 after Phase 2. Systems Control demonstration: **2026-12-01**. Subteam use: **2026-12-03**. Project lead supervision budget: about 6 h, plus remote CLI.
 
 **Scheduling reality:** Phases 2-4 must largely land by Dec 1. That is only achievable with the narrow scope below. Each phase is gated by project-lead review (and Codex review where time allows), and each ends in a local commit.
 
@@ -16,46 +16,43 @@ Today is 2026-11-29. Systems Control demonstration: **2026-12-01**. Subteam use:
 
 ---
 
-## Phase 2: Functional CV pipeline and initial dashboard
+## Phase 2: Functional CV engine and React dashboard (**complete, awaiting review**)
 
-- **Objective:** video or webcam → production-derived edge density and DIS → canonical 6×4 `PatchFeatures`, visible live in the browser.
-- **Dependencies:**
-  - Phase 1 review;
-  - confirmation that vendoring Apache-2.0 MED-T code into this repository is authorised (Q-08);
-  - Python 3.11-3.13 recommended. 3.14 works locally, but wheel availability for other subteams must be checked.
-- **Tasks:**
-  1. `pyproject.toml` / `requirements.txt` (opencv-python, numpy, fastapi, uvicorn, pydantic, psutil, pyserial, pytest).
-  2. `simulator/contracts/` with frame, features, timing and config models.
-  3. `simulator/cv/production/{dis_flow,edge_density}.py`, vendored with provenance headers. Add `PROVENANCE.md` and the NOTICE file.
-  4. `simulator/sources/`: video file (realtime and every_frame modes), webcam, synthetic (moving bars and checkerboard for deterministic tests).
-  5. `simulator/runtime/engine.py`: capture and processing threads, latest-frame slots, stop event.
-  6. `simulator/server/app.py`: start/stop/config REST, WebSocket for preview (JPEG, ≤ 12 FPS) and features (10 Hz).
-  7. `static/`: Live workspace with a 6×4 overlay, edge and motion heatmaps, and FPS.
-  8. Copy `IMG_4228.MOV` into `samples/`, or document a fetch step. It is 14.7 MB and Apache-2.0; ask the lead before committing media (Q-09).
-- **Tests:**
-  - `test_edge_density_compat`: the vendored function equals the `ast`-extracted original on 10 frames (skipped without `MEDT_REFERENCE_ROOT`).
-  - `test_dis_grid_compat` (with `bounds="dis_floor"`).
-  - `test_patch_indexing`: a synthetic bright square in patch (r=1, c=3) gives a maximum at index 7.
-  - `test_engine_shutdown`: start and stop 20 times with no leaked threads.
-- **Acceptance:**
-  - `python -m simulator.server` opens the UI and plays `IMG_4228.MOV` with live 6×4 edge and motion values.
-  - Desktop processing is ≥ 30 FPS at 240×320.
-  - All tests pass.
-  - Every vendored function has a provenance header.
-- **Risks:** R-01, R-05, R-08.
-- **Deferred:** compensation beyond `none`; classification; React.
+Scope, results and deviations are in `phase-02-handoff.md`; criteria are in `phase-02-acceptance-criteria.md`.
+
+**Delivered:**
+- synthetic, video and webcam sources;
+- shared preprocessing;
+- independent edge-density and DIS extractors (production-derived, reference-tested);
+- `FeatureFrame` contracts;
+- threaded latest-frame engine;
+- measured telemetry;
+- FastAPI + WebSocket;
+- React/TS/Vite Live workspace;
+- optional experimental homography compensation;
+- the `CombinedStrategy` extension point.
+
+**Carried forward:**
+- median and affine compensation (Phase 5);
+- Docker-constrained profile (Phase 5, optional);
+- experiment recording (Phase 6).
+
+---
 
 ## Phase 3: Production binary communication and firmware simulation
 
 - **Objective:** run real V1 packets through a virtual UART into the **real** V1 firmware, compiled natively, with a packet inspector.
-- **Dependencies:** Phase 2; g++ available (MinGW here; WSL2 or Linux g++ for others).
+- **Dependencies:**
+  - Phase 2;
+  - g++ available (MinGW here; WSL2 or Linux g++ for others).
+- **Phase 1.1 constraint (ADR-0009):** label "native legacy 16-patch firmware (unmodified)" separately from any "experimental 24-patch receiver". Input to the 16-patch firmware comes from the `4x4` processing grid, never from truncating 24 patches.
 - **Tasks:**
-  1. `simulator/protocol/v1.py`: production-derived encoder; codecs `v1_bd_nibble`, `sk17_dense`.
-  2. Promote the Phase 1 spike to `simulator/protocol/fixtures/`. The fixtures are stored as JSON with a manifest (reference SHA, generator), so tests run with no reference checkout.
-  3. `simulator/firmware/vendored/ESP32_CodeForHeatmap.cpp`, an unmodified copy with SHA, plus the mock HAL with virtual µs clock and trace, plus `host_main.cpp` (stdin/stdout protocol), plus `build.py`.
-  4. `simulator/firmware/bridge.py` (subprocess lifecycle, lock-step time).
-  5. `simulator/transport/virtual_uart.py` (byte timing, bounded FIFO, seeded faults).
-  6. `simulator/firmware/compat_decoder.py` for 24-patch V1, labelled as an adapter.
+  1. `backend/medt_sim/protocol/v1.py`: production-derived encoder; codecs `v1_bd_nibble`, `sk17_dense`.
+  2. Promote the Phase 1 spike to `backend/medt_sim/protocol/fixtures/`. The fixtures are stored as JSON with a manifest (reference SHA, generator), so tests run with no reference checkout.
+  3. `backend/medt_sim/firmware/vendored/ESP32_CodeForHeatmap.cpp`, an unmodified copy with SHA, plus the mock HAL with virtual µs clock and trace, plus `host_main.cpp` (stdin/stdout protocol), plus `build.py`.
+  4. `backend/medt_sim/firmware/bridge.py` (subprocess lifecycle, lock-step time).
+  5. `backend/medt_sim/transport/virtual_uart.py` (byte timing, bounded FIFO, seeded faults).
+  6. An experimental 24-patch receiver (compat adapter or derived sketch), labelled as such, never as production firmware.
   7. Packet inspector workspace: hex, fields, CRC, accept or reject, fault sliders.
 - **Tests:**
   - `test_v1_encoder_golden` (byte equality);

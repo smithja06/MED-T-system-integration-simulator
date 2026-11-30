@@ -1,12 +1,38 @@
 # System Contracts
 
-Status: Phase 1 proposal. These contracts are implemented in Phase 2-4.
+Status:
+- **Phase 2:** the configuration, feature, telemetry and status contracts are implemented in `backend/medt_sim/contracts.py` (authoritative).
+- **Proposal:** §4 entries marked *(Phase 3+)*, and §5-6, §9.
+
+## 0. Phase 2 implementation (authoritative summary)
+
+| Model | Purpose |
+|---|---|
+| `SimulatorConfig` | Everything the engine uses. `extra="forbid"`; validated on every PATCH; `revision` is server-assigned and increments per accepted change. Sections: `source` (`synthetic` / `video` / `webcam`, `playback`), `preprocessing`, `grid.mode` (`6x4` default, `4x4` legacy), `edge` (Canny), `flow` (DIS preset, `max_frame_gap_s`), `compensation` (`none` / `homography_orb`), `processing.max_fps`, `visualization`, `hardware_profile`, `combined_strategy`. |
+| `FeatureFrame` | One per processed frame. It holds: `frame_id`, `session_id`, `config_revision`; source kind, index and time; `capture_ns`, `processing_start_ns`, `processing_end_ns`; `source_size`, `processed_size`, `valid_region`; grid mode, rows and cols; `flow_interval` (`prev_frame_id`, `frame_gap`, `dt_s`) or `flow_reset_reason`; `compensation` (mode, status, matches, inliers, ratio, max shift); `normalization` (units and display scale); `stage_ms`; `patches[]`; optional `combined`. |
+| `PatchFeature` | `patch_id`, `row`, `col`, `bounds` (half-open px), `valid_pixels`, `edge_density`, `motion_raw_px`, `motion_raw_px_per_s`, `mean_dx_px`, `mean_dy_px`, `motion_comp_px`, `edge_valid`, `motion_valid`, `motion_comp_valid`. **`null` means not computed; it is never used for zero.** |
+| `PerformanceSnapshot` | Measured FPS, stage stats (last, mean, p50, p95, p99, max), frame ages, counts, drops by reason, queue occupancy and capacity, CPU and RSS, `MeasurementProvenance`, hardware profile and note. |
+| `EngineStatus`, `SourceInfo` | Engine state machine (`idle`, `running`, `paused`, `ended`, `error`) and source description. |
+| `LiveMessage` | WebSocket payload: status, features, performance, base64 JPEG previews (`original`, `gray`, `edges`), subsampled flow vectors (`flow_raw`, `flow_comp`). |
+| `CombinedOutput` | Extension-point output (ADR-0010). |
+
+**Frontend validation:**
+- `scripts/export_schemas.py` writes `frontend/src/contracts/schema.json` (serialisation mode; defaulted fields are required).
+- `npm run gen:types` writes `generated.ts`.
+- `backend/tests/test_contracts.py` fails on drift.
+- The Vitest fixture `src/test/fixtures/live-message.json` is real engine output.
+
+**Differences from the Phase 1 proposal below:**
+- A single `contracts.py` replaces the proposed `simulator/contracts/` package.
+- `CapturedFrame`, `PreprocessedFrame`, `RawFlow` and `CompensatedFlow` are internal dataclasses (`SourceFrame`, `Preprocessed`, `FlowResult`, `CompensationResult`), not Pydantic models, because they hold large arrays and never cross the API.
+- `PatchFeatures` (6×4 arrays) became per-patch `PatchFeature` records with explicit validity.
+- `LogicalState` and later entries are Phase 4.
 
 ## 1. Authority rules
 
 | Layer | Authoritative representation | Other representations |
 |---|---|---|
-| In-process data (frames, features, states, telemetry, config) | **Python Pydantic v2 models** in `simulator/contracts/` (numpy arrays carried as typed fields with validated shape and dtype) | JSON Schema exported from Pydantic (`python -m simulator.contracts.export`). The browser uses the exported schema, with a CI check that it is current. No hand-written TS duplicates. |
+| In-process data (frames, features, states, telemetry, config) | **Python Pydantic v2 models** in `backend/medt_sim/contracts.py` (numpy arrays carried as typed fields with validated shape and dtype) | JSON Schema exported from Pydantic (`scripts/export_schemas.py`). The browser uses the exported schema, with a CI check that it is current. No hand-written TS duplicates. |
 | Bytes on the wire | **The production encoder and decoder** (`binary-protocol.md`) plus golden fixtures | The simulator's Python codec must reproduce the fixtures byte for byte. C++ sees only bytes. |
 | Firmware internal state | The firmware's own globals, read through the native bridge's trace | No re-declared C++ structs on the Python side beyond the trace record. |
 | Configuration on disk | JSON files validated by the Pydantic `ExperimentConfig` / `HardwareProfile` | none |
@@ -21,6 +47,8 @@ Status: Phase 1 proposal. These contracts are implemented in Phase 2-4.
 - Each stage appends a `StageTiming(stage: str, start_ns, end_ns)` to the frame's trace.
 
 ## 3. Canonical patch grid
+
+> Phase 1.1 (ADR-0008): two processing grids, `6x4` (default) and `4x4` (legacy validation), both computed directly. The "reduction" idea in §9 is replaced: the 4×4 mode computes features over 16 patches of the full image. Rotation (`rotation_deg`) is applied before gridding.
 
 - **Grid:** `GRID_ROWS = 6`, `GRID_COLS = 4`, `N = 24`. Index `p = r * 4 + c`, where `r = 0` is the top image row and `c = 0` is the **left of the unmirrored camera image**. This is row-major.
 - **Compatibility:**

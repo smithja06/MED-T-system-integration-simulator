@@ -5,41 +5,54 @@ This guidance applies to every coding agent (Claude Code, Codex, others) working
 ## Repository boundaries
 
 - All development happens **in this repository**.
-- The MED-T repository (`McMaster-MED-T/MEDT_SensorySubstitution`, reference branch `Full-Pipeline-LED-Array`) is **read-only reference material**:
+- The MED-T repository (`McMaster-MED-T/MEDT_SensorySubstitution`) is **read-only reference material**:
   - never modify it, branch it, fork it or push to it;
   - never add it as a submodule or a runtime dependency.
-- Never push this repository automatically. Commit locally only when asked or at an agreed phase checkpoint.
-- **Commit messages must not include `Co-Authored-By` trailers** (project-lead instruction).
+- Never push this repository automatically. Commit locally at coherent milestones only.
+- **Commit messages must not include `Co-Authored-By` or any AI attribution trailers** (project-lead instruction).
+- Preserve user changes. Inspect `git status` before starting.
 
-## Evidence rules
+## Evidence and labelling
 
-- Claims about upstream behaviour must cite a file, line range and SHA. See `docs/repository-audit.md`.
-- Never invent firmware, protocol or hardware behaviour. Mark unknowns as unknown (`[unk]`) and add them to `docs/phase-01-handoff.md` §3.
-- Never present a reimplementation as production firmware execution. Label every component as one of:
+- Claims about upstream behaviour must cite a file, line range and SHA (`docs/repository-audit.md`, `PROVENANCE.md`).
+- Never invent firmware, protocol, hardware or performance behaviour. Mark unknowns as unknown and add them to the current handoff doc.
+- Label every component as one of:
   - **production-derived**;
   - **production firmware (native build)**;
   - **compatibility adapter**;
+  - **experimental**;
   - **simulator-specific**.
+- Never present a reimplementation as firmware execution.
+- Never fabricate measurements. Telemetry is measured on the host. The `cm4_1gb` profile is a label and never an estimate.
 
-## Reusing production code
+## Reusing production code (authorised by the project lead, 2026-11-29)
 
-- Vendor functions with a provenance header: source path, branch, SHA, line range, Apache-2.0 notice, and a list of modifications.
-- Preserve function bodies. Turn module globals into parameters whose defaults are the production values.
-- Add a compatibility test against the original, skipped when `MEDT_REFERENCE_ROOT` is unset.
-- Do not change the wire protocol. Protocol questions go to the handoff doc.
+- Copies go only in `backend/medt_sim/vision/reference/` (or a future `reference/` sibling), each with:
+  - an SPDX Apache-2.0 header;
+  - the source path, branch, SHA and line range;
+  - a list of modifications.
+- When adding one, update `PROVENANCE.md` and `NOTICE`.
+- Preserve function bodies. Turn module globals into keyword parameters with production defaults.
+- Add a test to `backend/tests/test_reference_compat.py` that loads the original via `ast`, with explicit tolerances.
+- Do not change the V1 wire protocol (ADR-0009). Protocol questions go to the handoff doc.
 
 ## Architecture invariants
 
-- Canonical grid: 6×4, `p = r*4 + c`, unmirrored (ADR-0006). Physical channel maps are separate.
-- Contracts: Pydantic models in `simulator/contracts/` are authoritative (`docs/system-contracts.md`).
-- `simulator.cv`, `protocol`, `transport`, `firmware` and `output` must not import `server` or `runtime`.
-- Runtime: latest-value slots, monotonic ns time, bounded buffers, a single stop event (ADR-0004).
-- Performance numbers always carry a `measurement_class`. Never call desktop numbers CM4 numbers.
+- Grids: `6x4` (default) and `4x4` (legacy). `patch_id = row*cols + col` on the unmirrored, rotation-corrected processed image. Never truncate 24 patches to 16. Keep the camera grid, logical ids, physical placement and firmware channels separate (ADR-0008).
+- Edge density and DIS stay **independent extractors** sharing one grayscale frame. Combined logic goes through `CombinedStrategy` (ADR-0010). Do not couple edge density to intensity or DIS to pattern.
+- No finalised classification or tactile semantics until Phase 4 is approved.
+- `None`/`null` means unavailable. Never substitute 0.
+- Contracts: `backend/medt_sim/contracts.py` is authoritative. After changing it, run `python scripts/export_schemas.py` and `cd frontend && npm run gen:types`. Never hand-edit `generated.ts`.
+- Runtime: size-1 latest slots, monotonic ns time, config applied between frames, a single stop event (ADR-0004). Nothing may block the asyncio loop: wrap engine calls in `asyncio.to_thread`.
+- Frontend: React for layout and controls; imperative Canvas (`src/visualization/draw.ts`) for images, vectors and heatmaps (ADR-0007). No per-pixel or per-vector React elements.
+- Server binds to 127.0.0.1, with the Host header restricted. No filesystem access beyond names in the media directory.
 - Edge density and DIS are not depth or distance. Don't label them as such.
 
 ## Workflow
 
-- Work phase by phase as set out in `docs/development-roadmap.md`. Don't start a phase until the previous one is reviewed.
-- End each phase by updating its handoff doc (`docs/phase-NN-handoff.md`) with the commands run, test results and open questions.
-- Tests: `pytest` from the repository root. Native firmware tests run through pytest.
-- Platform: Windows first (PowerShell / Git Bash). Keep WSL2/Linux working. Use no absolute paths.
+- Work phase by phase as set out in `docs/development-roadmap.md`. Do not start the next phase until the current one is reviewed.
+- End each phase with `docs/phase-NN-handoff.md`, covering commands, real test results, measurements, deviations and open questions.
+- Tests:
+  - backend: `PYTHONPATH=backend .venv/Scripts/python -m pytest`;
+  - frontend: `cd frontend && npm run typecheck && npm test && npm run build && npx playwright test`.
+- Platform: Windows first (PowerShell / Git Bash). Keep WSL2 and Linux working. No absolute paths.

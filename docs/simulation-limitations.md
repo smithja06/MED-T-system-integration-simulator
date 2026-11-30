@@ -49,3 +49,17 @@ It does not establish:
 - perceptual usefulness;
 - motor or electrical safety;
 - camera suitability.
+
+## 5. Phase 2 specifics (implemented engine)
+
+- **Implemented and tested:** the CV engine. **Not implemented:** protocol, UART, firmware, classification and ERM. The UI marks those workspaces as deferred.
+- **4×4 vs 6×4:** both grids compute features over the full image. The 4×4 mode is for comparison with legacy 16-LED experiments; it is not the same as feeding the V1 board, which also needs Phase 3/4 channel mapping and transposition.
+- **DIS bleeding:** DIS ULTRAFAST spreads flow into adjacent textureless regions (`test_translating_object_localised`), so per-patch motion near a moving object is not zero even in a static background.
+- **Canny saturation:** at the reference thresholds (60/150), heavily textured scenes saturate near 0.38-0.39 density after non-maximum suppression. Lowering the thresholds does not raise density much; raising them reduces it.
+- **Displacement depends on resolution:** `motion_raw_px` is in *processed* pixels. At width 320, motion is about 1/3.4 of the value at full 1080-px width. Compare runs only at equal `process_width`.
+- **Webcam timing:** a webcam's `source_time_s` is the host monotonic time at `read()` return, not sensor exposure time. Driver buffering adds latency that the simulator cannot see.
+- **Realtime video pacing:** the capture thread paces by wall clock. Under heavy load, a video is decoded in real time but processed frames are skipped (counted as `superseded_by_newer_frame`). Use `every_frame` for reproducible results.
+- **Process CPU %:** this is psutil's sum over cores (it can exceed 100 %), sampled at 1 Hz, and includes the publisher and web server threads.
+- **Total processing time** (`stage_ms.total`) covers preprocessing through per-patch record construction. It excludes `FeatureFrame` validation, engine bookkeeping, and publishing (JPEG and JSON encoding run on the publisher thread).
+- **CM4 profile:** selecting `cm4_1gb` changes labels only. There is no CM4 timing model.
+- **Windows asyncio:** `ConnectionResetError [WinError 10054]` log lines can appear when a browser tab closes. They are harmless.
