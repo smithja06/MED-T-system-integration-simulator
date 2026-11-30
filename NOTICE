@@ -1,5 +1,6 @@
 MED-T System Integration Simulator
-Copyright (c) 2026 Jaden Smith (simulator-specific code, MIT License, see LICENSE)
+Copyright (c) 2026 Jaden Smith (simulator-specific code)
+Licensed under the Apache License, Version 2.0 (see LICENSE).
 
 This product includes software derived from the McMaster MED-T
 "MEDT_SensorySubstitution" project

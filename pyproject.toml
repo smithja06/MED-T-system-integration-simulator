@@ -3,7 +3,7 @@ name = "medt-sim"
 version = "0.2.0"
 description = "MED-T System Integration Simulator (local engineering tool)"
 requires-python = ">=3.11"
-license = { text = "MIT AND Apache-2.0" }
+license = { text = "Apache-2.0" }
 
 [tool.setuptools.packages.find]
 where = ["backend"]

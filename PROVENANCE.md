@@ -9,7 +9,7 @@
 
 | Code | Licence | Where |
 |---|---|---|
-| Simulator-specific code | MIT | `LICENSE` |
+| Simulator-specific code | Apache-2.0 (relicensed from MIT on 2026-11-29) | `LICENSE` |
 | Production-derived code | Apache-2.0 | `LICENSES/Apache-2.0.txt`, `NOTICE`, file headers |
 
 Every production-derived file starts with an SPDX header, the source path, branch, commit, line range and a list of modifications.

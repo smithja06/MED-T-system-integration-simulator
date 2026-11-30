@@ -42,5 +42,6 @@ Agent guidance: [AGENTS.md](AGENTS.md).
 
 ## Licence
 
-- Simulator code: MIT ([LICENSE](LICENSE)).
-- Code derived from McMaster-MED-T/MEDT_SensorySubstitution: Apache-2.0 ([LICENSES/Apache-2.0.txt](LICENSES/Apache-2.0.txt)), see [NOTICE](NOTICE) and [PROVENANCE.md](PROVENANCE.md).
+Apache License 2.0 ([LICENSE](LICENSE)), the same licence as the MED-T repository.
+
+Code derived from McMaster-MED-T/MEDT_SensorySubstitution keeps its upstream attribution: see [NOTICE](NOTICE) and [PROVENANCE.md](PROVENANCE.md).
