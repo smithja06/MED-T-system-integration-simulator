@@ -42,6 +42,8 @@ class FlowHistory:
     frame_id: int
     source_index: Optional[int]
     source_time_s: float
+    generation: int = 0
+    capture_ns: int = 0
 
 
 @dataclass
@@ -103,11 +105,14 @@ class DisFlowExtractor:
     def reset(self) -> None:
         self._history = None
 
-    def check_continuity(self, gray: np.ndarray, source_index: Optional[int], source_time_s: float) -> Optional[str]:
+    def check_continuity(self, gray: np.ndarray, source_index: Optional[int], source_time_s: float,
+                         generation: int = 0) -> Optional[str]:
         """Return a reset reason if the stored previous frame cannot be paired with this one."""
         h = self._history
         if h is None:
             return "no_previous_frame"
+        if h.generation != generation:
+            return "continuity_generation_changed"
         if h.gray.shape != gray.shape:
             return "resolution_changed"
         if source_index is not None and h.source_index is not None and source_index <= h.source_index:
@@ -120,9 +125,12 @@ class DisFlowExtractor:
         return None
 
     def push(self, gray: np.ndarray, frame_id: int, source_index: Optional[int], source_time_s: float,
-             grid: Grid) -> tuple[Optional[FlowResult], Optional[str]]:
-        """Compute flow against the previous frame (if continuous), then store this frame."""
-        reason = self.check_continuity(gray, source_index, source_time_s)
+             grid: Grid, generation: int = 0, capture_ns: int = 0) -> tuple[Optional[FlowResult], Optional[str]]:
+        """Compute flow against the previous frame (if continuous), then store this frame.
+
+        Frames of different continuity generations are never paired (RT-02).
+        """
+        reason = self.check_continuity(gray, source_index, source_time_s, generation)
         result = None
         if reason is None:
             prev = self._history
@@ -133,7 +141,7 @@ class DisFlowExtractor:
             t2 = time.perf_counter_ns()
             result = FlowResult(flow, mag, mean_mag, mean_dx, mean_dy, valid, prev,
                                 calc_ms=(t1 - t0) / 1e6, aggregate_ms=(t2 - t1) / 1e6)
-        self._history = FlowHistory(gray, frame_id, source_index, source_time_s)
+        self._history = FlowHistory(gray, frame_id, source_index, source_time_s, generation, capture_ns)
         return result, reason
 
 

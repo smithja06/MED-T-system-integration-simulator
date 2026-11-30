@@ -17,15 +17,21 @@ def test_webcam_runs_and_releases(no_leaked_threads):
     try:
         e.update_config({"source": {"kind": "webcam", "webcam": {"device_index": int(os.environ.get("MEDT_SIM_WEBCAM_INDEX", "0"))}}})
         e.start()
+        src = e.session.source
         assert wait_for(lambda: e.processed >= 10, 10)
         time.sleep(1.5)
         f = e.latest.features
         assert f.source_kind == "webcam" and f.source_frame_index is None and len(f.patches) == 24
-        assert e.performance().capture_fps
+        assert f.time_basis == "host_monotonic_capture"
+        assert f.flow_interval is None or f.flow_interval.source_frame_gap is None
+        assert e.performance().throughput.capture_fps
         e.pause()
-        e.resume()  # webcam resume forces a flow reset
-        assert wait_for(lambda: e.latest.features.flow_reset_reason == "resumed_after_pause", 5)
+        e.resume()  # webcam resume starts a new continuity generation
+        gen = e.session.generation
+        assert wait_for(lambda: e.latest.features.continuity_generation == gen, 5)
         e.stop()
-        assert e.source._cap is None  # released
+        assert not src.is_open  # released
+        m = e.build_message()
+        assert m.images == {} and m.features is None  # no stale camera imagery after stop
     finally:
         e.shutdown()

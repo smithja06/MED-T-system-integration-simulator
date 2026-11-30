@@ -82,9 +82,8 @@ class PreprocessingConfig(_Strict):
     process_width: int = Field(320, ge=64, le=1920)
     process_height: int = Field(426, ge=64, le=1920, description="Used only by reference_stretch.")
     rotation_deg: Literal[0, 90, 180, 270] = 0
-    mirror_horizontal: bool = Field(
-        False, description="Compatibility only (main edge pipeline mirrors). Canonical coordinates are unmirrored."
-    )
+    # Phase 2.1 (CV-01): mirroring is no longer a processing option. Features are always computed on the
+    # canonical unmirrored image; see VisualizationConfig.mirror_display for presentation mirroring.
 
 
 class GridConfig(_Strict):
@@ -129,6 +128,10 @@ class VisualizationConfig(_Strict):
     jpeg_quality: int = Field(70, ge=20, le=95)
     flow_vector_spacing_px: int = Field(12, ge=4, le=64, description="Reference FLOW_VECTOR_SPACING 12")
     send_images: bool = True
+    mirror_display: bool = Field(
+        False, description="Presentation only: the UI mirrors images, bounds and vectors. Patch ids and "
+        "feature values are unaffected (canonical unmirrored coordinates)."
+    )
 
 
 class SimulatorConfig(_Strict):
@@ -181,19 +184,28 @@ class PatchFeature(_Strict):
     motion_comp_valid: bool
 
 
+TimeBasis = Literal["video_pts", "video_nominal_index", "synthetic_nominal_index", "host_monotonic_capture"]
+
+
 class FlowInterval(_Strict):
     prev_frame_id: int
-    frame_gap: int = Field(description="Source frame index difference; >1 means frames were skipped")
-    dt_s: float = Field(description="Source-time interval between the two frames")
+    capture_frame_gap: int = Field(description="Difference of engine frame ids (captures). >1: captured frames were "
+                                               "superseded between the processed pair")
+    source_frame_gap: Optional[int] = Field(None, description="Source frame-index difference; None when the source "
+                                                              "has no frame index (webcam)")
+    dt_s: float = Field(description="Interval between the two frames on the source time basis (see time_basis)")
+    host_dt_s: float = Field(description="Interval between the two host capture timestamps (monotonic)")
 
 
 class CompensationInfo(_Strict):
     mode: CompensationMode
-    status: Literal["disabled", "ok", "no_history", "insufficient_features", "estimation_failed", "implausible"]
+    status: Literal["disabled", "ok", "no_history", "insufficient_features", "estimation_failed", "implausible",
+                    "invalid_transform"]
     good_matches: Optional[int] = None
     inliers: Optional[int] = None
     inlier_ratio: Optional[float] = None
     max_global_shift_px: Optional[float] = None
+    valid_fraction: Optional[float] = Field(None, description="Fraction of predicted global-flow pixels that are finite")
     label: str = "Experimental (production-derived ORB+RANSAC homography from DIS_SubtractRotation.py)"
 
 
@@ -213,12 +225,16 @@ class CombinedOutput(_Strict):
 
 
 class FeatureFrame(_Strict):
+    """Identity of a frame is (session_id, frame_id, config_revision). frame_id restarts at 0 in every session."""
+
     frame_id: int
     session_id: str
-    config_revision: int
+    config_revision: int = Field(description="Revision of the configuration actually applied to this frame")
+    continuity_generation: int = Field(description="Flow is only computed between frames of the same generation")
     source_kind: str
     source_frame_index: Optional[int]
     source_time_s: float
+    time_basis: TimeBasis
     capture_ns: int
     processing_start_ns: int
     processing_end_ns: int
@@ -235,6 +251,7 @@ class FeatureFrame(_Strict):
     stage_ms: dict[str, float]
     patches: list[PatchFeature]
     combined: Optional[CombinedOutput] = None
+    combined_error: Optional[str] = Field(None, description="Strategy failure or invalid output; features remain valid")
 
 
 # ---------------------------------------------------------------------------
@@ -263,18 +280,52 @@ class MeasurementProvenance(_Strict):
     note: str
 
 
-class PerformanceSnapshot(_Strict):
-    window_s: float
+class ThroughputWindow(_Strict):
+    """Event counts and rates over ONE common window [start_ns, end_ns] (engine-epoch monotonic ns)."""
+
+    start_ns: int
+    end_ns: int
+    duration_s: float
+    nominal_window_s: float
+    partial: bool = Field(description="True if the session is younger than the nominal window")
+    frozen: bool = Field(description="True if the session has stopped/ended; end_ns is the session end")
+    captured: int
+    completed: int
+    published_unique: int
     capture_fps: Optional[float]
     processing_fps: Optional[float]
     publish_fps: Optional[float]
+
+
+class SessionAccounting(_Strict):
+    """Cumulative, disjoint frame accounting for one session.
+
+    captured == completed + superseded + discarded + failed + queued + in_flight  (always; one lock)
+    """
+
+    captured: int
+    completed: int
+    superseded: int = Field(description="Overwritten in the capture slot by a newer frame (realtime mode)")
+    discarded: int = Field(description="Removed from the slot by stop/shutdown")
+    failed: int = Field(description="Processing raised an exception for this frame")
+    queued: int
+    in_flight: int
+    discarded_by_reason: dict[str, int]
+    publications_unique: int = Field(description="Distinct (session, frame) results published to clients")
+    publications_repeat: int = Field(description="Publisher ticks that re-sent an already published frame or "
+                                                 "status only")
+
+
+class PerformanceSnapshot(_Strict):
+    session_id: Optional[str]
+    snapshot_ns: int
+    throughput: Optional[ThroughputWindow]
+    accounting: Optional[SessionAccounting]
+    latency_window_s: float = Field(description="Look-back window for stage_ms and frame-age percentiles")
     stage_ms: dict[str, StatSummary]
     frame_age_ms_at_processing: StatSummary
     frame_age_ms_at_publish: StatSummary
-    captured_frames: int
-    processed_frames: int
-    dropped_frames: int
-    dropped_by_reason: dict[str, int]
+    latency_note: str = "Pipeline processing time on the host. NOT camera-to-motor end-to-end latency."
     queue_occupancy: dict[str, int]
     queue_capacity: dict[str, int]
     process_cpu_percent: Optional[float]
@@ -302,11 +353,10 @@ class EngineStatus(_Strict):
     session_id: Optional[str]
     error: Optional[str]
     source: Optional[SourceInfo]
-    config_revision: int
+    requested_config_revision: int = Field(description="Latest accepted configuration")
+    applied_config_revision: Optional[int] = Field(description="Revision the current session's processing has applied")
     epoch_wall_time: float
-    captured_frames: int
-    processed_frames: int
-    dropped_frames: int
+    workers_alive: int = Field(description="Live capture/processing threads owned by the engine (any session)")
 
 
 class FlowVectors(_Strict):
@@ -316,9 +366,18 @@ class FlowVectors(_Strict):
     data: list[float]
 
 
+Freshness = Literal["live", "paused", "historical", "none"]
+
+
 class LiveMessage(_Strict):
+    """features, images and flow vectors in one message always come from the SAME (session, frame, revision)."""
+
     type: Literal["live"] = "live"
+    seq: int = Field(description="Publisher sequence number")
+    published_ns: int
     status: EngineStatus
+    freshness: Freshness = Field(description="live: running session; paused: frozen while paused; historical: "
+                                             "session ended (video/synthetic only); none: no frame data")
     features: Optional[FeatureFrame]
     performance: PerformanceSnapshot
     images: dict[str, str] = Field(default_factory=dict, description="view name -> base64 JPEG")
@@ -326,9 +385,17 @@ class LiveMessage(_Strict):
     flow_comp: Optional[FlowVectors] = None
 
 
+class PublisherError(_Strict):
+    type: Literal["error"] = "error"
+    seq: int
+    published_ns: int
+    error: str
+
+
 class ErrorResponse(_Strict):
     error: str
     detail: object = None
 
 
-SCHEMA_MODELS = [SimulatorConfig, FeatureFrame, PerformanceSnapshot, EngineStatus, LiveMessage, ErrorResponse]
+SCHEMA_MODELS = [SimulatorConfig, FeatureFrame, PerformanceSnapshot, EngineStatus, LiveMessage, PublisherError,
+                 ErrorResponse]
