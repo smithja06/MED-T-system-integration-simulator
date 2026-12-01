@@ -317,3 +317,58 @@ test("reconnect: session B's first messages are real backend error envelopes (PU
     await api(page, "POST", "/api/test/publisher-fault?on=false");
   }
 });
+
+
+test("reconnect: successful session B frame with delayed JPEG decode never relabels session A live (Phase 2.5)", async ({ page }) => {
+  await page.addInitScript(() => {
+    const orig = HTMLImageElement.prototype.decode;
+    (window as any).__decodeDelayMs = 0;
+    HTMLImageElement.prototype.decode = function () {
+      const d = (window as any).__decodeDelayMs;
+      return d ? new Promise((r) => setTimeout(r, d)).then(() => orig.call(this)) : orig.call(this);
+    };
+  });
+  let connections = 0;
+  let releaseReconnect: () => void = () => {};
+  const gate = new Promise<void>((r) => { releaseReconnect = r; });
+  let dropFirst: () => void = () => {};
+  await page.routeWebSocket("**/ws/live", async (ws) => {
+    const n = ++connections;
+    if (n === 2) await gate;
+    const server = ws.connectToServer();
+    server.onMessage((m) => ws.send(m));
+    if (n === 1) dropFirst = () => ws.close();
+  });
+  await page.reload();
+  await page.getByRole("button", { name: "Start", exact: true }).click();
+  await expect(page.getByTestId("freshness")).toHaveText("live frame", { timeout: 10_000 });
+  const sessionA = (await page.getByTestId("toolbar").getAttribute("data-frame-key"))!.split(":")[0];
+  dropFirst();
+  await expect(page.getByTestId("freshness")).toHaveText("stale (awaiting live link)");
+  expect((await api(page, "POST", "/api/control/restart")).status).toBe(200); // session B, publishing normally
+  await page.evaluate(() => { (window as any).__decodeDelayMs = 2500; }); // B's first JPEGs decode slowly
+  releaseReconnect();
+  await expect(page.getByTestId("connection")).toHaveText("Live link", { timeout: 10_000 });
+  await expect(page.getByTestId("pending")).toBeVisible({ timeout: 5_000 }); // B accepted, decode pending
+  // the invariant: while B is pending, nothing of session A is rendered or labelled live
+  for (let i = 0; i < 10; i++) {
+    const key = (await page.getByTestId("toolbar").getAttribute("data-frame-key")) ?? "";
+    const fresh = await page.getByTestId("freshness").textContent();
+    expect(key.startsWith(sessionA + ":")).toBe(false);
+    expect(fresh === "live frame" && key === "").toBe(false);
+    await page.waitForTimeout(150);
+  }
+  await expect(page.getByTestId("empty-original")).toHaveText("No frame");
+  await page.evaluate(() => { (window as any).__decodeDelayMs = 0; });
+  // recovery: B's frame renders with real pixels and a B key
+  await expect(page.getByTestId("freshness")).toHaveText("live frame", { timeout: 10_000 });
+  const keyB = (await page.getByTestId("toolbar").getAttribute("data-frame-key"))!;
+  expect(keyB.split(":")[0]).not.toBe(sessionA);
+  const lit = await page.getByTestId("view-original").locator("canvas").evaluate((c: HTMLCanvasElement) => {
+    const d = c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) if (d[i] + d[i + 1] + d[i + 2] > 60) n++;
+    return n;
+  });
+  expect(lit).toBeGreaterThan(1000);
+});

@@ -411,3 +411,17 @@ Details and results: `phase-02.2-handoff.md`. Gates: `phase-02.2-acceptance-crit
 | Before / after | `c6fc9be` hook: 6 of 7 Vitest reconnect tests fail; Chromium test fails ("live frame" still shown after the drop). Fix: all pass. |
 | Remaining | Bytes already delivered cannot be recalled; Chromium only. |
 | Status | Closed |
+
+---
+
+## Phase 2.5 closure: PUB-01 presentation identity (reviewed `cd3e79d`)
+
+| Item | Detail |
+|---|---|
+| Reproduction (Codex) | A rendered live, then disconnect, then session B starts, then reconnect, then a successful B frame whose first JPEG decode is delayed. The UI accepts B as authoritative and relabels the still-rendered A preview as "live". |
+| Root cause | The label came from the rendered message's own stored freshness, gated only by `synced` and the publisher-error flag. Once B's first message synced the connection, A's frame (stored as "live") became eligible. |
+| Invariant | `presentationEligibility.ts::displayFreshness(rendered, latestAccepted, link)` is the only source of the label. A rendered frame shows the server's LATEST freshness only if the connection is synced, a latest accepted message exists, the rendered frame belongs to the authoritative session, and no current-session publisher error is outstanding. Otherwise it shows "stale", or "none" when nothing is rendered. `usePresentation` clears the rendered frame and invalidates every pending decode when an authoritative message for a different session arrives. A same-session older frame may remain while a newer one decodes, labelled with the latest authoritative freshness. |
+| Files | `frontend/src/hooks/presentationEligibility.ts` (new), `usePresentation.ts`, `workspaces/LiveWorkspace.tsx`, `App.tsx` |
+| Regressions | `src/presentation.test.tsx` A–H (9 tests; real `useLiveStream`, then `Shell`, then `LiveWorkspace`; asserts the rendered frame key and label). Chromium: `reconnect: successful session B frame with delayed JPEG decode never relabels session A live (Phase 2.5)`, against the real backend, with canvas pixel and freshness assertions. |
+| Before / after | `cd3e79d` frontend: Vitest A, D and F2 fail; the Chromium test fails (A's key labelled live while B is pending). Fix: Vitest 39/39, Playwright 16/16, typecheck and build pass. |
+| Status | Closed, pending Codex verification |

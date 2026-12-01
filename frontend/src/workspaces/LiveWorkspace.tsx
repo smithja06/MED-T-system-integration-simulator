@@ -4,6 +4,7 @@ import { PatchInspector } from "../components/PatchInspector";
 import { PerformancePanel } from "../components/PerformancePanel";
 import { ViewCanvas, type Overlay } from "../components/ViewCanvas";
 import { defaultDecoder, usePresentation, type ImageDecoder } from "../hooks/usePresentation";
+import { displayFreshness } from "../hooks/presentationEligibility";
 
 const COMP_STATUS: Record<string, string> = {
   no_history: "No previous frame",
@@ -15,15 +16,15 @@ const COMP_STATUS: Record<string, string> = {
 
 interface Props {
   message: LiveMessage | null;
-  /** A current-session publisher error: the displayed frame may be frozen, so it must not be labelled live. */
-  stale?: boolean;
-  staleReason?: string;
+  /** Link state used by the presentation invariant (presentationEligibility.ts). */
+  synced?: boolean;
+  publisherError?: boolean;
   mirror: boolean;
   onGridMode: (m: "6x4" | "4x4") => void;
   decoder?: ImageDecoder;
 }
 
-export function LiveWorkspace({ message, mirror, onGridMode, decoder = defaultDecoder, stale = false, staleReason = "publisher error" }: Props) {
+export function LiveWorkspace({ message, mirror, onGridMode, decoder = defaultDecoder, synced = true, publisherError = false }: Props) {
   const { presented, pending } = usePresentation(message, decoder);
   const f = presented?.message.features ?? null;
   const [selected, setSelected] = useState<number | null>(null);
@@ -41,8 +42,8 @@ export function LiveWorkspace({ message, mirror, onGridMode, decoder = defaultDe
   const flowUnavailable = f && !f.flow_interval ? `No flow: ${f.flow_reset_reason ?? "no previous frame"}` : null;
   const common = { presentation: presented, overlay, selected, onSelect: setSelected, mirror };
   const tog = (k: keyof Overlay) => setOverlay((o) => ({ ...o, [k]: !o[k] }));
-  const baseFreshness = presented?.message.freshness ?? "none";
-  const freshness = stale && baseFreshness === "live" ? "stale" : baseFreshness;
+  const freshness = displayFreshness(presented, message, { synced, publisherError });
+  const staleReason = !synced ? "awaiting live link" : publisherError ? "publisher error" : "not the current session";
   const fi = f?.flow_interval;
 
   return (

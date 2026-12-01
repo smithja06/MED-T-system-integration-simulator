@@ -49,6 +49,7 @@ export function usePresentation(message: LiveMessage | null, decoder: ImageDecod
   // Phase 2.3: newest message seen for lastKey, so a decode that completes after a status-only update (e.g. EOF)
   // commits with the latest freshness/status rather than the one it started with.
   const latestForKey = useRef<LiveMessage | null>(null);
+  const renderedSession = useRef<string | null>(null); // session of the newest frame-bearing message
 
   useEffect(() => {
     const key = frameKey(message);
@@ -57,6 +58,7 @@ export function usePresentation(message: LiveMessage | null, decoder: ImageDecod
       arrival.current += 1;
       committed.current = arrival.current;
       lastKey.current = null;
+      renderedSession.current = null;
       setPresented(null);
       return;
     }
@@ -69,6 +71,14 @@ export function usePresentation(message: LiveMessage | null, decoder: ImageDecod
         : p));
       return;
     }
+    // Phase 2.5: an authoritative message for a DIFFERENT session invalidates the rendered frame and every pending
+    // decode at once. A pending replacement must never leave the previous session's pixels on screen.
+    const newSession = message.features!.session_id;
+    if (renderedSession.current !== null && renderedSession.current !== newSession) {
+      committed.current = arrival.current;
+      setPresented(null);
+    }
+    renderedSession.current = newSession;
     lastKey.current = key;
     latestForKey.current = message;
     const seq = ++arrival.current;

@@ -120,7 +120,7 @@ export function Shell({ live, decoder }: { live: LiveStream; decoder?: ImageDeco
           {live.publisherError && <div className="banner error" role="alert" data-testid="publisher-error">Telemetry publisher error: {live.publisherError.error}. Displayed data may be stale.</div>}
           {status?.error && <div className="banner error" role="alert" data-testid="engine-error">Engine error: {status.error}</div>}
           {actionError && <div className="banner error" role="alert">{actionError}</div>}
-          <LiveWorkspace message={live.message} onGridMode={setGrid} decoder={decoder} mirror={config?.visualization.mirror_display ?? false} stale={!!live.publisherError || !live.synced} staleReason={!live.synced ? "awaiting live link" : "publisher error"} />
+          <LiveWorkspace message={live.message} onGridMode={setGrid} decoder={decoder} mirror={config?.visualization.mirror_display ?? false} synced={live.synced} publisherError={!!live.publisherError} />
         </main>
 
         <aside className="aside">
