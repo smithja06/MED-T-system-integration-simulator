@@ -272,3 +272,16 @@ def test_slow_websocket_client_does_not_block_processing():
         engine.shutdown()
         server.should_exit = True
         th.join(10)
+
+
+def test_test_fault_hook_absent_unless_explicitly_enabled(client, monkeypatch):
+    """Phase 2.4: /api/test/publisher-fault exists only with MEDT_SIM_ENABLE_TEST_HOOKS=1 and still needs the token."""
+    assert client.post("/api/test/publisher-fault?on=true", headers=H).status_code in (404, 405)
+    monkeypatch.setenv("MEDT_SIM_ENABLE_TEST_HOOKS", "1")
+    e = Engine()
+    try:
+        with TestClient(create_app(e, serve_frontend=False, token=TOKEN), base_url="http://127.0.0.1:8765") as c:
+            assert c.post("/api/test/publisher-fault?on=true", headers={"Origin": ORIGIN}).status_code == 403
+            assert c.post("/api/test/publisher-fault?on=false", headers=H).status_code == 200
+    finally:
+        e.shutdown()

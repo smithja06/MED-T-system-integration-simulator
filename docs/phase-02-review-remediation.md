@@ -396,3 +396,18 @@ Details and results: `phase-02.2-handoff.md`. Gates: `phase-02.2-acceptance-crit
 | PUB-01 error path (P1) | Encode blocked across Stop, then raised: error replaced the cleared idle message. Serialise blocked across Stop+Start, then raised: error replaced the new session's message. Chromium kept the old preview as live. | `_publish_loop` error handler wrote the cache through the raw commit, without the attempt's identity | `PublicationFailed` carries `(gen, session)`; one `_commit_guarded` for success and error under `_pub_lock`; `PublisherError` gains identity; client drops obsolete errors and labels a frozen preview stale (`engine.py`, `contracts.py`, `useLiveStream.ts`, `LiveWorkspace.tsx`) | `test_phase23.py` A-E; Playwright Test F | A and B fail on `964e2e1`, pass now; E 5/5 | Closed |
 | UI-01 same-frame freshness (P2) | EOF during the first JPEG decode briefly shown as live | Decode completion used the message it started with | Commit with the newest same-key status (`usePresentation.ts`) | Vitest (fails on old hook) + Playwright | pass | Closed |
 | PERF-01B events (P2) | 12 "unique" publications for 4 frames | Every commit emitted `published` | `published` only on the first commit; `republished` for repeats (`engine.py`, `benchmark.py`) | slow-source benchmark test | pass | Closed |
+
+---
+
+## Phase 2.4 closure: PUB-01 reconnect (reviewed `c6fc9be`)
+
+| Item | Detail |
+|---|---|
+| Reproduction (Codex) | A live → WebSocket drops → session B starts with a persistently failing publisher → reconnect → first messages are B error envelopes → rejected against A's identity → A's preview stays "live frame" indefinitely. |
+| Root cause | `useLiveStream` kept its identity authority (`seq` / session / epoch) across connections and had no notion of "synchronised", so a new connection judged the new server state by the old connection's session. Superseded sockets were not fenced. |
+| Correction (frontend only; contract unchanged) | `useLiveStream.ts`: per-connection authority (reset on every connect); connection id fences superseded socket callbacks; `synced` flag (false on close and on connect, true on the first accepted live message); first error envelope of a connection establishes the authoritative session and drops a preview from another session; a server restart (new epoch) resets the authority. `App.tsx` / `LiveWorkspace.tsx`: an unsynchronised preview is labelled "stale (awaiting live link)", never live. Seq ordering and session filtering are unchanged once synchronised. |
+| Test support (backend, test-only) | `api.py`: `/api/test/publisher-fault` registered only when `MEDT_SIM_ENABLE_TEST_HOOKS=1` (set only by the Playwright webServer; token required). `test_test_fault_hook_absent_unless_explicitly_enabled`. |
+| Regressions | Vitest "Phase 2.4" (7): B-error-first reconnect with repeated errors and recovery; same-session reconnect + status-only; reconnect with no messages; superseded-socket callbacks; server restart; shell stale/clear; delayed pre-disconnect decode. Chromium: `reconnect: session B's first messages are real backend error envelopes`, driving the real backend fault. |
+| Before / after | `c6fc9be` hook: 6 of 7 Vitest reconnect tests fail; Chromium test fails ("live frame" still shown after the drop). Fix: all pass. |
+| Remaining | Bytes already delivered cannot be recalled; Chromium only. |
+| Status | Closed |

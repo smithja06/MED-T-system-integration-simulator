@@ -267,3 +267,53 @@ test("EOF while the first JPEG of the final frame is decoding is shown as histor
   await expect(page.getByTestId("freshness")).toHaveText("historical (session ended)");
   await api(page, "PATCH", "/api/config", { source: { synthetic: { frame_count: null } } });
 });
+
+test("reconnect: session B's first messages are real backend error envelopes (PUB-01 reconnect)", async ({ page }) => {
+  // Codex reproduction: A live -> disconnect -> session B starts while disconnected and its publisher fails
+  // persistently -> reconnect -> first messages are genuine B error envelopes from the real backend.
+  let connections = 0;
+  let releaseReconnect: () => void = () => {};
+  const reconnectGate = new Promise<void>((r) => { releaseReconnect = r; });
+  let dropFirst: () => void = () => {};
+  const firstMessages: any[] = [];
+  await page.routeWebSocket("**/ws/live", async (ws) => {
+    const n = ++connections;
+    if (n === 2) await reconnectGate; // hold the reconnection until session B is failing
+    const server = ws.connectToServer();
+    server.onMessage((m) => {
+      if (n === 2 && firstMessages.length < 3) firstMessages.push(JSON.parse(String(m)));
+      ws.send(m);
+    });
+    if (n === 1) dropFirst = () => ws.close();
+  });
+  await page.reload();
+  await page.getByRole("button", { name: "Start", exact: true }).click();
+  await expect(page.getByTestId("freshness")).toHaveText("live frame", { timeout: 10_000 });
+  const keyA = await page.getByTestId("toolbar").getAttribute("data-frame-key");
+  try {
+    dropFirst(); // transport drops
+    await expect(page.getByTestId("connection")).not.toHaveText("Live link");
+    await expect(page.getByTestId("freshness")).not.toHaveText("live frame"); // disconnect invalidates freshness
+    expect((await api(page, "POST", "/api/test/publisher-fault?on=true")).status).toBe(200);
+    expect((await api(page, "POST", "/api/control/restart")).status).toBe(200); // session B
+    await page.waitForTimeout(1200); // B's publisher has failed several times; the cache holds B's error envelope
+    releaseReconnect();
+    await expect(page.getByTestId("connection")).toHaveText("Live link", { timeout: 10_000 });
+    await expect(page.getByTestId("publisher-error")).toContainText("publisher failed", { timeout: 5_000 });
+    expect(firstMessages[0].type).toBe("error"); // the scenario really started with a B error envelope
+    expect(firstMessages[0].session_id).not.toBe(keyA!.split(":")[0]);
+    await expect(page.getByTestId("freshness")).not.toHaveText("live frame");
+    await expect(page.getByTestId("empty-original")).toHaveText("No frame"); // A's preview is gone
+    await page.waitForTimeout(1000); // repeated B errors keep the state truthful
+    await expect(page.getByTestId("freshness")).not.toHaveText("live frame");
+    // recovery: B publishes successfully
+    expect((await api(page, "POST", "/api/test/publisher-fault?on=false")).status).toBe(200);
+    await expect(page.getByTestId("freshness")).toHaveText("live frame", { timeout: 10_000 });
+    const keyB = await page.getByTestId("toolbar").getAttribute("data-frame-key");
+    expect(keyB!.split(":")[0]).not.toBe(keyA!.split(":")[0]);
+    await expect(page.getByTestId("publisher-error")).toHaveCount(0);
+  } finally {
+    releaseReconnect();
+    await api(page, "POST", "/api/test/publisher-fault?on=false");
+  }
+});

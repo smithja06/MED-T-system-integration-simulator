@@ -287,6 +287,24 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
         finally:
             subscribers["n"] -= 1
 
+    # ------------------------------------------------- test-only fault hooks
+    if os.environ.get("MEDT_SIM_ENABLE_TEST_HOOKS") == "1":  # never set by normal launches; token-protected
+        real_encode = engine._encode_preview
+        fault = {"on": False}
+
+        def faulty_encode(out, vis):
+            if fault["on"]:
+                raise RuntimeError("injected publisher fault (test hook)")
+            return real_encode(out, vis)
+
+        engine._encode_preview = faulty_encode
+        log.warning("MEDT_SIM_ENABLE_TEST_HOOKS=1: test fault endpoint /api/test/publisher-fault is enabled")
+
+        @app.post("/api/test/publisher-fault")
+        async def publisher_fault(on: bool):
+            fault["on"] = on
+            return {"publisher_fault": on}
+
     # ---------------------------------------------------------- frontend
     if serve_frontend and FRONTEND_DIST.is_dir():
         app.mount("/assets", StaticFiles(directory=FRONTEND_DIST / "assets"), name="assets")

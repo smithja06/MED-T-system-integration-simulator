@@ -59,7 +59,7 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 const stream = (over: Partial<LiveStream> = {}): LiveStream =>
-  ({ connection: "open", message: live, receivedAt: Date.now(), retryInMs: null, publisherError: null, ...over });
+  ({ connection: "open", message: live, receivedAt: Date.now(), retryInMs: null, publisherError: null, synced: true, ...over });
 
 const instantDecoder: ImageDecoder = async () => ({}) as CanvasImageSource;
 
@@ -340,6 +340,127 @@ describe("Phase 2.3: obsolete error envelopes and EOF during initial decode", ()
     await waitFor(() => expect(result.current.presented?.message.features?.frame_id).toBe(40));
     expect(result.current.presented?.message.freshness).toBe("historical");
     expect(result.current.presented?.message.status.state).toBe("ended");
+  });
+});
+
+describe("Phase 2.4: reconnect synchronisation (PUB-01 reconnect)", () => {
+  function harness() {
+    const sockets: any[] = [];
+    const factory = (url: string) => { const ws: any = { url, close: vi.fn() }; sockets.push(ws); return ws as WebSocket; };
+    const send = (i: number, m: unknown) => act(() => sockets[i].onmessage({ data: JSON.stringify(m) }));
+    return { sockets, factory, send };
+  }
+  const errB = (seq: number, msg = "publisher failed (RuntimeError)") =>
+    ({ type: "error", seq, published_ns: 1, session_id: "sessionB", publication_generation: 7, error: msg });
+
+  async function reconnect(sockets: any[]) {
+    act(() => sockets[sockets.length - 1].onclose());
+    await act(async () => { vi.advanceTimersByTime(6000); });
+    act(() => sockets[sockets.length - 1].onopen());
+  }
+
+  it("session B's first message is a genuine error after reconnect: visible, A's preview dropped, then recovery", async () => {
+    vi.useFakeTimers();
+    const { sockets, factory, send } = harness();
+    const { result } = renderHook(() => useLiveStream("ws://x/ws/live", factory));
+    act(() => sockets[0].onopen());
+    const a = withFrame(live, 50, "sessionA"); a.seq = 100;
+    send(0, a);
+    expect(result.current.synced).toBe(true);
+    act(() => sockets[0].onclose());
+    expect(result.current.synced).toBe(false); // disconnect invalidates freshness immediately
+    await act(async () => { vi.advanceTimersByTime(6000); });
+    act(() => sockets[1].onopen());
+    expect(result.current.synced).toBe(false); // connected, not yet synchronised
+    send(1, errB(5)); // seq lower than A's: the server may have restarted, or simply a new authority
+    expect(result.current.publisherError?.session_id).toBe("sessionB"); // genuine error is visible
+    expect(result.current.message).toBeNull(); // session A preview cannot remain
+    send(1, errB(6));
+    send(1, errB(7));
+    expect(result.current.publisherError?.seq).toBe(7);
+    expect(result.current.message).toBeNull();
+    expect(result.current.synced).toBe(false);
+    const b = withFrame(live, 0, "sessionB"); b.seq = 8;
+    send(1, b);
+    expect(result.current.synced).toBe(true);
+    expect(result.current.publisherError).toBeNull();
+    expect(result.current.message?.features?.session_id).toBe("sessionB");
+    vi.useRealTimers();
+  });
+
+  it("reconnect to the same session, then a valid status-only message", async () => {
+    vi.useFakeTimers();
+    const { sockets, factory, send } = harness();
+    const { result } = renderHook(() => useLiveStream("ws://x/ws/live", factory));
+    act(() => sockets[0].onopen());
+    const a = withFrame(live, 10, "sessionA"); a.seq = 40;
+    send(0, a);
+    await reconnect(sockets);
+    const a2 = withFrame(live, 11, "sessionA"); a2.seq = 41;
+    send(1, a2);
+    expect(result.current.synced).toBe(true);
+    expect(result.current.message?.features?.frame_id).toBe(11);
+    const statusOnly = structuredClone(a2); statusOnly.seq = 42; statusOnly.features = null; statusOnly.images = {};
+    statusOnly.freshness = "none"; statusOnly.status.state = "idle";
+    send(1, statusOnly);
+    expect(result.current.message?.features).toBeNull();
+    vi.useRealTimers();
+  });
+
+  it("reconnect with no messages yet keeps the old preview stale, never live", async () => {
+    vi.useFakeTimers();
+    const { sockets, factory, send } = harness();
+    const { result } = renderHook(() => useLiveStream("ws://x/ws/live", factory));
+    act(() => sockets[0].onopen());
+    send(0, withFrame(live, 3, "sessionA"));
+    await reconnect(sockets);
+    expect(result.current.connection).toBe("open");
+    expect(result.current.synced).toBe(false);
+    vi.useRealTimers();
+  });
+
+  it("callbacks from a superseded socket cannot modify state", async () => {
+    vi.useFakeTimers();
+    const { sockets, factory, send } = harness();
+    const { result } = renderHook(() => useLiveStream("ws://x/ws/live", factory));
+    act(() => sockets[0].onopen());
+    await reconnect(sockets);
+    const ghost = withFrame(live, 99, "sessionOld"); ghost.seq = 10_000;
+    send(0, ghost); // late message on the OLD socket
+    act(() => sockets[0].onclose()); // late close on the OLD socket
+    expect(result.current.message?.features?.session_id).not.toBe("sessionOld");
+    expect(result.current.connection).toBe("open");
+    expect(sockets).toHaveLength(2); // the ghost close did not schedule another reconnect
+    vi.useRealTimers();
+  });
+
+  it("a server restart (new epoch, lower seq) on the same connection is accepted", () => {
+    const { sockets, factory, send } = harness();
+    const { result } = renderHook(() => useLiveStream("ws://x/ws/live", factory));
+    act(() => sockets[0].onopen());
+    const a = withFrame(live, 1, "sessionA"); a.seq = 500;
+    send(0, a);
+    const r = withFrame(live, 0, "sessionR"); r.seq = 2; r.status.epoch_wall_time = live.status.epoch_wall_time + 50;
+    send(0, r);
+    expect(result.current.message?.features?.session_id).toBe("sessionR");
+  });
+
+  it("the shell labels an unsynchronised preview stale, and clears it when session B's error arrives", async () => {
+    const { rerender } = render(<Shell live={stream({ synced: false, connection: "open" })} decoder={instantDecoder} />);
+    await waitFor(() => expect(screen.getByTestId("freshness")).toHaveTextContent("stale (awaiting live link)"));
+    rerender(<Shell live={stream({ synced: false, message: null, publisherError: errB(9) as any })} decoder={instantDecoder} />);
+    await waitFor(() => expect(screen.getByTestId("empty-original")).toHaveTextContent("No frame"));
+    expect(screen.getByTestId("publisher-error")).toHaveTextContent("publisher failed");
+  });
+
+  it("a delayed decode from before the disconnect cannot present session A after session B's error", async () => {
+    const pending: ((v: CanvasImageSource) => void)[] = [];
+    const slow: ImageDecoder = () => new Promise((r) => { pending.push(r); });
+    const a = withFrame(live, 77, "sessionA");
+    const { result, rerender } = renderHook(({ m }) => usePresentation(m, slow), { initialProps: { m: a as LiveMessage | null } });
+    rerender({ m: null }); // reconnect: session B error cleared the message
+    await act(async () => { pending.splice(0).forEach((r) => r({} as CanvasImageSource)); await new Promise((r) => setTimeout(r, 0)); });
+    expect(result.current.presented).toBeNull();
   });
 });
 

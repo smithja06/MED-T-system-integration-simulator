@@ -12,7 +12,7 @@ export default defineConfig({
   webServer: {
     command: `${python} -m medt_sim --port ${port}`,
     cwd: "..",
-    env: { PYTHONPATH: "backend" },
+    env: { PYTHONPATH: "backend", MEDT_SIM_ENABLE_TEST_HOOKS: "1" },
     url: `http://127.0.0.1:${port}/api/health`,
     reuseExistingServer: false,
     timeout: 60_000,
