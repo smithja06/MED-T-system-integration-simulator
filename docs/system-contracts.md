@@ -4,6 +4,32 @@ Status:
 - **Phase 2:** the configuration, feature, telemetry and status contracts are implemented in `backend/medt_sim/contracts.py` (authoritative).
 - **Proposal:** §4 entries marked *(Phase 3+)*, and §5-6, §9.
 
+## 0c. Phase 3 changes
+
+- **Comms config contract.** `CommsConfig` (with its nested `UartConfig`) is a Pydantic model exported to `generated.ts`.
+  - It holds the profile, `send_hz` (0.5 to 60), pattern, state, patch, seed, `manual_states` and the UART settings.
+  - Validation: state values must be one of the nine legacy states; `manual_states` length must equal the profile's patch count.
+- **Comms session identity.** Each comms session has a uuid4 `session_id`, separate from vision sessions. Every packet record and snapshot carries it.
+- **Packet identity.** A packet is identified by `(session_id, packet_seq)`.
+  - `packet_seq` is the host sequence and never wraps.
+  - `wire_frame_id` (u16, wraps) is a transport detail only.
+  - `command_id` identifies the state-source command.
+  - `source_frame` is null until Phase 4 connects classification.
+- **Time domains.**
+  - Virtual: `vt_enqueue_us`, `vt_tx_start_us`, `vt_rx_complete_us`, `output_vt_us`.
+  - Host: `host_enqueue_ns`, `ipc_ms`, `tx_rate_hz_host`.
+  - The two are never subtracted from each other.
+- **Result vocabulary:** `accepted`, `rejected`, `incomplete`, `dropped`, `overflow`, `accepted_not_observed`, `native_host_failed`.
+- **`reason_basis`:** `firmware_observed`, `host_inferred` or `receiver`.
+- **Totals vs rates.** Snapshot `counts` are cumulative session totals. `tx_rate_hz_host` uses a 2 s rolling window (`rate_window_s`).
+- **Publication.** `/ws/comms` carries a snapshot with `seq` and `generation`. Commits are guarded by generation and session, and lifecycle transitions invalidate them. `output` is null unless the session is current and running.
+- **Snapshot types.** The snapshot and packet shapes are hand-written TS (`frontend/src/contracts/comms.ts`). They are guarded by a key-set test against fixtures captured from the real backend.
+- **Endpoints.**
+  - `GET /api/comms/status` and `/api/comms/config`.
+  - `PATCH /api/comms/config` (token required).
+  - `POST /api/comms/{start,stop,send}` and `/api/comms/continuous?on=` (token required).
+  - `GET /api/comms/packets/{session_id}/{seq}` (bounded history; validated id).
+
 ## 0b. Phase 2.2 changes
 
 - `EngineState` adds `stopping` and `retiring`. `retiring` means Stop timed out; the session is still current, its workers are alive and its source is held.

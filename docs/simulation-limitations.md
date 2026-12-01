@@ -76,3 +76,16 @@ It does not establish:
 - **Stuck camera driver:** if `read()` never returns, Stop reports an error after the join timeout, and the camera stays held until the driver returns.
 - **Compensation:** a high-inlier homography may follow a dominant foreground object; the static background then shows large residual flow (reproduced in tests).
 - **Security:** protections assume a standard browser (Origin, `Sec-Fetch-Site`). Only Chromium was tested. Other same-user processes are out of scope.
+
+## 7. Phase 3 specifics (communications)
+
+- **Native firmware fidelity.** The unchanged sketch runs on the host CPU against a mock HAL.
+  - Not modelled: I2C/PCA9685 transaction time (`setPin` costs zero virtual time), ESP32-S3 clock behaviour, interrupts, and UART hardware FIFOs on the ESP32.
+  - `loop()` timing (4000 us virtual) comes entirely from the sketch's own `delayMicroseconds` calls.
+- **LED drive** is a duty fraction computed from the firmware's GPIO/PWM writes. It is not light output or current.
+- **Rejection reasons** for the native firmware are host-inferred. The sketch rejects silently.
+- **UART** is a modelled wire. Its faults are drop, single-bit corruption, truncation and FIFO overflow (drop-newest). There is no jitter, duplication or burst model.
+- **24 patches** run only through the experimental Python receiver. It is not production firmware and has no output model.
+- **No vision -> comms path.** States come from manual input or deterministic patterns. Classification is Phase 4.
+- **Host timing.** Rates and IPC timings are host-measured on this development PC and do not predict ESP32-S3 or CM4 behaviour.
+- **Browser traces.** A packet trace in the browser does not prove that any physical device received the packet.

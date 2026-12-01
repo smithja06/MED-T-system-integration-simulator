@@ -10,7 +10,7 @@ Validated on 2026-11-29 with Windows 11 Pro, **Python 3.14.2**, **Node 24.13** a
 | Node.js + npm | 24.13 / 11.21 | build: `^20.19 \|\| >=22.12` (Vite 8.4); dev/test tools: `^22.13 \|\| ^24 \|\| >=26` (Vitest 5.1, jsdom 29.1) | building and testing the UI. Not needed at runtime once `frontend/dist` exists. |
 | Git | any | | cloning |
 | Webcam | optional | | live input |
-| g++ (C++14) | MinGW 6.3.0 (Phase 1 spike) | | **Phase 3 only** (native firmware host). Not needed for Phase 2.x. |
+| g++ (C++14) | MinGW.org 6.3.0 | C++14 | Native firmware host (Phase 3). **Optional:** without it the legacy native receiver shows as *unavailable*; everything else works. |
 
 Versions between the floor and the validated version have **not** been tested. The setup script refuses versions below the floors and warns on unvalidated ones.
 
@@ -43,6 +43,20 @@ python -m venv .venv
 .venv/Scripts/python -m pip install -r requirements-dev.txt     # Linux/macOS/WSL: .venv/bin/python
 cd frontend && npm ci && npm run build && cd ..
 ```
+
+## 3a. Native firmware host (Phase 3)
+
+```powershell
+.\.venv\Scripts\python.exe scripts\build_native.py            # compiler from $env:MEDT_SIM_CXX or g++
+```
+
+- **Output:** `build/native/medt_fw_host.exe` (git-ignored).
+- **Integrity check:** the script refuses to build if the vendored sketch's sha256 differs from its manifest.
+- **Compiler errors** are printed verbatim.
+- **Discovery:** the simulator looks only at `MEDT_SIM_FW_HOST` or that default path.
+- **Automatic build:** `setup_windows.ps1` runs this step when a compiler is found.
+
+Details: `docs/native-firmware-host.md`. Testing: `docs/communications-testing.md`.
 
 ## 4. Run
 

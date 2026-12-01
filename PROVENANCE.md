@@ -35,6 +35,15 @@ All three tips were re-verified unchanged on 2026-11-29 before Phase 2.
 | `backend/medt_sim/vision/reference/dis_ref.py` | `Full-Pipeline-LED-Array:MedT-ESP32 test/scripts/DepthMetricTesting/DIS.py` | 20-36, 55-62, 69-109 | `GRID_ROWS` and `GRID_COLUMNS` globals became keyword arguments (same defaults); the DIS object is created by the caller | `test_vendored_dis_grid_matches_original` (array-equal); `test_reference_stretch_pipeline_matches_dis_py` (simulator `reference_stretch` path equals DIS.py end to end: identical grayscale, patch means rtol 1e-5) |
 | `backend/medt_sim/vision/reference/global_motion_ref.py` | `Full-Pipeline-LED-Array:MedT-ESP32 test/scripts/DepthMetricTesting/DIS_SubtractRotation.py` | 30-33, 50-53, 73-168 | `orb`, `matcher`, `MINIMUM_GOOD_MATCHES` and `RANSAC_REPROJECTION_THRESHOLD` globals became keyword arguments (same defaults); objects are created once by the caller | `test_vendored_homography_matches_original` (same match and inlier counts, global flow atol 1e-4) |
 
+### Phase 3 production-derived files
+
+| Simulator file | Upstream source (`Full-Pipeline-LED-Array` @ `27a34f6`) | Modifications | Compatibility evidence |
+|---|---|---|---|
+| `backend/medt_sim/comms/native/vendored/ESP32_CodeForHeatmap.cpp` | `MedT-ESP32 test/scripts/Individual_Testing/ESP32_CodeForHeatmap.cpp` (last modified in `28e4387`; blob `dcaea93`) | **None.** The file is byte-identical. It is stored `-text`, its sha256 is pinned in `vendored/PROVENANCE.json`, and `build_native.py` refuses to build on any mismatch. | `test_vendored_sketch_is_unmodified`; 32 FW-01 native tests |
+| `backend/medt_sim/comms/v1.py` (`pack_states`, `crc8`, `raw_frame`/`cobs_frame`/`build_packet`) | `MedT-ESP32 test/scripts/Individual_Testing/Heatmap_Create&Send.py` lines 7-56 | The validity set is a parameter. `build_packet` is split into `raw_frame` and `cobs_frame`. Byte output is unchanged. | Golden fixtures (`fixtures/v1_golden.json`, generated from the reference encoder via `ast`, sha256 of the sources recorded); `generate_v1_fixtures.py --check` |
+
+The mock HAL, the host, the virtual UART, the receivers and the runtime are simulator-specific.
+
 ## Production-*inspired* simulator code (not copies)
 
 These modules reproduce production behaviour but are written for the simulator. They are tested against the reference functions above.

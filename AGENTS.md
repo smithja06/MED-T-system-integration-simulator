@@ -35,6 +35,9 @@ This guidance applies to every coding agent (Claude Code, Codex, others) working
 - Preserve function bodies. Turn module globals into keyword parameters with production defaults.
 - Add a test to `backend/tests/test_reference_compat.py` that loads the original via `ast`, with explicit tolerances.
 - Do not change the V1 wire protocol (ADR-0009). Protocol questions go to the handoff doc.
+- Phase 3 adds two production-derived locations:
+  - `backend/medt_sim/comms/v1.py` (encoder functions);
+  - `backend/medt_sim/comms/native/vendored/` (the **unmodified** sketch, sha256-pinned in `PROVENANCE.json`). Never edit the sketch; the build refuses a changed file.
 
 ## Architecture invariants
 
@@ -52,6 +55,11 @@ This guidance applies to every coding agent (Claude Code, Codex, others) working
 - No filesystem access beyond names in the media directory (one validation rule for listing and opening).
 - The repository is **public** (verified 2026-11-29). Do not add non-public MED-T material.
 - Edge density and DIS are not depth or distance. Don't label them as such.
+- **Communications (Phase 3).**
+  - `CommsEngine` sessions own the state source, UART, receiver and native subprocess. Stop escalates the subprocess shutdown and reports `retiring` truthfully. Comms publication is guarded by generation and session.
+  - Keep virtual (`vt_*`) and host (`host_*`, `ipc_ms`) times separate.
+  - Native rejection reasons are `host_inferred`. If the native host is missing, report it unavailable; never substitute a mock.
+  - The 24-patch receiver is always labelled experimental.
 
 ## Workflow
 
@@ -60,4 +68,5 @@ This guidance applies to every coding agent (Claude Code, Codex, others) working
 - Tests:
   - backend: `PYTHONPATH=backend .venv/Scripts/python -m pytest`;
   - frontend: `cd frontend && npm run typecheck && npm test && npm run build && npx playwright test`.
+  - native firmware host (once, needs g++): `.venv/Scripts/python scripts/build_native.py`.
 - Platform: Windows first (PowerShell / Git Bash). Keep WSL2 and Linux working. No absolute paths.

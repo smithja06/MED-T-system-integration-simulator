@@ -146,7 +146,18 @@ Unchanged:
 - **DIS magnitude** is apparent image motion.
 - Neither metric is depth or distance.
 
-## 4. Firmware and virtual hardware (Phase 3+ plan, not implemented)
+## 4. Firmware and virtual hardware (Phase 3: implemented; ERM still a plan)
+
+> **Phase 3 as built (2026-11-30).** The implementation differs from the plan below in these places:
+> - **Paths:** `backend/medt_sim/comms/{v1,uart,states,receivers,native_host,runtime}.py`, with the host and mocks in `comms/native/`.
+> - **IPC:** `RX <t0_us> <byte_us> <hex>` / `RUN <until_us>` / `STATE` / `QUIT`.
+> - **Timing:** virtual time advances one send period per tick.
+> - **Faults:** drop, single-bit corrupt, truncate and FIFO overflow only.
+> - **I2C time:** not modelled.
+> - **24 patches:** option (a), a Python experimental receiver.
+>
+> See `docs/native-firmware-host.md`, `docs/virtual-uart.md` and `docs/phase-03-handoff.md`.
+> §4.4 (ERM) remains a Phase 4 plan.
 
 > Phase 1.1: Phase 3 must label "native legacy 16-patch firmware (unmodified)" separately from any "experimental 24-patch receiver". The compatibility adapter or derived sketch described below falls under the latter. See ADR-0009.
 
@@ -270,7 +281,8 @@ Also reported:
 | Vitest + Testing Library (jsdom) | component and hook tests |
 | Playwright 1.65 (Chromium) | browser tests against the real backend |
 | json-schema-to-typescript | generates `generated.ts` from Pydantic JSON Schema |
-| PySerial, native C++ firmware host | Phase 3+ (not installed yet) |
+| Native C++ firmware host (g++ C++14, subprocess) | Phase 3 (built by `scripts/build_native.py`) |
+| PySerial | not used (virtual UART only) |
 | Docker / WSL2 | optional, not required (Docker is not on PATH on the dev machine) |
 
 ## 7. UI
@@ -293,7 +305,7 @@ Also reported:
 
 **Deferred workspaces** are listed in the navigation, disabled and labelled with their phase:
 
-- packet inspector (Phase 3);
+- packet inspector: the Communications workspace (Phase 3, implemented);
 - tactile lab (Phase 4);
 - performance lab (Phase 5);
 - experiments (Phase 6).

@@ -7,9 +7,9 @@ MED-T ``Full-Pipeline-LED-Array`` @ 27a34f643021676ee48dc3649eaa1326e70ffb02,
 ``pack_states``, ``crc8``, ``build_packet``). Authors as recorded in upstream Git history; Apache-2.0.
 Modifications: the validity check of state values is a parameter (the upstream encoder accepts exactly the nine
 legacy states; ``brightnessThreshold.py`` accepts 0/4/8); ``build_packet`` was split into ``raw_frame`` +
-``cobs_frame`` so intermediate bytes can be traced. Byte output is unchanged (golden fixtures, test_v1_codec.py).
+``cobs_frame`` so intermediate bytes can be traced. Byte output is unchanged (golden fixtures, tests/test_comms_units.py).
 
-SIMULATOR-SPECIFIC (decoder/diagnostics): ``StreamDeframer`` and ``decode_wire`` mirror the checks of the unchanged
+SIMULATOR-SPECIFIC (decoder/diagnostics): ``StreamDeframer`` and ``decode_frame`` mirror the checks of the unchanged
 sketch ``ESP32_CodeForHeatmap.cpp`` (lines 66-121) but run on the host. Their rejection *reasons* are HOST-INFERRED;
 the production firmware rejects silently and exposes no reason.
 

@@ -57,6 +57,10 @@ RT-01A, PUB-01 and PERF-01A closed with deterministic tests, plus RT-01B, CV-03,
 
 ## Phase 3: Production binary communication and firmware simulation
 
+> **Status (2026-11-30): implemented, awaiting review.** See `docs/phase-03-handoff.md` and `docs/phase-03-acceptance-criteria.md`.
+>
+> The final paths differ from the task list below. Everything lives under `backend/medt_sim/comms/` (`v1.py`, `uart.py`, `states.py`, `receivers.py`, `native_host.py`, `runtime.py`, `native/`, `fixtures/`), and the build script is `scripts/build_native.py`.
+
 - **Objective:** run real V1 packets through a virtual UART into the **real** V1 firmware, compiled natively, with a packet inspector.
 - **Dependencies:**
   - Phase 2;
