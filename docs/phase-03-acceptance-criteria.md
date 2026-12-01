@@ -32,3 +32,39 @@ All results come from runs in this environment. Nothing has been validated on ph
 | 22 | No finalised classification or unsupported hardware claims | **Pass** | States come only from manual or test patterns (`source_frame` is always null). No ERM model. Labels say "native build, mock HAL". |
 | 23 | Official MED-T repository unchanged | **Pass** | Only read-only scratch clones were used. Nothing was pushed, forked or branched upstream. |
 | 24 | Ready for Phase 4 classification and ERM simulation | **Pass, conditional** | The comms path accepts any validated state array. Phase 4 needs a classifier → `StateSource` adapter. The integrated demonstration still depends on independent verification of the Phase 2.5 presentation correction (`304b83c`). |
+
+## Phase 3.1 update (2026-11-30)
+
+The Codex review failed Gate B on B-01 to B-04. After remediation (see `phase-03.1-handoff.md`):
+
+| # | Criterion | Phase 3.1 result |
+|---|---|---|
+| 3 | Virtual UART: byte-level transmission, bounded buffering | **Pass**: exact integer arithmetic (B-01 tests, 10 baud rates) |
+| 12 | Packet inspector shows actual bytes and receiver results | **Pass**: packet-derived dimensions; pending stages shown |
+| 13 | Packet history bounded and correctly identified | **Pass**: selection and rendering keyed by `(session_id, packet_seq)` |
+| 15 | Resources session-owned | **Pass**: continuous workers are per-session, with their own token and id (B-03) |
+| 16 | No unnoticed subprocesses/workers | **Pass**: a retiring worker is reported and On is refused until it exits |
+| 17 | Obsolete telemetry cannot become current | **Pass**: Chromium MutationObserver test; held obsolete fetch test |
+| 19 | CV functionality intact | **Pass**: full backend 306 passed / 2 skipped; Live Playwright tests pass |
+| 20 | Automated and browser validation | **Pass**: Vitest 56/56; Playwright 24/24 on two runs |
+
+The Phase 3.1 acceptance criteria:
+
+| # | Criterion | Result |
+|---|---|---|
+| 1 | Exact UART byte boundaries give correct FIFO occupancy | Pass |
+| 2 | No packet reaches a receiver before complete scheduled delivery | Pass |
+| 3 | Queued, delivered, accepted, rejected and applied are distinct | Pass |
+| 4 | Both profiles obey identical virtual delivery rules | Pass |
+| 5 | Continuous Off/On cannot create overlapping workers | Pass |
+| 6 | Worker retirement explicit and tracked | Pass |
+| 7 | No obsolete worker continues generating | Pass |
+| 8 | Packet inspection bound to the correct session | Pass |
+| 9 | Grid dimensions derive from the selected packet | Pass |
+| 10 | Historical data never shown as current output | Pass |
+| 11 | All four Codex reproductions pass | Pass |
+| 12 | Frontend presentation integrity intact | Pass (`304b83c` untouched; Phase 2.x/2.5 Playwright tests pass) |
+| 13 | Backend lifecycle and publication guarantees intact | Pass |
+| 14 | V1 golden fixtures byte-identical | Pass |
+| 15 | Unchanged 16-patch firmware compiles and executes | Pass (blob `dcaea93`; g++ 6.3.0) |
+| 16 | Security protections intact | Pass (token and origin tests include `/api/comms/advance`) |

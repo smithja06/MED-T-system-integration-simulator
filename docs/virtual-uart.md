@@ -42,3 +42,12 @@ UART settings are fixed for a comms session. Changing them through the API while
 With the same seed and the same sequence of enqueues, you get the same faults, bytes and times (`test_uart_faults_are_seeded_and_reproducible`).
 
 These fault models are not implemented: duplication, burst loss and jitter.
+
+## Exact arithmetic and delivery (Phase 3.1)
+
+- **Integer quanta.** Wire times are integers in quanta of 1/baud µs; one byte is exactly `bits_per_byte × 1 000 000` quanta. Bytes sent at integer time *t* are `(t·baud − start_q) // byte_q`. There is no floating-point progress and no epsilon.
+  - Example: at 1200 baud 8N1 after 125 000 µs, exactly 15 bytes of a 19-byte frame are on the wire, so a FIFO of 23 bytes holds a second 19-byte frame exactly (B-01).
+- **FIFO occupancy** is the bytes accepted and not yet fully transmitted.
+- **`enqueue` schedules; it delivers nothing.** `advance(horizon_us)` returns, once and in wire order, every byte whose exact arrival time is at or before the horizon (`Arrival`: packet, index, value, `at_q`, and `at_us` = first readable integer µs).
+- **Back-to-back frames** start exactly at the previous frame's end quantum.
+- **Delivery delay.** The delay is latency before a frame's first bit. The frame occupies the FIFO meanwhile, so continuous sending with a long delay can fill the FIFO, and the drop-newest policy then applies.

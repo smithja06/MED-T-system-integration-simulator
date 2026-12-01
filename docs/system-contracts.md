@@ -4,6 +4,25 @@ Status:
 - **Phase 2:** the configuration, feature, telemetry and status contracts are implemented in `backend/medt_sim/contracts.py` (authoritative).
 - **Proposal:** §4 entries marked *(Phase 3+)*, and §5-6, §9.
 
+## 0d. Phase 3.1 changes
+
+- **Packet records.** Records are updated as events happen. New fields:
+  - `stage`, `applied`, `delivery_delay_us`;
+  - `vt_delivered_us` (last byte handed to the receiver, integer µs);
+  - `vt_receiver_us` and `receiver_time_basis`;
+  - `vt_applied_us`.
+
+  `output_vt_us` was removed. `result` is `null` until the receiver decides. `vt_tx_start_us` and `vt_rx_complete_us` are the *scheduled* exact wire times.
+- **Snapshot.**
+  - New top-level fields: `in_flight`, `awaiting_receiver`, `last_applied_seq`.
+  - Session: `workers: [{id, state, alive}]`, `ticks`.
+  - Output: `vt_us` and `last_applied_seq` replace `packet_seq`.
+  - `counts` keys: `generated`, `enqueued`, `dropped`, `overflow`, `bytes_enqueued`, `delivered`, `bytes_delivered`, `accepted`, `rejected`, `incomplete`, `applied`, `not_observed`, `failed`, `abandoned`.
+- **Endpoints.**
+  - `POST /api/comms/advance` (token required) lets one send period pass without generating a packet.
+  - 409 `comms_busy` while a continuous worker is retiring, or for a send or advance during continuous mode.
+  - `stop_timeout` (500) names a worker that did not retire.
+
 ## 0c. Phase 3 changes
 
 - **Comms config contract.** `CommsConfig` (with its nested `UartConfig`) is a Pydantic model exported to `generated.ts`.

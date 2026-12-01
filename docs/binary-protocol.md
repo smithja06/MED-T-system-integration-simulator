@@ -149,5 +149,5 @@ Phase 3 promotes this into the simulator's test suite. It will pin the reference
   - the legacy firmware ignores the id (verified natively).
 - **Legacy behaviours preserved (not fixed):**
   - a truncated frame without a delimiter merges with the next frame and the merged frame is rejected;
-  - an input overflow beyond 32 bytes discards until the next delimiter;
+  - an input overflow beyond the 14-byte input buffer (`encodedPacketSize` for 16 patches) discards until the next delimiter;
   - with back-to-back frames, the last wins.

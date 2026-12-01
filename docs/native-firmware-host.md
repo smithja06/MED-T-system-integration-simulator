@@ -29,7 +29,8 @@ This is the real V1 LED sketch compiled for the host CPU. It is **not** an ESP32
 
 | Command | Meaning |
 |---|---|
-| `RX <t0_us> <byte_us> <hex>` | Queues bytes. Byte *i* arrives at `t0 + (i+1)·byte_us` (its stop bit). |
+| `RX <t0_us> <byte_us> <hex>` | Queues bytes. Byte *i* arrives at `t0 + (i+1)·byte_us` (its stop bit). Used by the FW-01 tests. |
+| `RXV <hex> <t_1> … <t_n>` | Phase 3.1. Queues bytes with explicit integer arrival times (non-decreasing). The runtime uses it to pass the exact arrival of each byte, rounded up to the first readable µs, and only after that byte has arrived on the virtual UART. |
 | `RUN <until_us>` | Calls `loop()` until the clock reaches `until_us`, at most 10 s of virtual time per request. |
 | `STATE` | Reports the state without running. |
 | `QUIT` | Exits cleanly. |
@@ -58,7 +59,7 @@ The sketch multiplexes 4 rows, so the maximum per-LED fraction is 0.25. The UI s
 - **Rejections keep the last state.** Every malformed fixture (CRC, COBS, version, patch count, nibble) leaves both the last valid state **and** the LED output unchanged.
 - **Split arrivals.** Byte-split arrivals across several `RUN` windows decode correctly.
 - **Truncation without a delimiter** merges with the next frame and the merged frame is rejected. This is the legacy behaviour, preserved and documented rather than "fixed".
-- **Overflow** of the 32-byte input buffer discards until the next delimiter, then recovers.
+- **Overflow** of the input buffer (`encodedPacketSize` = 14 bytes for 16 patches, sketch lines 19-25) discards until the next delimiter, then recovers.
 - **Frame id is ignored** (duplicates, out-of-order and 0xFFFF→0 wrap all apply); back-to-back frames: last wins.
 - **Transpose.** Wire patch `p = r + 4·c` drives physical LED (r, c), i.e. LED index `r*4+c`.
 - **Blink.** Brightness bits 0/1/2 give 1/2/4 Hz blinking; 4 Hz shows alternating 125 ms windows.
@@ -91,3 +92,11 @@ The sketch multiplexes 4 rows, so the maximum per-LED fraction is 0.25. The UI s
 - **Discovery** (`native_host.find_executable`) checks `MEDT_SIM_FW_HOST` if set, otherwise the default path above. No other locations are searched, and the API cannot choose an executable.
 - **If the executable is missing,** the legacy profile is shown as **unavailable**, with the missing file name and the build command. The experimental receiver and all Phase 2 features keep working.
 - `scripts/setup_windows.ps1` builds the host automatically when a compiler is found.
+
+## 7. Delivery timing (Phase 3.1)
+
+- **Only arrived bytes.** The runtime hands bytes to the firmware only once their exact arrival time is at or before the tick horizon, and the mock Serial additionally gates every read by arrival time.
+- **Decode timing.** A native packet is *decoded* only when the firmware has consumed its delimiter (bytes fed − `rx_pending`).
+- **Application.** A packet is *applied* (`firmware_observed`) only when the firmware's own depth/blink arrays equal the frame's states.
+- **Overshoot.** `RUN` finishes the `loop()` in progress, so the firmware clock can end past the horizon. The sketch also reads Serial inside its row multiplex loop (line 179), so decode and application times are recorded as the firmware clock at the end of the window.
+- **Limitation.** Bytes that arrive between the horizon and that clock are handed over on the next tick, so the firmware may see them up to one `loop()` later than a continuously clocked model would.

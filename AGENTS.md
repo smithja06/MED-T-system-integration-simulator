@@ -60,6 +60,11 @@ This guidance applies to every coding agent (Claude Code, Codex, others) working
   - Keep virtual (`vt_*`) and host (`host_*`, `ipc_ms`) times separate.
   - Native rejection reasons are `host_inferred`. If the native host is missing, report it unavailable; never substitute a mock.
   - The 24-patch receiver is always labelled experimental.
+  - Phase 3.1:
+    - wire times are integer quanta (no float byte progress);
+    - receivers only ever get bytes returned by `VirtualUart.advance` (arrived bytes);
+    - continuous workers each own a cancellation token, and a retiring worker blocks re-activation;
+    - the packet inspector renders a record only when its `(session_id, packet_seq)` matches, with dimensions taken from the packet.
 
 ## Workflow
 
