@@ -1,0 +1,13 @@
+{
+  "file": "ESP32_CodeForHeatmap.cpp",
+  "status": "UNMODIFIED production firmware (byte-identical; stored with -text in .gitattributes)",
+  "source_repository": "https://github.com/McMaster-MED-T/MEDT_SensorySubstitution",
+  "source_branch": "Full-Pipeline-LED-Array",
+  "source_commit": "27a34f643021676ee48dc3649eaa1326e70ffb02",
+  "source_path": "MedT-ESP32 test/scripts/Individual_Testing/ESP32_CodeForHeatmap.cpp",
+  "last_modifying_commit": "28e438787507e92850b79ac19eee337d6c193402",
+  "git_blob": "dcaea93192ebe5c02afa520e48aed6fb30798f7e",
+  "sha256": "0e399dc3afe4064c5f68729e6325783fbdb36c8f7e08bb701626d342c92475e0",
+  "licence": "Apache-2.0 (see LICENSES/Apache-2.0.txt and NOTICE); authors as recorded in upstream Git history",
+  "visibility_note": "Upstream repository is public; vendored under the project lead's reuse authorisation (PROVENANCE.md)"
+}

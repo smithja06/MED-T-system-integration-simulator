@@ -1,0 +1,2 @@
+# Vendored production firmware must stay byte-identical to upstream (hash-pinned).
+backend/medt_sim/comms/native/vendored/** -text
