@@ -386,3 +386,13 @@ Details and results: `phase-02.2-handoff.md`. Gates: `phase-02.2-acceptance-crit
 | API-02 rem. (P2) | Undeclared-length body fully buffered before the size check | `request.body()` | `read_body_bounded` streams with a limit (`api.py`) | `test_request_body_bounded_while_streaming` (17 chunks pulled, not 1000) | pass | Symlink and junction tests deferred to Phase 7 | Closed (buffering) |
 | RT-03 | Partial in the re-review (timeout-retry accounting) | as RT-01A | as RT-01A | as RT-01A | pass | as RT-01A | Closed |
 | FW-01 | Deferred | n/a | n/a | n/a | n/a | Phase 3 mandatory | Deferred |
+
+---
+
+## Phase 2.3 closure of the Codex Phase 2.2 gate review (reviewed `964e2e1`)
+
+| ID | Original reproduction | Root cause | Correction (files) | Regression | Result | Status |
+|---|---|---|---|---|---|---|
+| PUB-01 error path (P1) | Encode blocked across Stop, then raised: error replaced the cleared idle message. Serialise blocked across Stop+Start, then raised: error replaced the new session's message. Chromium kept the old preview as live. | `_publish_loop` error handler wrote the cache through the raw commit, without the attempt's identity | `PublicationFailed` carries `(gen, session)`; one `_commit_guarded` for success and error under `_pub_lock`; `PublisherError` gains identity; client drops obsolete errors and labels a frozen preview stale (`engine.py`, `contracts.py`, `useLiveStream.ts`, `LiveWorkspace.tsx`) | `test_phase23.py` A-E; Playwright Test F | A and B fail on `964e2e1`, pass now; E 5/5 | Closed |
+| UI-01 same-frame freshness (P2) | EOF during the first JPEG decode briefly shown as live | Decode completion used the message it started with | Commit with the newest same-key status (`usePresentation.ts`) | Vitest (fails on old hook) + Playwright | pass | Closed |
+| PERF-01B events (P2) | 12 "unique" publications for 4 frames | Every commit emitted `published` | `published` only on the first commit; `republished` for repeats (`engine.py`, `benchmark.py`) | slow-source benchmark test | pass | Closed |

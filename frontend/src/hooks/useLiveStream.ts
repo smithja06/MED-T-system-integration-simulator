@@ -28,7 +28,7 @@ export function useLiveStream(url: string = liveUrl(), factory: SocketFactory = 
   const attempt = useRef(0);
   // PUB-01: reject obsolete messages by identity, not arrival order alone. `seq` is the server's monotonic
   // cache-commit sequence; it restarts only when the backend process restarts (new epoch_wall_time).
-  const last = useRef<{ epoch: number; seq: number } | null>(null);
+  const last = useRef<{ epoch: number; seq: number; session: string | null } | null>(null);
 
   useEffect(() => {
     let ws: WebSocket | null = null;
@@ -54,10 +54,16 @@ export function useLiveStream(url: string = liveUrl(), factory: SocketFactory = 
           const epoch = m.status.epoch_wall_time;
           if (last.current && last.current.epoch === epoch && m.seq <= last.current.seq) return; // obsolete
           if (m.features && m.features.session_id !== m.status.session_id) return; // never mix sessions
-          last.current = { epoch, seq: m.seq };
+          last.current = { epoch, seq: m.seq, session: m.status.session_id };
           setState({ connection: "open", message: m, receivedAt: Date.now(), retryInMs: null, publisherError: null });
         } else if (msg.type === "error") {
-          setState((s) => ({ ...s, connection: "open", publisherError: msg as PublisherError, receivedAt: Date.now() }));
+          // Phase 2.3: an error envelope is subject to the same identity rules as a live message. The server only
+          // commits current-session errors; this filter also drops delayed/obsolete ones already in flight.
+          const err = msg as PublisherError;
+          if (last.current && err.seq <= last.current.seq) return;
+          if (last.current && err.session_id !== last.current.session) return;
+          if (last.current) last.current = { ...last.current, seq: err.seq };
+          setState((s) => ({ ...s, connection: "open", publisherError: err, receivedAt: Date.now() }));
         }
       };
       ws.onclose = () => {

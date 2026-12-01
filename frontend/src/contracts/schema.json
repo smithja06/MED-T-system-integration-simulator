@@ -1226,10 +1226,17 @@
     },
     "PublisherError": {
       "additionalProperties": false,
+      "description": "Committed only if the failed attempt's session/generation is still current (Phase 2.3).",
       "properties": {
         "error": {
           "title": "Error",
           "type": "string"
+        },
+        "publication_generation": {
+          "default": 0,
+          "description": "Generation of the failed attempt",
+          "title": "Publication Generation",
+          "type": "integer"
         },
         "published_ns": {
           "title": "Published Ns",
@@ -1239,6 +1246,19 @@
           "description": "Cache commit sequence number",
           "title": "Seq",
           "type": "integer"
+        },
+        "session_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Session of the failed publication attempt",
+          "title": "Session Id"
         },
         "type": {
           "const": "error",
@@ -1250,6 +1270,8 @@
       "required": [
         "type",
         "seq",
+        "session_id",
+        "publication_generation",
         "published_ns",
         "error"
       ],

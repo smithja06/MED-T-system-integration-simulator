@@ -9,4 +9,4 @@ Follow `AGENTS.md`. It is the shared guidance for all agents in this repository.
 - Never fabricate measurements. The CM4 profile is a label only.
 - Sessions own resources (ADR-0011); state-changing API calls need the control token (ADR-0012); keep the accounting invariant (ADR-0013).
 - The repository is public. Do not add non-public MED-T material.
-- Start with the latest handoff (currently `docs/phase-02.2-handoff.md`), then `docs/setup.md`.
+- Start with the latest handoff (currently `docs/phase-02.3-handoff.md`), then `docs/setup.md`.

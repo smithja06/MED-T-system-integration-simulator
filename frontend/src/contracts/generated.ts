@@ -230,11 +230,19 @@ export type PublishedNs = number;
 export type Seq = number;
 export type Type = "live";
 export type Error2 = string;
+/**
+ * Generation of the failed attempt
+ */
+export type PublicationGeneration1 = number;
 export type PublishedNs1 = number;
 /**
  * Cache commit sequence number
  */
 export type Seq1 = number;
+/**
+ * Session of the failed publication attempt
+ */
+export type SessionId3 = string | null;
 export type Type1 = "error";
 /**
  * Name of a registered CombinedStrategy, or 'none'.
@@ -641,13 +649,17 @@ export interface ThroughputWindow {
   start_ns: StartNs;
 }
 /**
+ * Committed only if the failed attempt's session/generation is still current (Phase 2.3).
+ *
  * This interface was referenced by `MedtSimContracts`'s JSON-Schema
  * via the `definition` "PublisherError".
  */
 export interface PublisherError {
   error: Error2;
+  publication_generation: PublicationGeneration1;
   published_ns: PublishedNs1;
   seq: Seq1;
+  session_id: SessionId3;
   type: Type1;
 }
 /**

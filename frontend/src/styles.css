@@ -132,3 +132,4 @@ tr.dim td { color: var(--muted); opacity: .6; }
 .fresh-live { color: var(--ok); border-color: #1d5c46; }
 .fresh-paused, .fresh-historical { color: var(--warn); border-color: #5b4a17; }
 .fresh-none { color: var(--muted); }
+.fresh-stale { color: var(--err); border-color: #6b2b2b; }

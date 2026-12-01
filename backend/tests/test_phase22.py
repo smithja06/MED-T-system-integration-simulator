@@ -8,7 +8,7 @@ import threading
 import numpy as np
 import pytest
 
-from medt_sim.engine import Engine, StopTimeout
+from medt_sim.engine import Engine, PublicationFailed, StopTimeout
 
 from conftest import ControlledSource, SourceFactory, wait_for
 
@@ -109,25 +109,29 @@ def test_api_stop_reports_timeout_not_success_while_retiring(factory):
         e.shutdown()
 
 
-def test_queued_frame_finalised_after_retired_worker_exits(factory):
-    """A queued frame left behind by a stalled capture worker is finalised when the worker exits."""
+def test_queued_frame_finalised_after_retired_worker_exits(factory, monkeypatch):
+    """A queued frame left behind by a stalled capture worker is finalised when the worker exits.
+
+    Deterministic: processing is held from the FIRST frame (patched before Start), so frame 0 is in flight while
+    capture fills the slot and then stalls; the slot is therefore guaranteed to hold a frame at Stop time.
+    """
+    from medt_sim.vision.pipeline import FeaturePipeline
     src = ControlledSource(webcam_like=True, stall_at=6)
     factory.queue.append(src)
     e = make_engine(factory)
     proc_gate = threading.Event()
+    real_process = FeaturePipeline.process
+
+    def held(self, *a, **k):
+        proc_gate.wait(10)
+        return real_process(self, *a, **k)
+
+    monkeypatch.setattr(FeaturePipeline, "process", held)
     try:
         e.start()
         s = e.session
-        # hold processing so a frame stays queued, then let capture reach the stall
-        orig = s.pipeline.process
-
-        def held(*a, **k):
-            proc_gate.wait(10)
-            return orig(*a, **k)
-
-        s.pipeline.process = held
         assert src.stalled.wait(5)
-        assert wait_for(lambda: s.queued == 1, 5)
+        assert wait_for(lambda: s.queued == 1 and s.in_flight == 1, 5)
         with pytest.raises(StopTimeout):
             e.stop()
         proc_gate.set()
@@ -301,7 +305,7 @@ def test_failed_encode_not_counted_then_retry_counts_once(factory, monkeypatch):
         if last == frame:  # make the paused frame "new" for the counter
             with s.lock:
                 s.last_published = None
-        with pytest.raises(RuntimeError):
+        with pytest.raises(PublicationFailed):
             e.publish_once()
         assert s.publications_unique == u0 and s.publication_failures == f0 + 1
         m = e.publish_once()  # retry succeeds -> counted exactly once
@@ -327,7 +331,7 @@ def test_failed_serialisation_not_counted(factory, monkeypatch):
             raise ValueError("serialisation failed")
 
         monkeypatch.setattr(e, "_serialize", bad)
-        with pytest.raises(ValueError):
+        with pytest.raises(PublicationFailed):
             e.publish_once()
         assert s.publications_unique == u0 and s.publication_failures >= 1
     finally:

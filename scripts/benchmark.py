@@ -20,8 +20,9 @@ Event timestamps used per count:
   captured   -> ``captured.t_ns``
   completed  -> ``completed.end_ns``
   superseded -> ``superseded.t_ns``
-  published  -> ``published.t_ns``: the cache-commit time of a correctly scoped unique frame publication
-                (Phase 2.2 authoritative commit point; not WebSocket delivery or browser rendering).
+  published  -> ``published.t_ns``: the FIRST cache commit of each distinct (session, frame). Repeated broadcast
+                commits of the same frame are logged as ``republished`` and reported separately (Phase 2.3).
+                Neither is WebSocket delivery or browser rendering.
 
 Examples:
     python scripts/benchmark.py --source synthetic --duration 20
@@ -77,6 +78,8 @@ def main() -> int:
     ap.add_argument("--source", choices=["synthetic", "video"], default="synthetic")
     ap.add_argument("--video", help="file name inside the media directory")
     ap.add_argument("--scene", default="global_translation")
+    ap.add_argument("--synthetic-fps", type=float, default=30.0, help="synthetic source frame rate")
+    ap.add_argument("--preview-fps", type=float, default=10.0, help="publisher rate")
     ap.add_argument("--playback", choices=["realtime", "every_frame"], default="realtime")
     ap.add_argument("--duration", type=float, default=10.0, help="seconds to run (ignored with --frames)")
     ap.add_argument("--frames", type=int, help="stop after this many completed frames (every_frame benchmarks)")
@@ -109,11 +112,12 @@ def main() -> int:
             ap.error("--video is required with --source video")
         src["video"] = {"file": args.video, "loop": args.frames is None}
     else:
-        src["synthetic"] = {"scene": args.scene}
+        src["synthetic"] = {"scene": args.scene, "fps": args.synthetic_fps}
     engine.update_config({"source": src, "grid": {"mode": args.grid}, "flow": {"preset": args.preset},
                           "compensation": {"mode": args.compensation},
                           "preprocessing": {"process_width": args.width},
-                          "visualization": {"send_images": not args.no_publisher_images}})
+                          "visualization": {"send_images": not args.no_publisher_images,
+                                            "preview_fps": args.preview_fps}})
     engine.start()
     try:
         if args.frames:
@@ -139,6 +143,8 @@ def main() -> int:
     done = [e for e in evs if e["ev"] == "completed" and w0 < e["end_ns"] <= w1]
     sup = [e for e in evs if e["ev"] == "superseded" and w0 < e["t_ns"] <= w1]
     pub = [e for e in evs if e["ev"] == "published" and w0 < e["t_ns"] <= w1]
+    repub = [e for e in evs if e["ev"] == "republished" and w0 < e["t_ns"] <= w1]
+    assert len({e["frame_id"] for e in pub}) == len(pub), "unique publication emitted twice for one frame"
     stages: dict[str, list[float]] = {}
     for e in done:
         for k, v in e["stage_ms"].items():
@@ -163,7 +169,7 @@ def main() -> int:
                    "definition": "(session_start + warmup, session_end] from logged session events; the same "
                                  "window for every count"},
         "throughput": {"captured": len(cap), "completed": len(done), "superseded": len(sup),
-                       "published_unique": len(pub),
+                       "published_unique": len(pub), "republished_commits": len(repub),
                        "capture_fps": rate(len(cap)), "processing_fps": rate(len(done)),
                        "superseded_per_s": rate(len(sup)), "publish_fps": rate(len(pub))},
         "session_accounting": acct.model_dump() if acct else None,

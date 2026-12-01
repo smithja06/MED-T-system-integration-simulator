@@ -102,7 +102,7 @@ describe("Shell", () => {
   });
 
   it("surfaces publisher error envelopes separately from connection health", () => {
-    render(<Shell live={stream({ publisherError: { type: "error", seq: 9, published_ns: 1, error: "publisher failed (RuntimeError)" } })} decoder={instantDecoder} />);
+    render(<Shell live={stream({ publisherError: { type: "error", seq: 9, published_ns: 1, session_id: live.status.session_id, publication_generation: 1, error: "publisher failed (RuntimeError)" } })} decoder={instantDecoder} />);
     expect(screen.getByTestId("connection")).toHaveTextContent("Live link");
     expect(screen.getByTestId("publisher-error")).toHaveTextContent("publisher failed (RuntimeError)");
   });
@@ -291,6 +291,58 @@ describe("Phase 2.2: publication identity and status-only freshness", () => {
   });
 });
 
+describe("Phase 2.3: obsolete error envelopes and EOF during initial decode", () => {
+  function socketHarness() {
+    const sockets: any[] = [];
+    const factory = (url: string) => { const ws: any = { url, close: vi.fn() }; sockets.push(ws); return ws as WebSocket; };
+    const send = (m: unknown) => act(() => sockets[0].onmessage({ data: JSON.stringify(m) }));
+    return { sockets, factory, send };
+  }
+
+  it("drops an obsolete error envelope that arrives after the Stop status (Test F, hook level)", () => {
+    const { sockets, factory, send } = socketHarness();
+    const { result } = renderHook(() => useLiveStream("ws://x/ws/live", factory));
+    act(() => sockets[0].onopen());
+    const liveFrame = { ...structuredClone(live), seq: 20 };
+    send(liveFrame);
+    const stopped = structuredClone(live);
+    stopped.seq = 21; stopped.features = null; stopped.images = {}; stopped.freshness = "none";
+    stopped.status.state = "idle"; stopped.status.session_id = null;
+    send(stopped);
+    // obsolete error from the stopped session: older seq, or other session -> ignored
+    send({ type: "error", seq: 19, published_ns: 1, session_id: live.status.session_id, publication_generation: 1, error: "late" });
+    send({ type: "error", seq: 22, published_ns: 1, session_id: live.status.session_id, publication_generation: 1, error: "late" });
+    expect(result.current.publisherError).toBeNull();
+    expect(result.current.message?.features).toBeNull();
+    // a genuine current-session error (matches current status session) is shown
+    send({ type: "error", seq: 23, published_ns: 1, session_id: null, publication_generation: 2, error: "current" });
+    expect(result.current.publisherError?.error).toBe("current");
+  });
+
+  it("labels a frozen preview as stale while a current-session publisher error persists", async () => {
+    render(<Shell live={stream({ publisherError: { type: "error", seq: live.seq + 1, published_ns: 1, session_id: live.status.session_id, publication_generation: 1, error: "publisher failed (X)" } })} decoder={instantDecoder} />);
+    await waitFor(() => expect(screen.getByTestId("freshness")).toHaveTextContent("stale (publisher error)"));
+  });
+
+  it("EOF arriving while the frame's first JPEG is still decoding is not presented as live (secondary A)", async () => {
+    const pending: ((v: CanvasImageSource) => void)[] = [];
+    const slow: ImageDecoder = () => new Promise((r) => { pending.push(r); });
+    const release = () => pending.splice(0).forEach((r) => r({} as CanvasImageSource));
+    const m = withFrame(live, 40);
+    m.freshness = "live";
+    const { result, rerender } = renderHook(({ x }) => usePresentation(x, slow), { initialProps: { x: m } });
+    const ended = structuredClone(m);
+    ended.freshness = "historical";
+    ended.status.state = "ended";
+    rerender({ x: ended }); // same frame identity, status-only update while decoding
+    expect(result.current.presented).toBeNull(); // still decoding the frame's first images
+    await act(async () => { release(); await new Promise((r) => setTimeout(r, 0)); });
+    await waitFor(() => expect(result.current.presented?.message.features?.frame_id).toBe(40));
+    expect(result.current.presented?.message.freshness).toBe("historical");
+    expect(result.current.presented?.message.status.state).toBe("ended");
+  });
+});
+
 describe("canonical vs display coordinates (CV-01)", () => {
   it("maps clicks and vectors through the mirror transform without changing patch ids", () => {
     const f = live.features!;
@@ -321,7 +373,7 @@ describe("useLiveStream", () => {
     expect(result.current.connection).toBe("open");
     act(() => sockets[0].onmessage({ data: JSON.stringify(live) }));
     expect(result.current.message?.features?.frame_id).toBe(live.features!.frame_id);
-    act(() => sockets[0].onmessage({ data: JSON.stringify({ type: "error", seq: 3, published_ns: 1, error: "publisher failed (X)" }) }));
+    act(() => sockets[0].onmessage({ data: JSON.stringify({ type: "error", seq: live.seq + 1, published_ns: 1, session_id: live.status.session_id, publication_generation: 1, error: "publisher failed (X)" }) }));
     expect(result.current.publisherError?.error).toBe("publisher failed (X)");
     expect(result.current.message?.features?.frame_id).toBe(live.features!.frame_id);
     act(() => sockets[0].onmessage({ data: JSON.stringify({ ...live, seq: live.seq + 5 }) })); // newer commit

@@ -46,6 +46,9 @@ export function usePresentation(message: LiveMessage | null, decoder: ImageDecod
   const arrival = useRef(0); // sequence of messages that started decoding
   const committed = useRef(0); // sequence of the committed presentation
   const lastKey = useRef<string | null>(null);
+  // Phase 2.3: newest message seen for lastKey, so a decode that completes after a status-only update (e.g. EOF)
+  // commits with the latest freshness/status rather than the one it started with.
+  const latestForKey = useRef<LiveMessage | null>(null);
 
   useEffect(() => {
     const key = frameKey(message);
@@ -58,6 +61,7 @@ export function usePresentation(message: LiveMessage | null, decoder: ImageDecod
       return;
     }
     if (key === lastKey.current) {
+      latestForKey.current = message;
       // Same frame identity, possibly new status/freshness (e.g. video EOF: live -> historical, or pause).
       // Apply it without re-decoding. Only if the presented frame IS this frame (never relabel an older one).
       setPresented((p) => (p && p.key === key && (p.message.freshness !== message.freshness || p.message.status.state !== message.status.state)
@@ -66,13 +70,16 @@ export function usePresentation(message: LiveMessage | null, decoder: ImageDecod
       return;
     }
     lastKey.current = key;
+    latestForKey.current = message;
     const seq = ++arrival.current;
     const imgs = message.images ?? {};
     Promise.all(VIEWS.map((v) => (imgs[v] ? decoder(imgs[v]).catch(() => null) : Promise.resolve(null)))).then(
       ([original, gray, edges]) => {
         if (seq <= committed.current) return; // a newer frame (or a clear) was already committed
         committed.current = seq;
-        setPresented({ key, message, images: { original, gray, edges } });
+        const newest = lastKey.current === key && latestForKey.current ? latestForKey.current : message;
+        const merged = newest === message ? message : { ...message, freshness: newest.freshness, status: newest.status };
+        setPresented({ key, message: merged, images: { original, gray, edges } });
       },
     );
   }, [message, decoder]);

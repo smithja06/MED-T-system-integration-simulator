@@ -220,3 +220,50 @@ test("stop during delayed image decoding cannot resurrect the preview (PUB-01 / 
   await expect(page.getByTestId("freshness")).toHaveText("no frame");
   expect(await page.getByTestId("toolbar").getAttribute("data-frame-key")).toBe("");
 });
+
+test("an obsolete publisher error after Stop cannot restore the stopped preview as live (PUB-01 error path, Test F)", async ({ page }) => {
+  // Proxy the real WebSocket so we can inject the envelope the pre-2.3 backend could commit after Stop.
+  let client: import("@playwright/test").WebSocketRoute | null = null;
+  let oldSession: string | null = null;
+  let maxSeq = 0;
+  await page.routeWebSocket("**/ws/live", (ws) => {
+    client = ws;
+    const server = ws.connectToServer();
+    server.onMessage((m) => {
+      const msg = JSON.parse(String(m));
+      maxSeq = Math.max(maxSeq, msg.seq ?? 0);
+      if (msg.features) oldSession = msg.features.session_id;
+      ws.send(m);
+    });
+  });
+  await page.reload();
+  await page.getByRole("button", { name: "Start", exact: true }).click();
+  await expect(page.getByTestId("view-original").locator("canvas")).toBeVisible({ timeout: 10_000 });
+  await page.getByRole("button", { name: "Stop" }).click();
+  await expect(page.getByTestId("engine-state")).toHaveText("Engine: idle");
+  await expect(page.getByTestId("empty-original")).toHaveText("No frame");
+  expect(oldSession).not.toBeNull();
+  // obsolete error from the stopped session, newer seq (as the old error path produced)
+  client!.send(JSON.stringify({ type: "error", seq: maxSeq + 1000, published_ns: 1, session_id: oldSession,
+    publication_generation: 1, error: "publisher failed (ValueError)" }));
+  await page.waitForTimeout(500);
+  await expect(page.getByTestId("empty-original")).toHaveText("No frame");
+  await expect(page.getByTestId("freshness")).toHaveText("no frame");
+  await expect(page.getByTestId("publisher-error")).toHaveCount(0);
+});
+
+test("EOF while the first JPEG of the final frame is decoding is shown as historical, not live (secondary A)", async ({ page }) => {
+  await page.addInitScript(() => {
+    const orig = HTMLImageElement.prototype.decode;
+    HTMLImageElement.prototype.decode = function () {
+      return new Promise((r) => setTimeout(r, 900)).then(() => orig.call(this));
+    };
+  });
+  await api(page, "PATCH", "/api/config", { source: { kind: "synthetic", playback: "realtime", synthetic: { frame_count: 6 } } });
+  await page.reload();
+  await page.getByRole("button", { name: "Start", exact: true }).click();
+  await expect(page.getByTestId("engine-state")).toHaveText("Engine: ended", { timeout: 10_000 });
+  await expect(page.getByTestId("toolbar")).not.toHaveAttribute("data-frame-key", "", { timeout: 10_000 });
+  await expect(page.getByTestId("freshness")).toHaveText("historical (session ended)");
+  await api(page, "PATCH", "/api/config", { source: { synthetic: { frame_count: null } } });
+});

@@ -95,6 +95,15 @@ class EngineBusy(RuntimeError):
     """Another lifecycle operation holds the engine (e.g. a slow camera open)."""
 
 
+class PublicationFailed(Exception):
+    """A publication attempt failed. Carries the attempt's identity so the error envelope is committed through the
+    same guarded commit as a success (PUB-01 error path)."""
+
+    def __init__(self, gen: int, session: "Optional[Session]", cause: BaseException):
+        super().__init__(f"{type(cause).__name__}: {cause}")
+        self.gen, self.session, self.cause = gen, session, cause
+
+
 class StopTimeout(RuntimeError):
     """A worker did not stop within the bounded join; the session is left in an error state."""
 
@@ -728,18 +737,32 @@ class Engine:
                               freshness="none", features=None, performance=self.performance(s))
             self._commit_locked(msg.model_dump_json(exclude={"seq", "published_ns"}))
 
+    def _commit_guarded(self, gen: int, s: "Optional[Session]", body: str) -> Optional[int]:
+        """THE commit for every asynchronous publisher write (success and error).
+
+        Atomically: reject if the attempt's generation or session is obsolete, else write the cache. Returns the
+        commit time, or None if discarded. Caller must hold ``_pub_lock``.
+        """
+        if gen != self._pub_gen or self._session is not s:
+            return None
+        return self._commit_locked(body)
+
     def _commit_locked(self, body: str) -> int:
+        """Raw cache write. Only for lifecycle-owned invalidation (which bumps the generation under the same lock)
+        and for ``_commit_guarded``."""
         self._seq += 1
         now = self.clock()
         text = '{"seq":%d,"published_ns":%d,%s' % (self._seq, now - self.epoch_ns, body[1:])
         self._message = (self._seq, text)
         return now
 
-    def _snapshot(self):
-        """Step 1: generation + session + everything derived from that ONE session."""
+    def _claim(self):
+        """Step 0: the attempt's identity (generation, session), captured before any work."""
         with self._pub_lock:
-            gen = self._pub_gen
-            s = self._session
+            return self._pub_gen, self._session
+
+    def _snapshot(self, gen: int, s: "Optional[Session]"):
+        """Step 1: everything derived from that ONE session."""
         out = None
         freshness = "none"
         if s is not None:
@@ -757,7 +780,7 @@ class Engine:
             vis = self._requested.visualization
         if out is None:
             freshness = "none"
-        return gen, s, out, freshness, self._status_for(s), self.performance(s), vis
+        return out, freshness, self._status_for(s), self.performance(s), vis
 
     def _encode_preview(self, out: PipelineOutput, vis) -> dict:
         """Step 2 (outside all locks). Raises on encode failure."""
@@ -774,10 +797,12 @@ class Engine:
     def publish_once(self) -> Optional[dict]:
         """One publication transaction. Returns the committed message (parsed) or None if it was discarded.
 
-        Raises if encoding/serialisation failed (the caller commits an error envelope).
+        Raises PublicationFailed (carrying the attempt's identity) if any step failed; the caller commits the error
+        envelope through ``_commit_guarded``.
         """
-        gen, s, out, freshness, status, perf, vis = self._snapshot()
+        gen, s = self._claim()
         try:
+            out, freshness, status, perf, vis = self._snapshot(gen, s)
             images: dict[str, str] = {}
             flow_raw = flow_comp = None
             if out is not None:
@@ -792,30 +817,33 @@ class Engine:
                               features=out.features if out else None, performance=perf, images=images,
                               flow_raw=flow_raw, flow_comp=flow_comp)
             body = self._serialize(msg)
-        except Exception:
+        except Exception as e:
             if s is not None:
                 with s.lock:
                     s.publication_failures += 1
-            raise
+            raise PublicationFailed(gen, s, e) from e
         # Step 3: atomic validate + commit + count (single authoritative commit point)
         with self._pub_lock:
-            if gen != self._pub_gen or self._session is not s:
+            now = self._commit_guarded(gen, s, body)
+            if now is None:
                 if s is not None:
                     with s.lock:
                         s.publications_discarded += 1
                 return None
-            now = self._commit_locked(body)
             if s is not None:
                 with s.lock:
-                    if out is not None and out.features.frame_id != s.last_published:
+                    unique = out is not None and out.features.frame_id != s.last_published
+                    if unique:
                         s.last_published = out.features.frame_id
                         s.publications_unique += 1
                         s.ev_publish.append(now)
                         s.age_publish.add((now - (out.features.capture_ns + self.epoch_ns)) / 1e6, now)
                     else:
                         s.publications_repeat += 1
-            if out is not None:
-                self._emit({"ev": "published", "session": s.id, "frame_id": out.features.frame_id, "t_ns": now})
+                if out is not None:
+                    # "published" = first commit of a (session, frame); "republished" = repeated broadcast commit
+                    self._emit({"ev": "published" if unique else "republished", "session": s.id,
+                                "frame_id": out.features.frame_id, "t_ns": now})
             text = self._message[1]
         import json as _json
         return _json.loads(text)
@@ -843,12 +871,29 @@ class Engine:
             try:
                 self.publish_once()
                 self._publisher_error = None
-            except Exception as e:  # never let publishing kill the engine; tell the clients
-                log.exception("publisher failed")
-                with self._pub_lock:
-                    err = PublisherError(seq=0, published_ns=0, error=f"publisher failed ({type(e).__name__})")
-                    self._commit_locked(err.model_dump_json(exclude={"seq", "published_ns"}))
-                self._publisher_error = str(e)
+            except PublicationFailed as e:  # never let publishing kill the engine; tell current clients only
+                log.error("publisher failed: %s", e, exc_info=e.cause)
+                self._commit_error(e)
+            except Exception:  # pragma: no cover - publish_once wraps everything in PublicationFailed
+                log.exception("publisher loop failure")
+
+    def _commit_error(self, e: PublicationFailed) -> bool:
+        """Commit an error envelope ONLY if the failed attempt still belongs to the current generation/session.
+
+        An obsolete failure (Stop/Start happened meanwhile) is discarded: lifecycle messages stay authoritative.
+        """
+        s = e.session
+        err = PublisherError(seq=0, published_ns=0, session_id=s.id if s else None, publication_generation=e.gen,
+                             error=f"publisher failed ({type(e.cause).__name__})")
+        body = err.model_dump_json(exclude={"seq", "published_ns"})  # small; built outside the lock
+        with self._pub_lock:
+            committed = self._commit_guarded(e.gen, s, body) is not None
+        if committed:
+            self._publisher_error = str(e)
+        elif s is not None:
+            with s.lock:
+                s.publications_discarded += 1
+        return committed
 
 
 def _exclusive(old: SimulatorConfig, new: SimulatorConfig) -> bool:

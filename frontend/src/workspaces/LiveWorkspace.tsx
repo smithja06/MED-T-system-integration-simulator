@@ -15,12 +15,14 @@ const COMP_STATUS: Record<string, string> = {
 
 interface Props {
   message: LiveMessage | null;
+  /** A current-session publisher error: the displayed frame may be frozen, so it must not be labelled live. */
+  stale?: boolean;
   mirror: boolean;
   onGridMode: (m: "6x4" | "4x4") => void;
   decoder?: ImageDecoder;
 }
 
-export function LiveWorkspace({ message, mirror, onGridMode, decoder = defaultDecoder }: Props) {
+export function LiveWorkspace({ message, mirror, onGridMode, decoder = defaultDecoder, stale = false }: Props) {
   const { presented, pending } = usePresentation(message, decoder);
   const f = presented?.message.features ?? null;
   const [selected, setSelected] = useState<number | null>(null);
@@ -38,7 +40,8 @@ export function LiveWorkspace({ message, mirror, onGridMode, decoder = defaultDe
   const flowUnavailable = f && !f.flow_interval ? `No flow: ${f.flow_reset_reason ?? "no previous frame"}` : null;
   const common = { presentation: presented, overlay, selected, onSelect: setSelected, mirror };
   const tog = (k: keyof Overlay) => setOverlay((o) => ({ ...o, [k]: !o[k] }));
-  const freshness = presented?.message.freshness ?? "none";
+  const baseFreshness = presented?.message.freshness ?? "none";
+  const freshness = stale && baseFreshness === "live" ? "stale" : baseFreshness;
   const fi = f?.flow_interval;
 
   return (
@@ -62,7 +65,7 @@ export function LiveWorkspace({ message, mirror, onGridMode, decoder = defaultDe
           </select>
         </label>
         <span className={`pill fresh-${freshness}`} data-testid="freshness">
-          {freshness === "live" ? "live frame" : freshness === "paused" ? "paused (frozen)" : freshness === "historical" ? "historical (session ended)" : "no frame"}
+          {freshness === "live" ? "live frame" : freshness === "stale" ? "stale (publisher error)" : freshness === "paused" ? "paused (frozen)" : freshness === "historical" ? "historical (session ended)" : "no frame"}
         </span>
         {pending && <span className="pill warn" data-testid="pending">decoding newer frame…</span>}
         {f && (

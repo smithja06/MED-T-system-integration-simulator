@@ -390,8 +390,12 @@ class LiveMessage(_Strict):
 
 
 class PublisherError(_Strict):
+    """Committed only if the failed attempt's session/generation is still current (Phase 2.3)."""
+
     type: Literal["error"] = "error"
     seq: int = Field(description="Cache commit sequence number")
+    session_id: Optional[str] = Field(None, description="Session of the failed publication attempt")
+    publication_generation: int = Field(0, description="Generation of the failed attempt")
     published_ns: int
     error: str
 
