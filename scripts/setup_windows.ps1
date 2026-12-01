@@ -8,7 +8,9 @@
 #
 # Validated toolchain (2026-11-29): Python 3.14.2, Node 24.13 / npm 11.21. Other versions are not validated.
 # Hard floors from dependency metadata: Python >= 3.12 (numpy 2.5.5); Node ^22.13 || ^24 || >= 26 (vitest + jsdom).
-# A C++ compiler (g++) is NOT needed for Phase 2.x; it becomes a prerequisite in Phase 3 (native firmware host).
+# Phase 3: a C++14 compiler (g++; validated MinGW g++ 6.3) builds the native firmware host. It is optional: without it,
+# the legacy 16-patch native receiver is reported "unavailable" (never substituted) and everything else works.
+# Override the compiler with $env:MEDT_SIM_CXX.
 param(
     [switch]$Dev,                     # also install test tooling (pytest, Playwright browser)
     [string]$Python = "python",       # interpreter executable or full path (spaces are fine)
@@ -54,6 +56,14 @@ try {
     Invoke-Checked "build frontend" "npm" @("run", "build")
     if ($Dev) { Invoke-Checked "install Playwright Chromium" "npx" @("playwright", "install", "chromium") }
 } finally { Pop-Location }
+
+# --- Native firmware host (Phase 3, optional) ---------------------------------------------
+$cxx = if ($env:MEDT_SIM_CXX) { $env:MEDT_SIM_CXX } else { "g++" }
+if (Get-Command $cxx -ErrorAction SilentlyContinue) {
+    Invoke-Checked "build native firmware host ($cxx)" $py @("scriptsuild_native.py")
+} else {
+    Write-Warning "No C++ compiler ($cxx) found: the native legacy firmware receiver will be reported unavailable. See docs/native-firmware-host.md."
+}
 
 Write-Host ""
 Write-Host "Setup complete. Start the simulator with:" -ForegroundColor Green
