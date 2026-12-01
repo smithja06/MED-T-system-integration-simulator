@@ -1,5 +1,32 @@
 /* AUTO-GENERATED from backend Pydantic contracts by scripts/export_schemas.py + json-schema-to-typescript. Do not edit. */
 
+export type ManualStates = number[] | null;
+export type Patch = number;
+export type Pattern = "manual" | "fill" | "sequential" | "checkerboard" | "single" | "moving" | "random";
+export type Profile = "legacy16" | "experimental24";
+export type Revision = number;
+export type Seed = number;
+/**
+ * Reference sender: 20 Hz (SEND_INTERVAL 0.05 s)
+ */
+export type SendHz = number;
+/**
+ * State used by fill/checkerboard/single/moving
+ */
+export type State = number;
+export type Baud = number;
+export type CorruptProbability = number;
+export type DataBits = number;
+/**
+ * Extra latency before the first bit
+ */
+export type DeliveryDelayUs = number;
+export type DropProbability = number;
+export type FifoBytes = number;
+export type Parity = boolean;
+export type Seed1 = number;
+export type StopBits = number;
+export type TruncateProbability = number;
 /**
  * Revision the current session's processing has applied
  */
@@ -18,7 +45,7 @@ export type Height = number | null;
 export type Kind = string;
 export type Position = number | null;
 export type Width = number | null;
-export type State = "idle" | "running" | "paused" | "ended" | "stopping" | "retiring" | "error";
+export type State1 = "idle" | "running" | "paused" | "ended" | "stopping" | "retiring" | "error";
 /**
  * Live capture/processing threads owned by the engine (any session)
  */
@@ -304,7 +331,7 @@ export type MaxFps = number;
 /**
  * Server-assigned; increments on every accepted change.
  */
-export type Revision = number;
+export type Revision1 = number;
 export type Kind1 = "synthetic" | "video" | "webcam";
 /**
  * Applies to synthetic and video sources.
@@ -317,7 +344,7 @@ export type Fps1 = number;
 export type FrameCount1 = number | null;
 export type Height2 = number;
 export type Scene = "uniform" | "static_shapes" | "translating_object" | "global_translation";
-export type Seed = number;
+export type Seed2 = number;
 export type SpeedPxPerFrame = number;
 export type Width2 = number;
 /**
@@ -343,6 +370,7 @@ export type PreviewFps = number;
 export type SendImages = boolean;
 
 export interface MedtSimContracts {
+  CommsConfig?: CommsConfig;
   EngineStatus?: EngineStatus;
   ErrorResponse?: ErrorResponse;
   FeatureFrame?: FeatureFrame;
@@ -350,6 +378,33 @@ export interface MedtSimContracts {
   PerformanceSnapshot?: PerformanceSnapshot;
   PublisherError?: PublisherError;
   SimulatorConfig?: SimulatorConfig;
+}
+/**
+ * This interface was referenced by `MedtSimContracts`'s JSON-Schema
+ * via the `definition` "CommsConfig".
+ */
+export interface CommsConfig {
+  manual_states?: ManualStates;
+  patch?: Patch;
+  pattern?: Pattern;
+  profile?: Profile;
+  revision?: Revision;
+  seed?: Seed;
+  send_hz?: SendHz;
+  state?: State;
+  uart?: UartConfig;
+}
+export interface UartConfig {
+  baud?: Baud;
+  corrupt_probability?: CorruptProbability;
+  data_bits?: DataBits;
+  delivery_delay_us?: DeliveryDelayUs;
+  drop_probability?: DropProbability;
+  fifo_bytes?: FifoBytes;
+  parity?: Parity;
+  seed?: Seed1;
+  stop_bits?: StopBits;
+  truncate_probability?: TruncateProbability;
 }
 /**
  * This interface was referenced by `MedtSimContracts`'s JSON-Schema
@@ -362,7 +417,7 @@ export interface EngineStatus {
   requested_config_revision: RequestedConfigRevision;
   session_id: SessionId;
   source: SourceInfo | null;
-  state: State;
+  state: State1;
   workers_alive: WorkersAlive;
 }
 /**
@@ -675,7 +730,7 @@ export interface SimulatorConfig {
   hardware_profile: HardwareProfile1;
   preprocessing: PreprocessingConfig;
   processing: ProcessingConfig;
-  revision: Revision;
+  revision: Revision1;
   source: SourceConfig;
   visualization: VisualizationConfig;
 }
@@ -719,7 +774,7 @@ export interface SyntheticSourceConfig {
   frame_count: FrameCount1;
   height: Height2;
   scene: Scene;
-  seed: Seed;
+  seed: Seed2;
   speed_px_per_frame: SpeedPxPerFrame;
   width: Width2;
 }
@@ -823,9 +878,25 @@ export interface SyntheticSourceConfig1 {
   frame_count: FrameCount1;
   height: Height2;
   scene: Scene;
-  seed: Seed;
+  seed: Seed2;
   speed_px_per_frame: SpeedPxPerFrame;
   width: Width2;
+}
+/**
+ * This interface was referenced by `MedtSimContracts`'s JSON-Schema
+ * via the `definition` "UartConfig".
+ */
+export interface UartConfig1 {
+  baud?: Baud;
+  corrupt_probability?: CorruptProbability;
+  data_bits?: DataBits;
+  delivery_delay_us?: DeliveryDelayUs;
+  drop_probability?: DropProbability;
+  fifo_bytes?: FifoBytes;
+  parity?: Parity;
+  seed?: Seed1;
+  stop_bits?: StopBits;
+  truncate_probability?: TruncateProbability;
 }
 /**
  * This interface was referenced by `MedtSimContracts`'s JSON-Schema

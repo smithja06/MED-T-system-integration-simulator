@@ -42,6 +42,8 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import __version__, extensions
 from .contracts import SCHEMA_MODELS, EngineStatus, PerformanceSnapshot, SimulatorConfig
+from .comms.runtime import CommsEngine, CommsStopTimeout, CommsUnavailable
+from .comms.native_host import NativeHostError
 from .engine import Engine, EngineBusy, StopTimeout
 from .sources import SourceError, list_media, media_dir, probe_webcams
 from .vision.geometry import GeometryError
@@ -87,9 +89,11 @@ def default_origins(port: int) -> list[str]:
 
 def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, port: int = 8765,
                dev_origins: Iterable[str] = (), token: Optional[str] = None,
-               max_subscribers: int = DEFAULT_MAX_SUBSCRIBERS) -> FastAPI:
+               max_subscribers: int = DEFAULT_MAX_SUBSCRIBERS, comms: Optional[CommsEngine] = None) -> FastAPI:
     owned = engine is None
     engine = engine or Engine()
+    comms_owned = comms is None
+    comms = comms or CommsEngine()
     env_dev = [o.strip() for o in os.environ.get("MEDT_SIM_DEV_ORIGINS", "").split(",") if o.strip()]
     allowed_origins = set(default_origins(port)) | set(dev_origins) | set(env_dev)
     control_token = token or os.environ.get("MEDT_SIM_TOKEN") or secrets.token_urlsafe(32)
@@ -101,9 +105,12 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
         yield
         if owned:
             await asyncio.to_thread(engine.shutdown)
+        if comms_owned:
+            await asyncio.to_thread(comms.shutdown)
 
     app = FastAPI(title="MED-T System Integration Simulator", version=__version__, lifespan=lifespan)
     app.state.engine = engine
+    app.state.comms = comms
     app.state.allowed_origins = allowed_origins
     app.state.control_token = control_token  # in memory only; never logged
 
@@ -191,8 +198,12 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
             return None, _err(409, "source_unavailable", str(e))
         except EngineBusy as e:
             return None, _err(409, "engine_busy", str(e))
-        except StopTimeout as e:
+        except (StopTimeout, CommsStopTimeout) as e:
             return None, _err(500, "stop_timeout", str(e))
+        except CommsUnavailable as e:
+            return None, _err(409, "native_unavailable", str(e))
+        except NativeHostError as e:
+            return None, _err(502, "native_host_failed", str(e))
         except ValueError as e:
             return None, _err(422, "invalid_config", str(e))
         except RuntimeError as e:
@@ -242,6 +253,106 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
     @app.post("/api/control/restart")
     async def restart():
         return await _control(engine.restart)
+
+    # ------------------------------------------------------------ comms (Phase 3)
+    @app.get("/api/comms/status")
+    def comms_status():
+        return comms.snapshot()
+
+    @app.get("/api/comms/config")
+    def comms_config():
+        return comms.config.model_dump()
+
+    @app.patch("/api/comms/config")
+    async def comms_patch(request: Request):
+        try:
+            body = await read_body_bounded(request)
+        except BodyTooLarge:
+            return _err(413, "request_too_large", f"maximum request body is {MAX_BODY_BYTES} bytes")
+        try:
+            import json as _json
+            patch = _json.loads(body)
+        except Exception:
+            return _err(422, "invalid_request", "body must be a JSON object")
+        if not isinstance(patch, dict):
+            return _err(422, "invalid_request", "body must be a JSON object")
+        patch.pop("revision", None)
+        new, err = await _guarded(comms.update_config, patch)
+        return err or new.model_dump()
+
+    async def _comms_control(fn, *args):
+        res, err = await _guarded(fn, *args)
+        return err or comms.snapshot()
+
+    @app.post("/api/comms/start")
+    async def comms_start():
+        return await _comms_control(comms.start)
+
+    @app.post("/api/comms/stop")
+    async def comms_stop():
+        return await _comms_control(comms.stop)
+
+    @app.post("/api/comms/continuous")
+    async def comms_continuous(on: bool):
+        return await _comms_control(comms.set_continuous, on)
+
+    @app.post("/api/comms/send")
+    async def comms_send():
+        rec, err = await _guarded(comms.send_once)
+        return err or rec
+
+    @app.get("/api/comms/packets/{session_id}/{seq}")
+    def comms_packet(session_id: str, seq: int):
+        if len(session_id) > 64 or not session_id.isalnum():
+            return _err(422, "invalid_request", "bad session id")
+        rec = comms.packet(session_id, seq)
+        return rec if rec is not None else _err(404, "not_found", "packet not in bounded history")
+
+    async def _subscribe(ws: WebSocket, latest):
+        host = (ws.headers.get("host") or "").rsplit(":", 1)[0]
+        origin = ws.headers.get("origin")
+        if host not in ALLOWED_HOSTS:
+            await ws.close(code=1008)
+            return
+        if origin is not None:
+            if origin not in allowed_origins:
+                await ws.close(code=1008)
+                return
+        elif not secrets.compare_digest(ws.headers.get(TOKEN_HEADER, ""), control_token):
+            await ws.close(code=1008)
+            return
+        if subscribers["n"] >= max_subscribers:
+            await ws.close(code=1013)
+            return
+        subscribers["n"] += 1
+        try:
+            await ws.accept()
+            last_seq = -1
+
+            async def drain():
+                with contextlib.suppress(WebSocketDisconnect, RuntimeError):
+                    while True:
+                        await ws.receive_text()
+
+            reader = asyncio.create_task(drain())
+            try:
+                while not reader.done():
+                    seq, text = latest()
+                    if seq != last_seq and text:
+                        last_seq = seq
+                        await ws.send_text(text)
+                    else:
+                        await asyncio.sleep(0.02)
+            except (WebSocketDisconnect, RuntimeError):
+                pass
+            finally:
+                reader.cancel()
+        finally:
+            subscribers["n"] -= 1
+
+    @app.websocket("/ws/comms")
+    async def comms_ws(ws: WebSocket):
+        await _subscribe(ws, comms.latest_message)
 
     # --------------------------------------------------------- websocket
     @app.websocket("/ws/live")

@@ -405,5 +405,7 @@ class ErrorResponse(_Strict):
     detail: object = None
 
 
+from .comms.runtime import CommsConfig  # noqa: E402  (Phase 3: typed comms configuration for the frontend)
+
 SCHEMA_MODELS = [SimulatorConfig, FeatureFrame, PerformanceSnapshot, EngineStatus, LiveMessage, PublisherError,
-                 ErrorResponse]
+                 ErrorResponse, CommsConfig]
