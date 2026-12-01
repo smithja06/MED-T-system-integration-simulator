@@ -4,6 +4,14 @@ Status:
 - **Phase 2:** the configuration, feature, telemetry and status contracts are implemented in `backend/medt_sim/contracts.py` (authoritative).
 - **Proposal:** §4 entries marked *(Phase 3+)*, and §5-6, §9.
 
+## 0e. Phase 3.2 changes
+
+- **Worker entries.** `session.workers[]` entries carry `id`, `state` (`starting` | `running` | `retiring` | `exited` | `start_failed`), `alive` (thread-level truth), `started`, `body_done` and `error`.
+  - A worker stays listed until a lifecycle operation confirms that its thread has terminated.
+- **New session fields.** `session.worker_log` holds reaped and failed workers. `session.cleanup_errors` holds join and close failures recorded by Stop.
+- **Start failure.** A failed `Thread.start()` returns **503 `worker_start_failed`**, and no worker is left registered.
+- **Stop.** Stop succeeds only when no owned worker is alive, no tick is in progress and the native child has exited. Otherwise it returns `stop_timeout` (500), the session stays `retiring` and Stop can be retried.
+
 ## 0d. Phase 3.1 changes
 
 - **Packet records.** Records are updated as events happen. New fields:

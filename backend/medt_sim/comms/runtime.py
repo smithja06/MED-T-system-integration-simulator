@@ -33,9 +33,19 @@ Delivery event model (Phase 3.1, B-02). A tick covering (vt, vt + period]:
 Packets never reach a receiver because they were generated or enqueued; a delayed packet stays queued until its
 bytes arrive. ``advance_once`` runs a tick without generating a packet so single-send users can let time pass.
 
-Continuous workers (Phase 3.1, B-03): each worker has its own id and cancellation token. Off cancels the token and
-waits (bounded); a worker that has not exited stays owned by the session in ``retiring`` and On is refused
-(``CommsBusy``) until it exits. A cancelled token is checked under the tick lock before any packet is generated.
+Continuous workers (Phase 3.1/3.2, B-03): each worker has its own id and cancellation token, checked under the tick
+lock before any packet is generated. Lifecycle: STARTING -> RUNNING -> RETIRING -> EXITED, or STARTING ->
+START_FAILED. Ownership is authoritative until the THREAD has terminated: the worker body only records that it has
+finished (``body_done``); it never removes itself. Only lifecycle operations (On, Off, Stop, send/advance checks)
+reap workers, and only after ``Thread.is_alive()`` is False for a thread that was actually started. Startup is
+transactional: a ``Thread.start()`` failure leaves no registered worker (START_FAILED is recorded as a diagnostic)
+and a never-started thread is never joined.
+
+Stop is staged so no single failure skips later cleanup: (1) mark stopping and cancel every worker; (2) bounded
+join of started threads only, each isolated in try/except; (3) reap confirmed-terminated workers, keep live ones;
+(4) only if no owned worker is alive AND the tick lock (held by every IPC) is acquired, close the native host, so
+it is never closed underneath an active IPC; (5) the final state comes from the resources actually remaining:
+anything still alive -> ``retiring`` + ``CommsStopTimeout`` (Stop can be retried), otherwise ``stopped``.
 """
 from __future__ import annotations
 
@@ -74,6 +84,10 @@ class CommsBusy(RuntimeError):
     """A previous worker or tick still owns the session's transmission path."""
 
 
+class CommsWorkerStartFailed(RuntimeError):
+    """Thread.start() failed; no worker was registered as running."""
+
+
 class CommsCancelled(RuntimeError):
     """The worker's token was cancelled before the tick started (no packet generated)."""
 
@@ -109,18 +123,27 @@ class CommsConfig(BaseModel):
 RESTART_FIELDS = {"profile", "uart"}  # changing these requires a new session (wire timing / receiver identity)
 
 
+STARTING, RUNNING, RETIRING, EXITED, START_FAILED = "starting", "running", "retiring", "exited", "start_failed"
+
+
 @dataclass
 class TxWorker:
-    """One continuous-transmission worker. Owned by exactly one session; never reused."""
+    """One continuous-transmission worker. Owned by exactly one session; never reused.
+
+    ``state`` is changed only under ``session.lock``. ``started`` is True only after ``Thread.start()`` returned.
+    ``body_done`` is set by the worker when its loop has finished; it does NOT release ownership."""
     id: int
     token: threading.Event = field(default_factory=threading.Event)
     thread: Optional[threading.Thread] = None
-    state: str = "running"  # running | retiring | exited
+    state: str = STARTING
+    started: bool = False
+    body_done: bool = False
     error: Optional[str] = None
 
     @property
     def alive(self) -> bool:
-        return self.thread is not None and self.thread.is_alive()
+        """Thread-level truth: a started thread that has not terminated."""
+        return self.started and self.thread is not None and self.thread.is_alive()
 
 
 def _new_counts() -> dict:
@@ -138,8 +161,10 @@ class CommsSession:
         self.lock = threading.Lock()  # session data (records, counters, snapshots)
         self.op_lock = threading.Lock()  # serialises ticks (single sends, advances and the continuous worker)
         self.stop_evt = threading.Event()
-        self.workers: list[TxWorker] = []  # every worker not yet exited (normally 0 or 1)
+        self.workers: list[TxWorker] = []  # authoritative ownership: every worker whose thread is not confirmed dead
         self.worker_seq = 0
+        self.worker_log: deque[dict] = deque(maxlen=32)  # reaped / failed workers (diagnostics)
+        self.cleanup_errors: list[str] = []
         self.source = StateSource(cfg.profile, cfg.pattern, **cfg.source_params())
         self.uart = VirtualUart(cfg.uart)
         self.host: Optional[NativeFirmwareHost] = None
@@ -161,7 +186,7 @@ class CommsSession:
 
     @property
     def continuous(self) -> bool:
-        return any(w.state == "running" for w in self.workers)
+        return any(w.state in (STARTING, RUNNING) and not w.body_done for w in self.workers)
 
 
 class CommsEngine:
@@ -242,48 +267,89 @@ class CommsEngine:
             self._end(s)
 
     def _end(self, s: CommsSession) -> None:
+        """Staged, failure-isolated Stop (see module docstring). Called under the lifecycle lock; every wait is bounded."""
+        errors: list[str] = []
+        # 1. stopping: no new ticks (stop_evt) and no new workers (state != running); cancel every owned worker
         with s.lock:
             if s.state != "retiring":
                 s.state = "stopping"
             workers = list(s.workers)
             for w in workers:
-                if w.state == "running":
-                    w.state = "retiring"
+                if w.state in (STARTING, RUNNING):
+                    w.state = RETIRING
                 w.token.set()
         s.stop_evt.set()
         self._invalidate()
         self._hook("comms_before_join")
+        # 2. bounded joins of STARTED threads only; one failure never prevents the others
         for w in workers:
-            if w.thread is not None:
+            if not w.started:
+                continue
+            try:
+                self._hook("comms_worker_join")
                 w.thread.join(self.join_timeout_s)
-        if s.host is not None:
-            s.host.close()  # unblocks a worker stuck in IPC; bounded QUIT -> terminate -> kill
-        for w in workers:
-            if w.alive:
-                w.thread.join(self.join_timeout_s)
-        alive = [w for w in workers if w.alive]
-        if alive or (s.host is not None and s.host.alive):
-            with s.lock:
+            except Exception as e:
+                errors.append(f"worker {w.id} join failed: {e}")
+        # 3. confirm termination at thread level; live workers stay owned
+        self._reap(s)
+        with s.lock:
+            alive = [w.id for w in s.workers if w.alive]
+        # 4. native host: only when nothing can be inside IPC (no live worker, tick lock held)
+        tick_busy = False
+        cleaned = False
+        if not alive:
+            if s.op_lock.acquire(timeout=self.join_timeout_s):
+                try:
+                    if s.host is not None:
+                        try:
+                            s.host.close()
+                        except Exception as e:
+                            errors.append(f"native host close failed: {e}")
+                    with s.lock:
+                        self._abandon_pending(s, "session stopped before delivery")
+                    cleaned = True
+                finally:
+                    s.op_lock.release()
+            else:
+                tick_busy = True
+        host_alive = s.host is not None and s.host.alive
+        # 5. final state from the resources actually remaining
+        retire = bool(alive or tick_busy or host_alive or not cleaned)
+        with s.lock:
+            s.cleanup_errors.extend(errors)
+            if retire:
+                reasons = []
+                if alive:
+                    reasons.append(f"continuous worker(s) {alive} still alive (native host left open for them)")
+                if tick_busy:
+                    reasons.append("a transmission tick did not finish in time (native host left open)")
+                if host_alive and cleaned:
+                    reasons.append("native host did not terminate")
                 s.state = "retiring"
-                what = f"continuous worker(s) {[w.id for w in alive]}" if alive else "native host"
-                s.error = f"{what} did not stop in time; session retiring"
+                s.error = "; ".join(reasons + errors) + "; session retiring, retry Stop"
+        if retire:  # decided from remaining resources, never from a previous attempt's state
             self._invalidate()
             raise CommsStopTimeout(s.error)
-        if not s.op_lock.acquire(timeout=self.join_timeout_s):  # an in-flight single send must finish first
-            with s.lock:
-                s.state = "retiring"
-                s.error = "a single-send tick did not finish in time; session retiring"
-            self._invalidate()
-            raise CommsStopTimeout(s.error)
-        try:
-            with s.lock:
-                self._abandon_pending(s, "session stopped before delivery")
-                s.state = "stopped"
-        finally:
-            s.op_lock.release()
+        with s.lock:
+            s.state = "stopped"
+            if errors:
+                s.error = "stopped with cleanup errors: " + "; ".join(errors)
         self._session = None
         self._last = s
         self._invalidate()
+
+    def _reap(self, s: CommsSession) -> list[int]:
+        """Release ownership of workers whose thread is CONFIRMED terminated (or never started). Never blocks."""
+        reaped = []
+        with s.lock:
+            for w in list(s.workers):
+                if w.state == START_FAILED or (w.started and not w.thread.is_alive()):
+                    if w.state != START_FAILED:
+                        w.state = EXITED
+                    s.workers.remove(w)
+                    s.worker_log.append({"id": w.id, "state": w.state, "error": w.error})
+                    reaped.append(w.id)
+        return reaped
 
     def update_config(self, patch: dict) -> CommsConfig:
         with self._locked():
@@ -319,40 +385,72 @@ class CommsEngine:
             return new
 
     def set_continuous(self, on: bool) -> None:
-        """Idempotent. On: exactly one worker; refused while a previous worker is still retiring.
-        Off: cancel the worker's token and wait (bounded); a worker that has not exited stays owned (retiring)."""
+        """Idempotent. On: exactly one worker, started transactionally; refused while any previous worker's thread
+        is alive. Off: cancel and wait (bounded); a thread still alive stays owned (RETIRING) and Off reports it."""
         with self._locked():
-            s = self._require_running()
-            with s.lock:
-                live = [w for w in s.workers if w.alive or w.state == "running"]
+            s = self._session
+            if s is None:
+                if on:
+                    raise RuntimeError("no running comms session")
+                return
+            self._reap(s)
             if on:
-                if any(w.state == "running" for w in live):
-                    return
-                if live:
-                    raise CommsBusy(f"continuous worker {live[0].id} is still retiring; try again when it has exited")
+                if s.state != "running":
+                    raise RuntimeError("no running comms session")
                 with s.lock:
-                    s.worker_seq += 1
-                    w = TxWorker(s.worker_seq)
-                    w.thread = threading.Thread(target=self._continuous_loop, args=(s, w),
-                                                name=f"comms-tx-{s.id[:8]}-{w.id}", daemon=True)
-                    s.workers.append(w)
-                w.thread.start()
+                    owned = list(s.workers)
+                if any(w.state in (STARTING, RUNNING) and w.alive and not w.body_done for w in owned):
+                    return  # already transmitting
+                if owned:
+                    w0 = owned[0]
+                    raise CommsBusy(f"continuous worker {w0.id} is still {w0.state} (thread alive); try again when it has exited")
+                self._start_worker(s)
                 self._invalidate()
                 return
             with s.lock:
-                for w in live:
-                    if w.state == "running":
-                        w.state = "retiring"
+                owned = list(s.workers)
+                for w in owned:
+                    if w.state in (STARTING, RUNNING):
+                        w.state = RETIRING
                     w.token.set()
             self._invalidate()
-        # wait outside the lifecycle lock: a worker may be blocked in native IPC
-        for w in live:
-            if w.thread is not None:
+        # bounded waits outside the lifecycle lock (a worker may be inside native IPC, which has its own timeout)
+        for w in owned:
+            if w.started:
                 w.thread.join(self.join_timeout_s)
-        stuck = [w.id for w in live if w.alive]
+        self._reap(s)
+        with s.lock:
+            stuck = [w.id for w in s.workers if w.alive]
+        self._invalidate()
         if stuck:
             raise CommsStopTimeout(f"continuous worker(s) {stuck} did not retire within {self.join_timeout_s} s; "
                                    "still owned by the session (retiring)")
+
+    def _start_worker(self, s: CommsSession) -> TxWorker:
+        """Transactional start: register STARTING, start the thread, then RUNNING; on failure START_FAILED and the
+        worker is not left registered (nothing to own: the thread never ran)."""
+        with s.lock:
+            s.worker_seq += 1
+            w = TxWorker(s.worker_seq)
+            w.thread = threading.Thread(target=self._continuous_loop, args=(s, w),
+                                        name=f"comms-tx-{s.id[:8]}-{w.id}", daemon=True)
+            s.workers.append(w)
+        try:
+            w.thread.start()
+        except Exception as e:
+            with s.lock:
+                w.state, w.error = START_FAILED, f"thread start failed: {e}"
+                w.token.set()
+                if w in s.workers:
+                    s.workers.remove(w)
+                s.worker_log.append({"id": w.id, "state": w.state, "error": w.error})
+            self._invalidate()
+            raise CommsWorkerStartFailed(f"continuous worker {w.id} could not start: {e}") from e
+        with s.lock:
+            w.started = True
+            if w.state == STARTING:  # a concurrent cancellation may already have moved it to RETIRING
+                w.state = RUNNING
+        return w
 
     def send_once(self) -> dict:
         s = self._require_idle_transmission()
@@ -380,6 +478,7 @@ class CommsEngine:
 
     def _require_idle_transmission(self) -> CommsSession:
         s = self._require_running()
+        self._reap(s)
         with s.lock:
             if s.workers:
                 raise CommsBusy("continuous transmission is active or still retiring")
@@ -404,10 +503,12 @@ class CommsEngine:
                 elif delay > 0 and w.token.wait(delay):
                     break
         finally:
+            # Record completion only. Ownership is released by _reap once the THREAD is confirmed terminated.
             with s.lock:
-                w.state = "exited"
-                if w in s.workers:
-                    s.workers.remove(w)
+                w.body_done = True
+                if w.state in (STARTING, RUNNING):
+                    w.state = RETIRING
+            self._hook("comms_worker_exit")
 
     def _tick(self, s: CommsSession, token: Optional[threading.Event] = None, generate: bool = True) -> Optional[dict]:
         with s.op_lock:
@@ -619,11 +720,13 @@ class CommsEngine:
             win = [t for t in s.tx_host_ns if now - t <= RATE_WINDOW_S * 1e9]
             ipc = sorted(s.host.ipc_ms) if s.host is not None else []
             current = s is self._session
-            workers = [{"id": w.id, "state": w.state, "alive": w.alive} for w in s.workers]
+            workers = [{"id": w.id, "state": w.state, "alive": w.alive, "started": w.started,
+                        "body_done": w.body_done, "error": w.error} for w in s.workers]
             return {
                 **base,
                 "session": {"id": s.id, "config": s.cfg.model_dump(), "continuous": s.continuous,
-                            "workers": workers, "vt_us": s.vt_us, "ticks": s.ticks,
+                            "workers": workers, "worker_log": list(s.worker_log)[-8:],
+                            "cleanup_errors": list(s.cleanup_errors)[-8:], "vt_us": s.vt_us, "ticks": s.ticks,
                             "packet_seq_next": s.packet_seq, "wire_id_next": s.wire_id,
                             "rows": PROFILES[s.cfg.profile][0], "cols": PROFILES[s.cfg.profile][1],
                             "label": NATIVE_LABEL if s.cfg.profile == "legacy16" else EXPERIMENTAL_LABEL},

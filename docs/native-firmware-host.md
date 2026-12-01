@@ -76,7 +76,7 @@ The sketch multiplexes 4 rows, so the maximum per-LED fraction is 0.25. The UI s
 
   It is never replaced by a mock.
 - **IPC timeout** (default 2 s) marks the host `failed`.
-- **Stuck workers.** Stop terminates the child even if a worker is blocked. If the worker still has not exited, Stop raises `CommsStopTimeout` and the session stays `retiring` until it does.
+- **Stuck workers (Phase 3.2).** Stop never closes the child underneath a live worker or an in-progress tick: it closes the host only once no owned worker thread is alive and it holds the tick lock. Until then, Stop raises `CommsStopTimeout`, the session stays `retiring` with the child open, and Stop can be retried. A worker inside a hung IPC call is bounded by the IPC timeout. See `phase-03.2-handoff.md`.
 
 ## 6. Build, discovery and failure reporting
 

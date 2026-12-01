@@ -64,6 +64,8 @@ This guidance applies to every coding agent (Claude Code, Codex, others) working
     - wire times are integer quanta (no float byte progress);
     - receivers only ever get bytes returned by `VirtualUart.advance` (arrived bytes);
     - continuous workers each own a cancellation token, and a retiring worker blocks re-activation;
+    - (Phase 3.2) a worker never releases its own ownership: only `_reap` does, after `Thread.is_alive()` is False;
+    - worker start is transactional (`start_failed`), and Stop is staged and never closes the native host while a worker is alive or a tick holds the tick lock;
     - the packet inspector renders a record only when its `(session_id, packet_seq)` matches, with dimensions taken from the packet.
 
 ## Workflow

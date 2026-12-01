@@ -14,4 +14,4 @@ Follow `AGENTS.md`. It is the shared guidance for all agents in this repository.
   - the vendored sketch is never edited;
   - native rejection reasons are host-inferred;
   - the 24-patch receiver is experimental.
-- Start with the latest handoff (currently `docs/phase-03.1-handoff.md`, then `docs/phase-03-handoff.md`), then `docs/setup.md`. Known debt: `docs/technical-debt.md`.
+- Start with the latest handoff (currently `docs/phase-03.2-handoff.md`, then `docs/phase-03.1-handoff.md` and `docs/phase-03-handoff.md`), then `docs/setup.md`. Known debt: `docs/technical-debt.md`.

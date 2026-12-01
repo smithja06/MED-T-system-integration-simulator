@@ -68,3 +68,18 @@ The Phase 3.1 acceptance criteria:
 | 14 | V1 golden fixtures byte-identical | Pass |
 | 15 | Unchanged 16-patch firmware compiles and executes | Pass (blob `dcaea93`; g++ 6.3.0) |
 | 16 | Security protections intact | Pass (token and origin tests include `/api/comms/advance`) |
+
+## Phase 3.2 update (2026-12-01)
+
+The Codex review of `89f9d8d` passed B-01, B-02, B-04 and Gate A, and left two B-03 blockers: premature ownership release and failed-startup cleanup. Both are resolved (`phase-03.2-handoff.md`).
+
+| # | Criterion | Phase 3.2 result |
+|---|---|---|
+| 15 | Communication and firmware resources are session-owned | **Pass**: worker ownership stays authoritative until thread termination is confirmed; start is transactional |
+| 16 | Stop and replacement leave no unnoticed native subprocesses | **Pass**: staged Stop; the child is never closed under live IPC and is always closed once safe; 0 leftover `medt_fw_host` processes after 5 repeated runs |
+| 20 | Automated validation passes | **Pass for comms**: concurrency suites 5/5. Full backend: 5 of 9 runs fully green (315 passed / 2 skipped); the other 4 runs each had one failure in a pre-existing timing-sensitive vision test that also fails at `89f9d8d` (TD-06) |
+
+**Phase 3.1 criteria 5 to 7, re-evaluated:**
+- **5:** Off/On cannot overlap. **Pass** (tests A, D).
+- **6:** retirement is explicit and tracked. **Pass** (worker states, `worker_log`, `cleanup_errors`).
+- **7:** no obsolete worker generates packets. **Pass** (the token is checked under the tick lock; tests A, D, E).

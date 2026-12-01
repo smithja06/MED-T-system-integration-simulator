@@ -42,7 +42,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import __version__, extensions
 from .contracts import SCHEMA_MODELS, EngineStatus, PerformanceSnapshot, SimulatorConfig
-from .comms.runtime import CommsBusy, CommsEngine, CommsStopTimeout, CommsUnavailable
+from .comms.runtime import CommsBusy, CommsEngine, CommsStopTimeout, CommsUnavailable, CommsWorkerStartFailed
 from .comms.native_host import NativeHostError
 from .engine import Engine, EngineBusy, StopTimeout
 from .sources import SourceError, list_media, media_dir, probe_webcams
@@ -204,6 +204,8 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
             return None, _err(409, "native_unavailable", str(e))
         except CommsBusy as e:
             return None, _err(409, "comms_busy", str(e))
+        except CommsWorkerStartFailed as e:
+            return None, _err(503, "worker_start_failed", str(e))
         except NativeHostError as e:
             return None, _err(502, "native_host_failed", str(e))
         except ValueError as e:

@@ -281,7 +281,8 @@ def test_b03_blocked_ipc_reproduction(ce):
         ce.set_continuous(False)
     assert w1.state == "retiring" and w1.alive and s.workers == [w1]
     snap = ce.snapshot()["session"]
-    assert snap["workers"] == [{"id": 1, "state": "retiring", "alive": True}] and snap["continuous"] is False
+    assert [{k: x[k] for k in ("id", "state", "alive")} for x in snap["workers"]] == [{"id": 1, "state": "retiring", "alive": True}]
+    assert snap["continuous"] is False
     with pytest.raises(CommsBusy, match="still retiring"):
         ce.set_continuous(True)
     with pytest.raises(CommsBusy):
@@ -290,7 +291,8 @@ def test_b03_blocked_ipc_reproduction(ce):
     gate.set()
     assert wait_for(lambda: not w1.alive, 5)
     assert s.counts["generated"] == generated  # the cancelled worker generated nothing after release
-    assert s.workers == [] and comms_threads(s) == []
+    # Phase 3.2: the dead worker stays owned until a lifecycle operation confirms termination and reaps it
+    assert comms_threads(s) == [] and s.workers == [w1] and not s.continuous
     ce.set_continuous(True)
     assert [w.id for w in s.workers] == [2] and len(comms_threads(s)) == 1
     ce.set_continuous(False)
@@ -305,9 +307,9 @@ def test_b03_worker_exception_cleans_up_ownership(ce):
     assert wait_for(lambda: s.counts["generated"] >= 2, 5)
     s.host.proc.kill()
     assert wait_for(lambda: not w.alive, 5)
-    assert w.state == "exited" and w.error and s.workers == [] and s.state == "error"
+    assert w.body_done and w.error and s.state == "error" and s.workers == [w]  # owned until reaped
     ce.stop()
-    assert ce.session is None
+    assert ce.session is None and w.state == "exited" and s.workers == [] and s.host.proc.poll() is not None
 
 
 def test_b03_stop_retires_all_workers_and_replacement_inherits_none(ce):

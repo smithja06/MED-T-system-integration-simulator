@@ -104,14 +104,16 @@ def test_stop_while_worker_blocked_before_ipc_retires_truthfully(ce):
     assert reached.wait(5)
     with pytest.raises(CommsStopTimeout):
         ce.stop()
-    assert ce.session is s and s.state == "retiring" and not s.host.alive  # child terminated; worker still blocked
+    # Phase 3.2: the native host is NOT closed underneath a live worker (it may be about to do IPC)
+    assert ce.session is s and s.state == "retiring" and s.host.alive and w.alive
     with pytest.raises(CommsStopTimeout):
         ce.start()  # no replacement while retiring
     ce._test_hooks.clear()
-    gate.set()  # worker resumes, IPC fails against the dead child, worker exits
-    assert wait_for(lambda: not w.alive, 5)
+    gate.set()  # worker resumes, completes its IPC against the still-open host, sees its token and exits
+    w.thread.join(5)
+    assert not w.alive
     ce.stop()
-    assert ce.session is None
+    assert ce.session is None and not s.host.alive and s.host.proc.poll() is not None
 
 
 def test_unexpected_native_exit_is_reported_not_hidden(ce):
