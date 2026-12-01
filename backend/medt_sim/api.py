@@ -64,6 +64,23 @@ def _validation_detail(e: ValidationError) -> list[dict]:
     return [{"loc": list(x["loc"]), "msg": x["msg"], "type": x["type"]} for x in e.errors()]
 
 
+class BodyTooLarge(Exception):
+    pass
+
+
+async def read_body_bounded(request: Request, limit: int = MAX_BODY_BYTES) -> bytes:
+    """API-02: consume the body chunk by chunk and stop as soon as it exceeds ``limit``.
+
+    Buffering is bounded by limit + one transport chunk, including chunked bodies without Content-Length.
+    """
+    buf = bytearray()
+    async for chunk in request.stream():
+        buf += chunk
+        if len(buf) > limit:
+            raise BodyTooLarge()
+    return bytes(buf)
+
+
 def default_origins(port: int) -> list[str]:
     return [f"http://127.0.0.1:{port}", f"http://localhost:{port}"]
 
@@ -186,8 +203,9 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
 
     @app.patch("/api/config")
     async def patch_config(request: Request):
-        body = await request.body()
-        if len(body) > MAX_BODY_BYTES:  # also covers chunked bodies without Content-Length
+        try:
+            body = await read_body_bounded(request)
+        except BodyTooLarge:
             return _err(413, "request_too_large", f"maximum request body is {MAX_BODY_BYTES} bytes")
         try:
             import json

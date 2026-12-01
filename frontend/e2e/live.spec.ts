@@ -189,3 +189,34 @@ test("a foreign origin cannot control the engine or read live previews (API-01)"
   const st = await api(page, "GET", "/api/status");
   expect(st.json.state).toBe("idle");
 });
+
+test("end of stream with unchanged frame identity updates freshness (UI-01 remainder)", async ({ page }) => {
+  await api(page, "PATCH", "/api/config", { source: { kind: "synthetic", playback: "realtime", synthetic: { frame_count: 20 } } });
+  await page.reload();
+  await page.getByRole("button", { name: "Start", exact: true }).click();
+  await expect(page.getByTestId("engine-state")).toHaveText("Engine: ended", { timeout: 10_000 });
+  const key = await page.getByTestId("toolbar").getAttribute("data-frame-key");
+  await expect(page.getByTestId("freshness")).toHaveText("historical (session ended)");
+  expect(await page.getByTestId("toolbar").getAttribute("data-frame-key")).toBe(key); // same frame, new status
+  await api(page, "PATCH", "/api/config", { source: { synthetic: { frame_count: null } } });
+});
+
+test("stop during delayed image decoding cannot resurrect the preview (PUB-01 / UI-01)", async ({ page }) => {
+  await page.addInitScript(() => {
+    const orig = HTMLImageElement.prototype.decode;
+    HTMLImageElement.prototype.decode = function () {
+      return new Promise((r) => setTimeout(r, 1200)).then(() => orig.call(this));
+    };
+  });
+  await page.reload();
+  await page.getByRole("button", { name: "Start", exact: true }).click();
+  await expect(page.getByTestId("toolbar")).not.toHaveAttribute("data-frame-key", "", { timeout: 10_000 });
+  await expect(page.getByTestId("pending")).toBeVisible(); // newer frames are mid-decode
+  await page.getByRole("button", { name: "Stop" }).click();
+  await expect(page.getByTestId("engine-state")).toHaveText("Engine: idle");
+  await expect(page.getByTestId("empty-original")).toHaveText("No frame");
+  await page.waitForTimeout(2000); // every pending decode has now completed
+  await expect(page.getByTestId("empty-original")).toHaveText("No frame");
+  await expect(page.getByTestId("freshness")).toHaveText("no frame");
+  expect(await page.getByTestId("toolbar").getAttribute("data-frame-key")).toBe("");
+});

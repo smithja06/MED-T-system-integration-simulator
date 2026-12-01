@@ -367,3 +367,22 @@ Status values:
 - channel transpose preserved.
 
 The host session identity stays separate from the 16-bit V1 frame id.
+
+---
+
+## Phase 2.2 closure of the Codex Phase 2.1 re-review (reviewed `7e5325f`)
+
+Details and results: `phase-02.2-handoff.md`. Gates: `phase-02.2-acceptance-criteria.md`.
+
+| ID | Original reproduction (Codex) | Root cause | Correction (files) | Regression test | Result | Remaining | Status |
+|---|---|---|---|---|---|---|---|
+| RT-01A (P1) | Stalled `read()`; first Stop timed out; second Stop returned success with 1 live worker and the source open; queue never finalised | The timed-out session moved to `_orphans`; a retry only filtered that list and returned | Session stays current in `retiring`; Stop raises until the workers exit; the last worker finalises the queue; Stop completes cleanup (`engine.py`; `contracts.py` `EngineState`) | `test_phase22.py`: stop retry, API 500, queued finalisation, shutdown | pass; on `7e5325f` the probe gives `[timeout, ok]`, now `[timeout, timeout]` | A permanently blocked driver call keeps the device held (no thread kill) | Closed |
+| PUB-01 (P1) | Encoder held during Stop; old live preview cached after Stop; released encoder committed old frame; with Restart, new status alongside old frame | Frame captured early, status read later; commit had no ownership check | Snapshot, encode, then atomic validate+commit under `_pub_lock` with a publication generation; lifecycle invalidates before returning; frontend drops obsolete `seq` and cross-session messages (`engine.py`, `contracts.py`, `useLiveStream.ts`) | stop and replacement with blocked encoder; config change; publisher error; multiple subscribers; Vitest obsolete and cross-session; Playwright delayed decode after Stop | pass; on `7e5325f` the cache after Stop had features, now none | Bytes already sent cannot be recalled; the client filters them | Closed |
+| PERF-01A (P1) | Forced JPEG failure incremented `publications_unique` 0→1 | Counted before encode, serialise and commit | Counted only at the commit point; `publication_failures` and `publications_discarded` added (`engine.py`, `contracts.py`) | failed encode then retry; failed serialisation; obsolete; reused ids; concurrency | pass; persistent-failure probe +1 before, 0 after | none | Closed |
+| RT-01B (P2) | Applied revision advanced before `apply_config` finished | Promotion at dequeue | Promote after successful apply (`engine.py`) | barrier test; failed-apply test | pass | none | Closed |
+| CV-03 rem. (P2) | PTS→nominal fallback produced a 0.017333 s interval across bases | History ignored the basis | Reset on basis change (`optical_flow.py`, `pipeline.py`) | `test_pts_to_nominal_transition_never_mixes_time_bases` | pass | none | Closed |
+| UI-01 rem. (P2) | Engine `ended` while preview said `live frame` (same frame key) | Same-key messages were ignored entirely | Status-only freshness update without re-decode (`usePresentation.ts`) | Vitest; Playwright EOF and stop/delayed-decode | pass | none | Closed |
+| PERF-01B (P2) | Window 1.7701 s vs 1.7710 s from logged boundaries; no publication events | Warm-up anchored to the post-launch clock | Anchor to the `session_start` event; `published` events and throughput (`benchmark.py`, `engine.py`) | `test_benchmark_runner_report_is_consistent` | pass | none | Closed |
+| API-02 rem. (P2) | Undeclared-length body fully buffered before the size check | `request.body()` | `read_body_bounded` streams with a limit (`api.py`) | `test_request_body_bounded_while_streaming` (17 chunks pulled, not 1000) | pass | Symlink and junction tests deferred to Phase 7 | Closed (buffering) |
+| RT-03 | Partial in the re-review (timeout-retry accounting) | as RT-01A | as RT-01A | as RT-01A | pass | as RT-01A | Closed |
+| FW-01 | Deferred | n/a | n/a | n/a | n/a | Phase 3 mandatory | Deferred |

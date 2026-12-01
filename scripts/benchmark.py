@@ -10,8 +10,18 @@ Everything reported comes from the engine's own event stream, captured through `
   stage_ms of each completed frame (not from the dashboard's rolling window).
 * Metadata: host, OS, Python, OpenCV and its thread count, numpy, git commit, full configuration.
 
-Warm-up: the first ``--warmup-s`` seconds (default 1.0) are excluded from throughput and latency summaries.
-They stay included in session accounting, which always covers the whole session.
+Window (PERF-01B): every count uses ONE interval ``(t0, t1]`` in engine monotonic ns:
+  t0 = session_start (the ``session_start`` event logged when the session's workers are launched) + warm-up
+  t1 = session_end   (the ``session_end`` event logged when Stop completes)
+The benchmark's own post-launch clock is NOT used. ``--warmup-s`` (default 1.0) is excluded from throughput and
+latency summaries. It stays included in session accounting, which always covers the whole session.
+
+Event timestamps used per count:
+  captured   -> ``captured.t_ns``
+  completed  -> ``completed.end_ns``
+  superseded -> ``superseded.t_ns``
+  published  -> ``published.t_ns``: the cache-commit time of a correctly scoped unique frame publication
+                (Phase 2.2 authoritative commit point; not WebSocket delivery or browser rendering).
 
 Examples:
     python scripts/benchmark.py --source synthetic --duration 20
@@ -105,7 +115,6 @@ def main() -> int:
                           "preprocessing": {"process_width": args.width},
                           "visualization": {"send_images": not args.no_publisher_images}})
     engine.start()
-    t_start = engine.clock()
     try:
         if args.frames:
             while engine.processed < args.frames and engine.state in ("running", "paused"):
@@ -121,19 +130,22 @@ def main() -> int:
 
     sid = sess.id if sess else None
     evs = [e for e in events if e.get("session") == sid]
-    w0 = t_start + int(args.warmup_s * 1e9)
+    session_start = next(e["t_ns"] for e in evs if e["ev"] == "session_start")
     session_end = max((e["t_ns"] for e in evs if e["ev"] == "session_end"), default=t_end)
+    w0 = session_start + int(args.warmup_s * 1e9)
     w1 = session_end
     dur = max(0.0, (w1 - w0) / 1e9)
     cap = [e for e in evs if e["ev"] == "captured" and w0 < e["t_ns"] <= w1]
     done = [e for e in evs if e["ev"] == "completed" and w0 < e["end_ns"] <= w1]
     sup = [e for e in evs if e["ev"] == "superseded" and w0 < e["t_ns"] <= w1]
+    pub = [e for e in evs if e["ev"] == "published" and w0 < e["t_ns"] <= w1]
     stages: dict[str, list[float]] = {}
     for e in done:
         for k, v in e["stage_ms"].items():
             stages.setdefault(k, []).append(v)
     age = [(e["start_ns"] - e["capture_ns"]) / 1e6 for e in done]
     rate = (lambda n: round(n / dur, 3)) if dur > 0.5 else (lambda n: None)
+    assert all(w0 < e["t_ns"] <= w1 for e in pub)
     prov = provenance()
     report = {
         "tool": "scripts/benchmark.py",
@@ -146,11 +158,14 @@ def main() -> int:
         "platform": platform.platform(),
         "args": vars(args),
         "session_id": sid,
-        "window": {"start_offset_s": args.warmup_s, "duration_s": round(dur, 4),
-                   "definition": "(session_start + warmup, session_end]; the same window for every count"},
+        "window": {"start_offset_s": args.warmup_s, "duration_s": round(dur, 6),
+                   "start_ns": w0, "end_ns": w1, "session_start_ns": session_start, "session_end_ns": session_end,
+                   "definition": "(session_start + warmup, session_end] from logged session events; the same "
+                                 "window for every count"},
         "throughput": {"captured": len(cap), "completed": len(done), "superseded": len(sup),
+                       "published_unique": len(pub),
                        "capture_fps": rate(len(cap)), "processing_fps": rate(len(done)),
-                       "superseded_per_s": rate(len(sup))},
+                       "superseded_per_s": rate(len(sup)), "publish_fps": rate(len(pub))},
         "session_accounting": acct.model_dump() if acct else None,
         "latency_ms_after_warmup": {k: pct(v) for k, v in stages.items()},
         "frame_age_at_processing_ms_after_warmup": pct(age),

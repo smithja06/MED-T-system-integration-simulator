@@ -4,6 +4,13 @@ Status:
 - **Phase 2:** the configuration, feature, telemetry and status contracts are implemented in `backend/medt_sim/contracts.py` (authoritative).
 - **Proposal:** §4 entries marked *(Phase 3+)*, and §5-6, §9.
 
+## 0b. Phase 2.2 changes
+
+- `EngineState` adds `stopping` and `retiring`. `retiring` means Stop timed out; the session is still current, its workers are alive and its source is held.
+- `LiveMessage.publication_generation` added. `seq` is the cache-commit sequence and `published_ns` the commit time.
+- `SessionAccounting` adds `publication_failures` and `publications_discarded`.
+- New flow reset reason: `time_basis_changed`.
+
 ## 0a. Phase 2.1 changes (summary)
 
 - **Identity:** every frame and publication is identified by `(session_id, frame_id, config_revision)`. `session_id` is a fresh `uuid4().hex` per Start, Restart or source switch, and `frame_id` restarts at 0 per session.

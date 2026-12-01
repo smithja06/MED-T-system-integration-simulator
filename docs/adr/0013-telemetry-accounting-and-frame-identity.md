@@ -31,6 +31,12 @@ Publisher re-sends are never frame drops; they are counted as `publications_repe
 
 **Benchmark.** `scripts/benchmark.py` measures from the engine's event stream (`Engine(event_sink=...)`) with explicit warm-up and one window, independently of the dashboard.
 
+**Phase 2.2 amendment (PUB-01, PERF-01A): publication transaction.**
+- Snapshot (generation + session + same-session status, frame and telemetry), then encode outside locks, then atomic validate+commit under `_pub_lock`.
+- Lifecycle transitions bump the generation and commit a status-only message before returning.
+- A publication is counted only at commit. Failures (`publication_failures`) and obsolete discards (`publications_discarded`) are counted separately.
+- "Publication" means committed to the broadcast cache. It is not delivery to, or rendering by, a client. Clients drop messages whose `seq` is not newer and messages that mix sessions.
+
 **Presentation identity (frontend).**
 - Every `LiveMessage` carries features, images and vectors from one `(session_id, frame_id, config_revision)`.
 - The UI commits a presentation only when all its images have decoded and no newer frame has been committed (monotonic arrival sequence). Otherwise it keeps the previous coherent presentation and shows "decoding newer frame…".

@@ -88,7 +88,7 @@ class FeaturePipeline:
 
     # -- processing --------------------------------------------------------
     def process(self, image_bgr: np.ndarray, *, frame_id: int, source_kind: str, source_index: Optional[int],
-                source_time_s: float, time_basis: str, capture_ns: int, generation: int = 0,
+                source_time_s: float, time_basis: str = "synthetic_nominal_index", capture_ns: int = 0, generation: int = 0,
                 generation_reason: Optional[str] = None, clock=time.perf_counter_ns,
                 epoch_ns: int = 0) -> PipelineOutput:
         cfg = self.cfg
@@ -112,7 +112,7 @@ class FeaturePipeline:
 
         hist = self._flow.history
         flow, reason = self._flow.push(pre.gray, frame_id, source_index, source_time_s, grid,
-                                       generation=generation, capture_ns=capture_ns)
+                                       generation=generation, capture_ns=capture_ns, time_basis=time_basis)
         if flow is not None:
             stage["dis_flow"] = flow.calc_ms
             stage["flow_aggregation"] = flow.aggregate_ms

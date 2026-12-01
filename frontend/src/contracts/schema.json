@@ -338,6 +338,8 @@
             "running",
             "paused",
             "ended",
+            "stopping",
+            "retiring",
             "error"
           ],
           "title": "State",
@@ -799,12 +801,18 @@
         "performance": {
           "$ref": "#/$defs/PerformanceSnapshot"
         },
+        "publication_generation": {
+          "description": "Invalidation generation the content was built under",
+          "title": "Publication Generation",
+          "type": "integer"
+        },
         "published_ns": {
+          "description": "Commit time (engine-epoch monotonic ns)",
           "title": "Published Ns",
           "type": "integer"
         },
         "seq": {
-          "description": "Publisher sequence number",
+          "description": "Cache commit sequence number (monotonic per engine process)",
           "title": "Seq",
           "type": "integer"
         },
@@ -822,6 +830,7 @@
         "type",
         "seq",
         "published_ns",
+        "publication_generation",
         "status",
         "freshness",
         "features",
@@ -1227,6 +1236,7 @@
           "type": "integer"
         },
         "seq": {
+          "description": "Cache commit sequence number",
           "title": "Seq",
           "type": "integer"
         },
@@ -1279,8 +1289,20 @@
           "title": "In Flight",
           "type": "integer"
         },
+        "publication_failures": {
+          "default": 0,
+          "description": "Publication attempts whose encoding/serialisation failed",
+          "title": "Publication Failures",
+          "type": "integer"
+        },
+        "publications_discarded": {
+          "default": 0,
+          "description": "Encoded publications discarded at commit because the session or publication generation became obsolete",
+          "title": "Publications Discarded",
+          "type": "integer"
+        },
         "publications_repeat": {
-          "description": "Publisher ticks that re-sent an already published frame or status only",
+          "description": "Committed publications that re-sent an already published frame, or carried status only",
           "title": "Publications Repeat",
           "type": "integer"
         },
@@ -1309,7 +1331,9 @@
         "in_flight",
         "discarded_by_reason",
         "publications_unique",
-        "publications_repeat"
+        "publications_repeat",
+        "publication_failures",
+        "publications_discarded"
       ],
       "title": "SessionAccounting",
       "type": "object"

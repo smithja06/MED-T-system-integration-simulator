@@ -37,6 +37,28 @@ Publisher: one thread per engine; builds one JSON message per tick from ONE sess
 
 Accounting invariant (under ``Session.lock`` at all times):
     captured == completed + superseded + discarded + failed + queued + in_flight
+
+Retirement (Phase 2.2, RT-01A)
+------------------------------
+Stop sets the session to ``stopping``, invalidates publication, then joins the workers with a bounded deadline.
+If a worker is still alive, the session stays CURRENT with ``state=retiring``. It keeps its source (still owned by
+the blocked worker), Stop raises ``StopTimeout``, and Start/Restart/source switch are refused. When the last worker
+exits, it finalises the queue itself (``discarded_on_retire``) and records ``end_ns``. A later Stop completes
+cleanup. A session is FULLY STOPPED only when all its workers have exited, its slot is finalised, its source is
+closed and it has been moved to ``_last_session``. Only then does Stop return success.
+
+Publication (Phase 2.2, PUB-01 / PERF-01A)
+------------------------------------------
+"Publication" means a correctly scoped LiveMessage committed to the engine's broadcast cache. It is not proof
+that a WebSocket subscriber received or rendered it. One transaction per publisher tick:
+  1. snapshot: read (publication generation, current session) under ``_pub_lock``, then status, freshness, frame
+     and telemetry from that session under ``Session.lock``;
+  2. encode (JPEG + JSON) outside every lock;
+  3. commit under ``_pub_lock``: discard unless the generation and the session are unchanged; then write the cache
+     and count the publication (the single authoritative commit point).
+Lifecycle transitions (stop, retire, new session) bump the generation and commit a status-only message under
+``_pub_lock`` before they return, so an in-progress encode can never commit afterwards.
+Lock order: ``_pub_lock`` -> ``Session.lock``. Workers only take ``Session.lock``.
 """
 from __future__ import annotations
 
@@ -120,7 +142,10 @@ class Session:
     ev_publish: deque = field(default_factory=lambda: deque(maxlen=1 << 15))
     publications_unique: int = 0
     publications_repeat: int = 0
+    publication_failures: int = 0
+    publications_discarded: int = 0
     last_published: Optional[int] = None
+    workers_running: int = 0
     stage_stats: dict = field(default_factory=lambda: {s: RollingStat(LATENCY_WINDOW_S) for s in STAGES})
     age_processing: RollingStat = field(default_factory=lambda: RollingStat(LATENCY_WINDOW_S))
     age_publish: RollingStat = field(default_factory=lambda: RollingStat(LATENCY_WINDOW_S))
@@ -162,13 +187,13 @@ class Engine:
         self._requested = config or SimulatorConfig()
         self._session: Optional[Session] = None  # current
         self._last_session: Optional[Session] = None  # most recent ended/stopped one (accounting only)
-        self._orphans: list[Session] = []  # sessions whose workers did not stop in time
         self._last_error: Optional[str] = None
         self._sampler = ProcessSampler()
         self._test_hooks: dict[str, Callable[[], None]] = {}
         # publisher (engine lifetime)
         self._pub_stop = threading.Event()
-        self._message_lock = threading.Lock()
+        self._pub_lock = threading.Lock()
+        self._pub_gen = 0
         self._seq = 0
         self._message: tuple[int, str] = (0, "")
         self._publisher_error: Optional[str] = None
@@ -218,7 +243,7 @@ class Engine:
         s = self._session
         if s is None:
             return "error" if self._last_error else "idle"
-        return "error" if s.state == "error" else s.state
+        return s.state
 
     # --- convenience accessors (tests, benchmark) ---
     @property
@@ -259,25 +284,32 @@ class Engine:
         return s.id if s else None
 
     def workers_alive(self) -> int:
-        n = 0
-        for s in [self._session, *self._orphans]:
-            if s is not None:
-                n += len(s.alive_threads())
-        return n
+        s = self._session  # a retiring session stays current until it is fully stopped
+        return len(s.alive_threads()) if s is not None else 0
 
     def status(self) -> EngineStatus:
-        s = self._session
+        return self._status_for(self._session)
+
+    def _status_for(self, s: Optional[Session]) -> EngineStatus:
+        """Status derived from ONE session object (never mixes sessions)."""
         src = None
         if s is not None:
             try:
                 src = s.source.info()
             except Exception:
                 src = None
-        error = (s.error if s else None) or (self._last_error if s is None else None)
-        return EngineStatus(state=self.state, session_id=s.id if s else None, error=error, source=src,
+            # A publisher snapshot can race with finalisation; a fully stopped session is reported as idle (its
+            # publication is discarded at commit anyway because it is no longer the current session).
+            state = "idle" if s.state == "stopped" else s.state
+            error = s.error
+        else:
+            state = "error" if self._last_error else "idle"
+            error = self._last_error
+        return EngineStatus(state=state, session_id=s.id if s else None, error=error, source=src,
                             requested_config_revision=self._requested.revision,
                             applied_config_revision=s.config.revision if s else None,
-                            epoch_wall_time=self.epoch_wall, workers_alive=self.workers_alive())
+                            epoch_wall_time=self.epoch_wall,
+                            workers_alive=len(s.alive_threads()) if s is not None else 0)
 
     # ===================================================================== lifecycle
     def _open_source(self, cfg: SimulatorConfig) -> FrameSource:
@@ -302,19 +334,27 @@ class Engine:
             s.pause_evt.set()
         s.threads = [threading.Thread(target=self._capture_loop, args=(s,), name="capture", daemon=True),
                      threading.Thread(target=self._process_loop, args=(s,), name="processing", daemon=True)]
+        s.workers_running = len(s.threads)
         self._session = s
         self._last_error = None
+        self._invalidate_publication()  # nothing from a previous session can be committed from now on
         for t in s.threads:
             t.start()
         self._emit({"ev": "session_start", "session": sid, "t_ns": s.start_ns})
         return s
 
     def _end(self, s: Session, reason: str) -> None:
-        """Stop and clean up ``s``. Caller holds the lifecycle lock (never s.lock)."""
-        s.stop_evt.set()
-        s.pause_evt.clear()
+        """Stop and fully retire ``s`` or raise StopTimeout leaving it current and ``retiring``.
+
+        Caller holds the lifecycle lock (never s.lock). Idempotent: a retry re-joins and completes cleanup.
+        """
         with s.lock:
+            if s.state not in ("retiring", "stopped"):
+                s.state = "stopping"
+            s.stop_evt.set()
+            s.pause_evt.clear()
             s.lock.notify_all()
+        self._invalidate_publication()  # PUB-01: no live preview of s survives past this point
         self._hook("before_join")
         deadline = time.monotonic() + self.join_timeout_s
         for t in s.threads:
@@ -324,39 +364,44 @@ class Engine:
         alive = s.alive_threads()
         if alive:
             names = ", ".join(t.name for t in alive)
-            msg = (f"worker(s) {names} did not stop within {self.join_timeout_s:.1f}s; the source was not "
-                   f"released and the session is unrecoverable until the worker exits")
+            msg = (f"worker(s) {names} did not stop within {self.join_timeout_s:.1f}s; session is retiring: its "
+                   f"source stays owned by the worker and no new session can start until it exits")
             with s.lock:
-                s.state = "error"
+                s.state = "retiring"
                 s.error = msg
             log.error("session %s: %s", s.id, msg)
+            self._invalidate_publication()
             raise StopTimeout(msg)
+        # all workers exited: finalise (idempotent; the last worker may already have done this)
         with s.lock:
             s.discard_queued(f"discarded_on_{reason}")
             if s.end_ns is None:
                 s.end_ns = self.clock()
-            if s.state != "error":
-                s.state = "stopped"
-        s.source.close()  # idempotent; the capture worker normally closed it already
+            s.state = "stopped"
+            assert s.in_flight == 0 and s.check_invariant()
+        s.source.close()  # idempotent; safe: no worker can be inside read() any more
         if self._session is s:
             self._session = None
         self._last_session = s
+        self._invalidate_publication()
         self._emit({"ev": "session_end", "session": s.id, "t_ns": s.end_ns, "reason": reason})
 
     def _retire_current(self, reason: str) -> None:
-        """End the current session if it has one; refuse if old workers are still alive."""
-        self._orphans = [o for o in self._orphans if o.alive_threads()]
+        """Fully retire the current session (if any) or raise StopTimeout; it stays current while retiring."""
         s = self._session
         if s is not None:
-            try:
-                self._end(s, reason)
-            except StopTimeout:
-                self._orphans.append(s)
-                self._session = None
-                self._last_error = s.error
-                raise
-        if self._orphans:
-            raise StopTimeout("a previous session's worker is still running; retry stop later")
+            self._end(s, reason)
+
+    def _worker_exited(self, s: Session) -> None:
+        """Called by each worker on exit. The last one finalises the queue of a stopped/retiring session."""
+        with s.lock:
+            s.workers_running -= 1
+            if s.workers_running == 0 and s.stop_evt.is_set():
+                reason = {"retiring": "discarded_on_retire", "error": "discarded_on_error"}.get(s.state, "discarded_on_stop")
+                s.discard_queued(reason)
+                if s.end_ns is None:
+                    s.end_ns = self.clock()
+            s.lock.notify_all()
 
     def start(self) -> None:
         with self._locked():
@@ -373,11 +418,11 @@ class Engine:
             self._launch(cfg, src, paused=False)
 
     def stop(self) -> None:
+        """Returns only when the session is fully stopped; raises StopTimeout while it is still retiring."""
         with self._locked():
-            self._orphans = [o for o in self._orphans if o.alive_threads()]
             if self._session is not None:
                 self._retire_current("stop")
-            self._last_error = None if not self._orphans else self._last_error
+            self._last_error = None
 
     def pause(self) -> None:
         with self._locked():
@@ -478,6 +523,8 @@ class Engine:
             return new
 
     def shutdown(self) -> None:
+        """Stop (bounded), then stop the publisher. A retiring session stays reported (not hidden) if its worker
+        is still blocked; daemon threads do not keep the process alive."""
         try:
             self.stop()
         except (StopTimeout, EngineBusy) as e:
@@ -545,10 +592,15 @@ class Engine:
         finally:
             src.close()  # RT-03: the owner releases the device/decoder on stop, EOF and error
             s.capture_done.set()
-            with s.lock:
-                s.lock.notify_all()
+            self._worker_exited(s)
 
     def _process_loop(self, s: Session) -> None:
+        try:
+            self._process_frames(s)
+        finally:
+            self._worker_exited(s)
+
+    def _process_frames(self, s: Session) -> None:
         last_ns = 0
         while not s.stop_evt.is_set():
             max_fps = s.config.processing.max_fps
@@ -568,17 +620,16 @@ class Engine:
                         continue
                 item, s.slot = s.slot, None
                 s.in_flight = 1
-                if s.pending_config is not None:
-                    s.config, s.pending_config = s.pending_config, None
-                    apply = s.config
-                else:
-                    apply = None
+                apply, s.pending_config = s.pending_config, None
                 gen_reason = s.generation_reasons.get(item.generation)
                 s.lock.notify_all()
             start = self.clock()
             try:
                 if apply is not None:
+                    self._hook("before_apply_config")
                     s.pipeline.apply_config(apply)
+                    with s.lock:
+                        s.config = apply  # RT-01B: "applied" only after successful application
                 f = item.frame
                 out = s.pipeline.process(
                     f.image_bgr, frame_id=item.frame_id, source_kind=s.source.kind, source_index=f.source_index,
@@ -648,7 +699,9 @@ class Engine:
                                      discarded=sum(s.discarded.values()), failed=s.failed, queued=s.queued,
                                      in_flight=s.in_flight, discarded_by_reason=dict(s.discarded),
                                      publications_unique=s.publications_unique,
-                                     publications_repeat=s.publications_repeat)
+                                     publications_repeat=s.publications_repeat,
+                                     publication_failures=s.publication_failures,
+                                     publications_discarded=s.publications_discarded)
             assert s.check_invariant(), "accounting invariant violated"
             stages = {k: st.summary(end) for k, st in s.stage_stats.items()}
             age_p = s.age_processing.summary(end)
@@ -662,8 +715,31 @@ class Engine:
             provenance=provenance(), hardware_profile=cfg.hardware_profile,
             hardware_profile_note=HARDWARE_PROFILE_NOTES[cfg.hardware_profile])
 
-    def build_message(self) -> LiveMessage:
-        s = self._session
+    # ------------------------------------------------------------------ publication transaction
+    def _invalidate_publication(self) -> None:
+        """Bump the publication generation and atomically replace the cache with a status-only message.
+
+        Called by lifecycle transitions before they return, so an encode that started earlier fails its commit check.
+        """
+        with self._pub_lock:
+            self._pub_gen += 1
+            s = self._session
+            msg = LiveMessage(seq=0, published_ns=0, publication_generation=self._pub_gen, status=self._status_for(s),
+                              freshness="none", features=None, performance=self.performance(s))
+            self._commit_locked(msg.model_dump_json(exclude={"seq", "published_ns"}))
+
+    def _commit_locked(self, body: str) -> int:
+        self._seq += 1
+        now = self.clock()
+        text = '{"seq":%d,"published_ns":%d,%s' % (self._seq, now - self.epoch_ns, body[1:])
+        self._message = (self._seq, text)
+        return now
+
+    def _snapshot(self):
+        """Step 1: generation + session + everything derived from that ONE session."""
+        with self._pub_lock:
+            gen = self._pub_gen
+            s = self._session
         out = None
         freshness = "none"
         if s is not None:
@@ -675,47 +751,80 @@ class Engine:
                     freshness = "paused"
                 elif state == "ended" and s.source.kind != "webcam":
                     freshness = "historical"
-                if freshness != "none":
-                    out = s.latest
-                now = self.clock()
-                if out is not None:
-                    key = out.features.frame_id
-                    if key != s.last_published:
-                        s.last_published = key
+                out = s.latest if freshness != "none" else None
+                vis = s.config.visualization
+        else:
+            vis = self._requested.visualization
+        if out is None:
+            freshness = "none"
+        return gen, s, out, freshness, self._status_for(s), self.performance(s), vis
+
+    def _encode_preview(self, out: PipelineOutput, vis) -> dict:
+        """Step 2 (outside all locks). Raises on encode failure."""
+        images: dict[str, str] = {}
+        if vis.send_images:
+            q = [cv2.IMWRITE_JPEG_QUALITY, vis.jpeg_quality]
+            for name, img in (("original", out.pre.bgr), ("gray", out.pre.gray), ("edges", out.edge.edge_map)):
+                ok, buf = cv2.imencode(".jpg", img, q)
+                if not ok:
+                    raise RuntimeError(f"JPEG encoding failed for preview {name!r}")
+                images[name] = base64.b64encode(buf.tobytes()).decode("ascii")
+        return images
+
+    def publish_once(self) -> Optional[dict]:
+        """One publication transaction. Returns the committed message (parsed) or None if it was discarded.
+
+        Raises if encoding/serialisation failed (the caller commits an error envelope).
+        """
+        gen, s, out, freshness, status, perf, vis = self._snapshot()
+        try:
+            images: dict[str, str] = {}
+            flow_raw = flow_comp = None
+            if out is not None:
+                images = self._encode_preview(out, vis)
+                sp = vis.flow_vector_spacing_px
+                if out.flow is not None:
+                    flow_raw = FlowVectors(spacing_px=sp, data=subsample_vectors(out.flow.flow, sp))
+                if out.residual is not None:
+                    flow_comp = FlowVectors(spacing_px=sp, data=subsample_vectors(out.residual, sp))
+            self._hook("publisher_encoded")
+            msg = LiveMessage(seq=0, published_ns=0, publication_generation=gen, status=status, freshness=freshness,
+                              features=out.features if out else None, performance=perf, images=images,
+                              flow_raw=flow_raw, flow_comp=flow_comp)
+            body = self._serialize(msg)
+        except Exception:
+            if s is not None:
+                with s.lock:
+                    s.publication_failures += 1
+            raise
+        # Step 3: atomic validate + commit + count (single authoritative commit point)
+        with self._pub_lock:
+            if gen != self._pub_gen or self._session is not s:
+                if s is not None:
+                    with s.lock:
+                        s.publications_discarded += 1
+                return None
+            now = self._commit_locked(body)
+            if s is not None:
+                with s.lock:
+                    if out is not None and out.features.frame_id != s.last_published:
+                        s.last_published = out.features.frame_id
                         s.publications_unique += 1
                         s.ev_publish.append(now)
                         s.age_publish.add((now - (out.features.capture_ns + self.epoch_ns)) / 1e6, now)
                     else:
                         s.publications_repeat += 1
-                else:
-                    s.publications_repeat += 1
-            if out is None:
-                freshness = "none"
-        images: dict[str, str] = {}
-        flow_raw = flow_comp = None
-        cfg = self._requested
-        if out is not None:
-            vis = (s.config if s else cfg).visualization
-            if vis.send_images:
-                q = [cv2.IMWRITE_JPEG_QUALITY, vis.jpeg_quality]
-                for name, img in (("original", out.pre.bgr), ("gray", out.pre.gray), ("edges", out.edge.edge_map)):
-                    ok, buf = cv2.imencode(".jpg", img, q)
-                    if ok:
-                        images[name] = base64.b64encode(buf.tobytes()).decode("ascii")
-            sp = vis.flow_vector_spacing_px
-            if out.flow is not None:
-                flow_raw = FlowVectors(spacing_px=sp, data=subsample_vectors(out.flow.flow, sp))
-            if out.residual is not None:
-                flow_comp = FlowVectors(spacing_px=sp, data=subsample_vectors(out.residual, sp))
-        with self._message_lock:
-            self._seq += 1
-            seq = self._seq
-        return LiveMessage(seq=seq, published_ns=self.clock() - self.epoch_ns, status=self.status(),
-                           freshness=freshness, features=out.features if out else None,
-                           performance=self.performance(s), images=images, flow_raw=flow_raw, flow_comp=flow_comp)
+            if out is not None:
+                self._emit({"ev": "published", "session": s.id, "frame_id": out.features.frame_id, "t_ns": now})
+            text = self._message[1]
+        import json as _json
+        return _json.loads(text)
+
+    def _serialize(self, msg: LiveMessage) -> str:
+        return msg.model_dump_json(exclude={"seq", "published_ns"})
 
     def latest_message(self) -> tuple[int, str]:
-        with self._message_lock:
+        with self._pub_lock:
             return self._message
 
     def _publish_loop(self) -> None:
@@ -732,17 +841,13 @@ class Engine:
             elif delay > 0:
                 self._pub_stop.wait(delay)
             try:
-                text = self.build_message().model_dump_json()
-                with self._message_lock:
-                    self._message = (self._seq, text)
+                self.publish_once()
                 self._publisher_error = None
             except Exception as e:  # never let publishing kill the engine; tell the clients
                 log.exception("publisher failed")
-                with self._message_lock:
-                    self._seq += 1
-                    err = PublisherError(seq=self._seq, published_ns=self.clock() - self.epoch_ns,
-                                         error=f"publisher failed ({type(e).__name__})")
-                    self._message = (self._seq, err.model_dump_json())
+                with self._pub_lock:
+                    err = PublisherError(seq=0, published_ns=0, error=f"publisher failed ({type(e).__name__})")
+                    self._commit_locked(err.model_dump_json(exclude={"seq", "published_ns"}))
                 self._publisher_error = str(e)
 
 

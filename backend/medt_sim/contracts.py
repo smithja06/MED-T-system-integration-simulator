@@ -312,8 +312,11 @@ class SessionAccounting(_Strict):
     in_flight: int
     discarded_by_reason: dict[str, int]
     publications_unique: int = Field(description="Distinct (session, frame) results published to clients")
-    publications_repeat: int = Field(description="Publisher ticks that re-sent an already published frame or "
-                                                 "status only")
+    publications_repeat: int = Field(description="Committed publications that re-sent an already published "
+                                                 "frame, or carried status only")
+    publication_failures: int = Field(0, description="Publication attempts whose encoding/serialisation failed")
+    publications_discarded: int = Field(0, description="Encoded publications discarded at commit because the "
+                                                       "session or publication generation became obsolete")
 
 
 class PerformanceSnapshot(_Strict):
@@ -335,7 +338,7 @@ class PerformanceSnapshot(_Strict):
     hardware_profile_note: str
 
 
-EngineState = Literal["idle", "running", "paused", "ended", "error"]
+EngineState = Literal["idle", "running", "paused", "ended", "stopping", "retiring", "error"]
 
 
 class SourceInfo(_Strict):
@@ -373,8 +376,9 @@ class LiveMessage(_Strict):
     """features, images and flow vectors in one message always come from the SAME (session, frame, revision)."""
 
     type: Literal["live"] = "live"
-    seq: int = Field(description="Publisher sequence number")
-    published_ns: int
+    seq: int = Field(description="Cache commit sequence number (monotonic per engine process)")
+    published_ns: int = Field(description="Commit time (engine-epoch monotonic ns)")
+    publication_generation: int = Field(description="Invalidation generation the content was built under")
     status: EngineStatus
     freshness: Freshness = Field(description="live: running session; paused: frozen while paused; historical: "
                                              "session ended (video/synthetic only); none: no frame data")
@@ -387,7 +391,7 @@ class LiveMessage(_Strict):
 
 class PublisherError(_Strict):
     type: Literal["error"] = "error"
-    seq: int
+    seq: int = Field(description="Cache commit sequence number")
     published_ns: int
     error: str
 

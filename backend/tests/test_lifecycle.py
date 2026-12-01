@@ -185,26 +185,7 @@ def test_old_session_cleanup_cannot_overwrite_new_session(engine, factory):
     assert old.latest.features.session_id == old.id
 
 
-def test_stalled_source_stop_timeout_reports_error_and_recovers(engine, factory):
-    src = ControlledSource(stall_at=5)
-    factory.queue.append(src)
-    engine.join_timeout_s = 0.5
-    engine.start()
-    assert src.stalled.wait(5)
-    with pytest.raises(StopTimeout):
-        engine.stop()
-    st = engine.status()
-    assert st.state == "error" and "did not stop" in st.error and st.workers_alive >= 1
-    assert not src.closed  # not released while the worker may still be using it
-    with pytest.raises(StopTimeout):
-        engine.start()  # refuses to start over a live orphan
-    src.release.set()
-    assert wait_for(lambda: engine.workers_alive() == 0, 5)
-    assert src.closed  # the owning worker released it when it exited
-    engine.stop()
-    assert engine.state == "idle"
-    engine.start()
-    assert engine.state == "running"
+# Stalled-worker retirement moved to test_phase22.py (RT-01A semantics).
 
 
 def test_lifecycle_busy_is_bounded(factory):
@@ -246,9 +227,9 @@ def test_session_identity_consistent_in_published_messages(engine):
     engine.start()
     assert wait_for(lambda: engine.processed >= 3, 5)
     for _ in range(5):
-        m = json.loads(engine.build_message().model_dump_json())
+        m = engine.publish_once()
         assert m["features"]["session_id"] == m["status"]["session_id"] == m["performance"]["session_id"]
         assert m["features"]["config_revision"] <= m["status"]["requested_config_revision"]
     engine.stop()
-    m = json.loads(engine.build_message().model_dump_json())
+    m = engine.publish_once()
     assert m["freshness"] == "none" and m["features"] is None and m["images"] == {}

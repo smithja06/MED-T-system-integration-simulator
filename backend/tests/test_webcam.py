@@ -31,7 +31,7 @@ def test_webcam_runs_and_releases(no_leaked_threads):
         assert wait_for(lambda: e.latest.features.continuity_generation == gen, 5)
         e.stop()
         assert not src.is_open  # released
-        m = e.build_message()
-        assert m.images == {} and m.features is None  # no stale camera imagery after stop
+        m = e.publish_once()
+        assert m["images"] == {} and m["features"] is None  # no stale camera imagery after stop
     finally:
         e.shutdown()

@@ -26,6 +26,9 @@ const defaultFactory: SocketFactory = (u) => new WebSocket(u);
 export function useLiveStream(url: string = liveUrl(), factory: SocketFactory = defaultFactory): LiveStream {
   const [state, setState] = useState<LiveStream>({ connection: "connecting", message: null, receivedAt: null, retryInMs: null, publisherError: null });
   const attempt = useRef(0);
+  // PUB-01: reject obsolete messages by identity, not arrival order alone. `seq` is the server's monotonic
+  // cache-commit sequence; it restarts only when the backend process restarts (new epoch_wall_time).
+  const last = useRef<{ epoch: number; seq: number } | null>(null);
 
   useEffect(() => {
     let ws: WebSocket | null = null;
@@ -47,7 +50,12 @@ export function useLiveStream(url: string = liveUrl(), factory: SocketFactory = 
           return; // ignore malformed frame
         }
         if (msg.type === "live") {
-          setState({ connection: "open", message: msg as LiveMessage, receivedAt: Date.now(), retryInMs: null, publisherError: null });
+          const m = msg as LiveMessage;
+          const epoch = m.status.epoch_wall_time;
+          if (last.current && last.current.epoch === epoch && m.seq <= last.current.seq) return; // obsolete
+          if (m.features && m.features.session_id !== m.status.session_id) return; // never mix sessions
+          last.current = { epoch, seq: m.seq };
+          setState({ connection: "open", message: m, receivedAt: Date.now(), retryInMs: null, publisherError: null });
         } else if (msg.type === "error") {
           setState((s) => ({ ...s, connection: "open", publisherError: msg as PublisherError, receivedAt: Date.now() }));
         }

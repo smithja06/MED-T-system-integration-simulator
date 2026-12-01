@@ -18,7 +18,7 @@ export type Height = number | null;
 export type Kind = string;
 export type Position = number | null;
 export type Width = number | null;
-export type State = "idle" | "running" | "paused" | "ended" | "error";
+export type State = "idle" | "running" | "paused" | "ended" | "stopping" | "retiring" | "error";
 /**
  * Live capture/processing threads owned by the engine (any session)
  */
@@ -152,7 +152,15 @@ export type Discarded = number;
 export type Failed = number;
 export type InFlight = number;
 /**
- * Publisher ticks that re-sent an already published frame or status only
+ * Publication attempts whose encoding/serialisation failed
+ */
+export type PublicationFailures = number;
+/**
+ * Encoded publications discarded at commit because the session or publication generation became obsolete
+ */
+export type PublicationsDiscarded = number;
+/**
+ * Committed publications that re-sent an already published frame, or carried status only
  */
 export type PublicationsRepeat = number;
 /**
@@ -208,14 +216,24 @@ export type ProcessingFps = number | null;
 export type PublishFps = number | null;
 export type PublishedUnique = number;
 export type StartNs = number;
+/**
+ * Invalidation generation the content was built under
+ */
+export type PublicationGeneration = number;
+/**
+ * Commit time (engine-epoch monotonic ns)
+ */
 export type PublishedNs = number;
 /**
- * Publisher sequence number
+ * Cache commit sequence number (monotonic per engine process)
  */
 export type Seq = number;
 export type Type = "live";
 export type Error2 = string;
 export type PublishedNs1 = number;
+/**
+ * Cache commit sequence number
+ */
 export type Seq1 = number;
 export type Type1 = "error";
 /**
@@ -497,6 +515,7 @@ export interface LiveMessage {
   freshness: Freshness;
   images: Images;
   performance: PerformanceSnapshot;
+  publication_generation: PublicationGeneration;
   published_ns: PublishedNs;
   seq: Seq;
   status: EngineStatus;
@@ -555,6 +574,8 @@ export interface SessionAccounting {
   discarded_by_reason: DiscardedByReason;
   failed: Failed;
   in_flight: InFlight;
+  publication_failures: PublicationFailures;
+  publications_discarded: PublicationsDiscarded;
   publications_repeat: PublicationsRepeat;
   publications_unique: PublicationsUnique;
   queued: Queued;

@@ -4,7 +4,7 @@ A local-first, browser-based engineering simulator for McMaster MED-T's Sensory 
 
 ![Live workspace](docs/images/phase2-live-workspace.jpg)
 
-## Status: Phase 2.1 (review remediation), awaiting independent re-review
+## Status: Phase 2.2 (retirement and publication integrity), awaiting independent re-review
 
 | Area | State |
 |---|---|
@@ -33,7 +33,8 @@ Then open http://127.0.0.1:8765. Repository visibility: **public** (see [PROVENA
 
 | | |
 |---|---|
-| Start here | [Phase 2.1 handoff](docs/phase-02.1-handoff.md) · [Review remediation](docs/phase-02-review-remediation.md) · [Phase 2.1 acceptance](docs/phase-02.1-acceptance-criteria.md) · [Setup](docs/setup.md) |
+| Start here | [Phase 2.2 handoff](docs/phase-02.2-handoff.md) · [Phase 2.2 acceptance](docs/phase-02.2-acceptance-criteria.md) |
+| Phase 2.1 | [Phase 2.1 handoff](docs/phase-02.1-handoff.md) · [Review remediation](docs/phase-02-review-remediation.md) · [Phase 2.1 acceptance](docs/phase-02.1-acceptance-criteria.md) · [Setup](docs/setup.md) |
 | Phase 2 | [Phase 2 handoff](docs/phase-02-handoff.md) · [Phase 2 acceptance](docs/phase-02-acceptance-criteria.md) |
 | Architecture | [Architecture](docs/architecture.md) · [System contracts](docs/system-contracts.md) · [ADRs](docs/adr/) · [Combined-pipeline integration](docs/combined-pipeline-integration.md) |
 | Evidence | [Repository audit](docs/repository-audit.md) · [Binary protocol](docs/binary-protocol.md) · [Provenance](PROVENANCE.md) |

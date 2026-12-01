@@ -49,6 +49,12 @@ Partially resolved: API-02, COMP-01. Deferred: FW-01 to Phase 3.
 
 ---
 
+## Phase 2.2: Retirement and publication integrity (**complete, awaiting re-review**)
+
+RT-01A, PUB-01 and PERF-01A closed with deterministic tests, plus RT-01B, CV-03, UI-01, PERF-01B and API-02 remainders. See `phase-02.2-handoff.md`.
+
+---
+
 ## Phase 3: Production binary communication and firmware simulation
 
 - **Objective:** run real V1 packets through a virtual UART into the **real** V1 firmware, compiled natively, with a packet inspector.

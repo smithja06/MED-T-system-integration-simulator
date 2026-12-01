@@ -198,24 +198,24 @@ def test_unique_publications_by_session_and_frame(engine):
     s = engine.session
     u0 = s.publications_unique
     for _ in range(5):
-        m = engine.build_message()
-        assert m.freshness == "paused"
+        m = engine.publish_once()
+        assert m["freshness"] == "paused"
     assert s.publications_unique <= u0 + 1 and s.publications_repeat >= 4
     engine.restart()  # new session: frame ids restart at 0, publications are counted again
     assert engine.state == "paused"  # restart preserves the paused state
     engine.resume()
     assert wait_for(lambda: engine.session.completed >= 1, 5)
-    engine.build_message()
+    engine.publish_once()
     assert engine.session.publications_unique >= 1
 
 
 def test_publisher_error_envelope(engine, monkeypatch):
     import json
 
-    def boom():
+    def boom(*a):
         raise RuntimeError("secret internal detail")
 
-    monkeypatch.setattr(engine, "build_message", boom)
+    monkeypatch.setattr(engine, "_snapshot", boom)
     assert wait_for(lambda: json.loads(engine.latest_message()[1] or "{}").get("type") == "error", 3)
     m = json.loads(engine.latest_message()[1])
     assert m["error"] == "publisher failed (RuntimeError)" and "secret" not in m["error"]

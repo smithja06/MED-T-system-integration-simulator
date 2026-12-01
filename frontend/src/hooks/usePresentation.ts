@@ -57,7 +57,14 @@ export function usePresentation(message: LiveMessage | null, decoder: ImageDecod
       setPresented(null);
       return;
     }
-    if (key === lastKey.current) return; // same frame re-sent (status-only repeat)
+    if (key === lastKey.current) {
+      // Same frame identity, possibly new status/freshness (e.g. video EOF: live -> historical, or pause).
+      // Apply it without re-decoding. Only if the presented frame IS this frame (never relabel an older one).
+      setPresented((p) => (p && p.key === key && (p.message.freshness !== message.freshness || p.message.status.state !== message.status.state)
+        ? { ...p, message: { ...p.message, freshness: message.freshness, status: message.status } }
+        : p));
+      return;
+    }
     lastKey.current = key;
     const seq = ++arrival.current;
     const imgs = message.images ?? {};

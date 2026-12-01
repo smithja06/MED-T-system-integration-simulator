@@ -68,6 +68,7 @@ function withFrame(m: LiveMessage, frameId: number, session = m.features!.sessio
   c.features!.frame_id = frameId;
   c.features!.session_id = session;
   c.status.session_id = session;
+  c.performance.session_id = session;
   c.images = { original: `img-${session}-${frameId}`, gray: `g-${frameId}`, edges: `e-${frameId}` };
   return c;
 }
@@ -251,6 +252,45 @@ describe("usePresentation (UI-01)", () => {
   });
 });
 
+describe("Phase 2.2: publication identity and status-only freshness", () => {
+  it("applies a status-only freshness change for the same frame without re-decoding (UI-01 remainder)", async () => {
+    let decodes = 0;
+    const counting: ImageDecoder = async () => { decodes++; return ({}) as CanvasImageSource; };
+    const m1 = withFrame(live, 7);
+    m1.freshness = "live";
+    const { result, rerender } = renderHook(({ m }) => usePresentation(m, counting), { initialProps: { m: m1 } });
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    expect(result.current.presented?.message.freshness).toBe("live");
+    const n = decodes;
+    const ended = structuredClone(m1);
+    ended.freshness = "historical";
+    ended.status.state = "ended";
+    rerender({ m: ended });
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    expect(result.current.presented?.message.freshness).toBe("historical");
+    expect(result.current.presented?.message.status.state).toBe("ended");
+    expect(decodes).toBe(n); // no re-decode for unchanged pixels
+  });
+
+  it("drops obsolete (lower seq) and cross-session messages", () => {
+    const sockets: any[] = [];
+    const factory = (url: string) => { const ws: any = { url, close: vi.fn() }; sockets.push(ws); return ws as WebSocket; };
+    const { result } = renderHook(() => useLiveStream("ws://x/ws/live", factory));
+    act(() => sockets[0].onopen());
+    const m10 = structuredClone(live); m10.seq = 10;
+    const m9 = withFrame(live, 999); m9.seq = 9;
+    act(() => sockets[0].onmessage({ data: JSON.stringify(m10) }));
+    act(() => sockets[0].onmessage({ data: JSON.stringify(m9) })); // delayed obsolete message
+    expect(result.current.message?.seq).toBe(10);
+    const mixed = withFrame(live, 5, "other-session"); mixed.seq = 11; mixed.status.session_id = "current-session";
+    act(() => sockets[0].onmessage({ data: JSON.stringify(mixed) }));
+    expect(result.current.message?.seq).toBe(10);
+    const restarted = structuredClone(live); restarted.seq = 1; restarted.status.epoch_wall_time = live.status.epoch_wall_time + 100;
+    act(() => sockets[0].onmessage({ data: JSON.stringify(restarted) })); // backend restart: new epoch accepted
+    expect(result.current.message?.seq).toBe(1);
+  });
+});
+
 describe("canonical vs display coordinates (CV-01)", () => {
   it("maps clicks and vectors through the mirror transform without changing patch ids", () => {
     const f = live.features!;
@@ -284,7 +324,7 @@ describe("useLiveStream", () => {
     act(() => sockets[0].onmessage({ data: JSON.stringify({ type: "error", seq: 3, published_ns: 1, error: "publisher failed (X)" }) }));
     expect(result.current.publisherError?.error).toBe("publisher failed (X)");
     expect(result.current.message?.features?.frame_id).toBe(live.features!.frame_id);
-    act(() => sockets[0].onmessage({ data: JSON.stringify(live) }));
+    act(() => sockets[0].onmessage({ data: JSON.stringify({ ...live, seq: live.seq + 5 }) })); // newer commit
     expect(result.current.publisherError).toBeNull();
     act(() => sockets[0].onclose());
     expect(result.current.connection).toBe("closed");

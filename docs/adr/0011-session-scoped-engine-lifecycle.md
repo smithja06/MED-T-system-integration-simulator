@@ -42,4 +42,9 @@ Workers and lifecycle code shared engine-wide fields across several lock scopes.
 | pause, resume | same |
 | config change without source change | same |
 
+**Phase 2.2 amendment (RT-01A, RT-01B).**
+- A Stop timeout leaves the session current in `retiring`, not orphaned. Stop keeps raising `StopTimeout` until all workers have exited. The last worker finalises the queue; the next Stop completes cleanup.
+- `_orphans` was removed. Fully stopped = workers exited, queue finalised, source closed, moved to `_last_session`, publication invalidated.
+- The applied config revision is promoted only after `apply_config` succeeds.
+
 **Phase 3 consequence.** A future firmware subprocess and virtual UART become session-owned resources, with the same bounded shutdown. The host identity `(session_id, frame_id, config_revision)` stays separate from the V1 16-bit wire frame id, which wraps.

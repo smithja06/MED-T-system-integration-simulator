@@ -23,5 +23,12 @@ def test_benchmark_runner_report_is_consistent(tmp_path):
     assert abs(tp["capture_fps"] - tp["captured"] / rep["window"]["duration_s"]) < 0.01
     assert rep["latency_ms_after_warmup"]["total"]["n"] == tp["completed"]
     assert rep["measurement_class"] == "desktop_measured" and rep["host"]["opencv"]
+    w = rep["window"]
+    assert w["end_ns"] - w["start_ns"] == round(w["duration_s"] * 1e9) or abs((w["end_ns"] - w["start_ns"]) / 1e9 - w["duration_s"]) < 1e-6
+    assert w["start_ns"] == w["session_start_ns"] + int(0.5 * 1e9)  # anchored to the logged session start
+    assert tp["published_unique"] > 0 and tp["publish_fps"] is not None
+    assert tp["published_unique"] <= a["publications_unique"]
     lines = ev.read_text().splitlines()
+    evs = [json.loads(x) for x in lines]
+    assert sum(1 for e in evs if e["ev"] == "published" and w["start_ns"] < e["t_ns"] <= w["end_ns"]) == tp["published_unique"]
     assert any(json.loads(x)["ev"] == "completed" for x in lines)
