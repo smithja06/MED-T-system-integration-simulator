@@ -294,6 +294,12 @@ class CommsEngine:
                 else:
                     base[k] = v
             base["revision"] = self._requested.revision + 1
+            # TD-03: a profile change discards a retained manual array of the wrong size unless the patch supplies
+            # one or the resulting pattern is manual (then validation reports the mismatch explicitly).
+            ms = base.get("manual_states")
+            if ("profile" in patch and "manual_states" not in patch and base.get("pattern") != "manual"
+                    and ms is not None and len(ms) != patch_count(base["profile"])):
+                base["manual_states"] = None
             new = CommsConfig.model_validate(base)
             s = self._session
             if s is not None and s.state == "running":

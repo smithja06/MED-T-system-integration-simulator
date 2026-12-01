@@ -382,3 +382,13 @@ def test_api_advance_and_busy_mapping():
     finally:
         c.shutdown()
         e.shutdown()
+
+
+def test_td03_profile_switch_drops_incompatible_retained_manual_states(ce):
+    ce.update_config({"profile": "experimental24", "pattern": "manual", "manual_states": [0] * 24})
+    ce.update_config({"pattern": "sequential"})
+    new = ce.update_config({"profile": "legacy16"})  # previously 422: "legacy16 needs exactly 16 states, got 24"
+    assert new.profile == "legacy16" and new.manual_states is None
+    ce.update_config({"profile": "experimental24", "pattern": "manual", "manual_states": [0] * 24})
+    with pytest.raises(Exception, match="16 states"):
+        ce.update_config({"profile": "legacy16"})  # manual pattern: the mismatch stays explicit

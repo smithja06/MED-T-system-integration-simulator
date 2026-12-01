@@ -101,3 +101,71 @@ test("session replacement: old session's packets and output never appear as curr
   await expect(page.getByTestId("pkt-ids")).toContainText("0 / 0");
   await page.getByRole("button", { name: "Stop comms" }).click();
 });
+
+test("B-04 Chromium: historical 24-patch dims survive a profile switch; old session never shown under the new one", async ({ page }) => {
+  const native = (await api(page, "GET", "/api/comms/status")).json.native;
+  test.skip(!native.available, `native firmware host unavailable: ${native.reason}`);
+  await api(page, "PATCH", "/api/comms/config", { profile: "experimental24", pattern: "sequential" });
+  await expect(page.getByTestId("manual-grid").locator(".cell")).toHaveCount(24);
+  await page.getByRole("button", { name: "Start comms" }).click();
+  await page.getByRole("button", { name: "Send packet" }).click();
+  await page.getByRole("button", { name: "Send packet" }).click();
+  await page.getByTestId("pkt-row-0").click();
+  const inspector = page.getByTestId("packet-inspector");
+  await expect(inspector).toHaveAttribute("data-seq", "0");
+  const oldSession = (await inspector.getAttribute("data-session"))!;
+  await expect(page.getByTestId("tx-grid").locator(".cell")).toHaveCount(24);
+  await page.getByRole("button", { name: "Stop comms" }).click();
+  await expect(page.getByTestId("comms-state")).toHaveText("idle");
+  await page.getByLabel("Receiver profile").selectOption("legacy16");
+  await expect(page.getByTestId("manual-grid").locator(".cell")).toHaveCount(16);
+  await expect(inspector).toHaveAttribute("data-session", oldSession);
+  await expect(page.getByTestId("tx-grid").locator(".cell")).toHaveCount(24);
+  await expect(page.getByTestId("rx-grid").locator(".cell")).toHaveCount(24);
+  await expect(page.getByTestId("tx-grid")).toHaveAttribute("data-rows", "6");
+  await expect(page.getByTestId("pkt-header")).toContainText("count 24");
+  await expect(page.getByTestId("pkt-historical")).toBeVisible();
+  // record every DOM state from here on: (current session, inspector session)
+  await page.evaluate(() => {
+    const w = window as unknown as { __obs: { cur: string | null; insp: string | null }[] };
+    w.__obs = [];
+    const snap = () => w.__obs.push({
+      cur: document.querySelector('[data-testid="comms-session"]')?.getAttribute("data-session") ?? null,
+      insp: document.querySelector('[data-testid="packet-inspector"]')?.getAttribute("data-session") ?? null,
+    });
+    new MutationObserver(snap).observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+  });
+  await page.getByRole("button", { name: "Start comms" }).click();
+  await expect(page.getByTestId("comms-session")).not.toHaveAttribute("data-session", oldSession);
+  const newSession = (await page.getByTestId("comms-session").getAttribute("data-session"))!;
+  await expect(page.getByTestId("packet-inspector")).toContainText("No packet yet.");
+  await page.getByRole("button", { name: "Send packet" }).click();
+  await expect(inspector).toHaveAttribute("data-session", newSession);
+  await expect(page.getByTestId("tx-grid").locator(".cell")).toHaveCount(16);
+  await expect(page.getByTestId("pkt-current")).toBeVisible();
+  const obs = await page.evaluate(() => (window as unknown as { __obs: { cur: string | null; insp: string | null }[] }).__obs);
+  expect(obs.length).toBeGreaterThan(0);
+  const leaked = obs.filter((o) => o.cur === newSession && o.insp === oldSession);
+  expect(leaked).toEqual([]);
+  await page.getByRole("button", { name: "Stop comms" }).click();
+});
+
+test("B-02 Chromium: a 1 s delayed packet stays pending until virtual delivery", async ({ page }) => {
+  await api(page, "PATCH", "/api/comms/config", { profile: "experimental24", pattern: "fill", state: 10, uart: { delivery_delay_us: 1000000 } });
+  await expect(page.getByTestId("manual-grid").locator(".cell")).toHaveCount(24);
+  await page.getByRole("button", { name: "Start comms" }).click();
+  await page.getByRole("button", { name: "Send packet" }).click();
+  await expect(page.getByTestId("pkt-result")).toHaveText("pending (queued)");
+  await expect(page.getByTestId("receiver-output")).toContainText("0 frames applied");
+  const advance = page.getByRole("button", { name: "Advance 1 period" });
+  for (let i = 0; i < 19; i++) await advance.click();
+  await expect(page.getByTestId("comms-session")).toContainText("virtual t 1000.0 ms");
+  await expect(page.getByTestId("pkt-result")).toHaveText("pending (queued)");
+  await expect(page.getByTestId("receiver-output")).toContainText("0 frames applied");
+  await advance.click();
+  await expect(page.getByTestId("pkt-result")).toHaveText("accepted");
+  await expect(page.getByTestId("pkt-stage")).toContainText("delivered 1001650 µs");
+  await expect(page.getByTestId("receiver-output")).toContainText("1 frames applied");
+  await page.getByRole("button", { name: "Stop comms" }).click();
+  await api(page, "PATCH", "/api/comms/config", { uart: { delivery_delay_us: 0 } });
+});

@@ -98,5 +98,6 @@ export const api = {
   commsControl: (action: "start" | "stop") => request<unknown>("POST", `/api/comms/${action}`),
   commsContinuous: (on: boolean) => request<unknown>("POST", `/api/comms/continuous?on=${on}`),
   commsSend: () => request<PacketRecord>("POST", "/api/comms/send"),
+  commsAdvance: () => request<{ session_id: string; vt_us: number }>("POST", "/api/comms/advance"),
   commsPacket: (sessionId: string, seq: number) => request<PacketRecord>("GET", `/api/comms/packets/${encodeURIComponent(sessionId)}/${seq}`),
 };
