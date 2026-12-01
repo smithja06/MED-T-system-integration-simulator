@@ -210,3 +210,77 @@ def test_experimental_receiver_crc_cobs_and_overflow():
     assert rx.deliver(bytes(w), 0)[0].reason.startswith("crc")
     assert rx.deliver(bytes([0x22] * 40) + b"\x00", 0)[0].reason.startswith("overflow")
     assert rx.deliver(v1.build_packet(2, [10] * 24), 0)[0].accepted
+
+
+# ------------------------------------------------------------------ Phase 3.1 B-01: exact UART byte boundaries
+def _u(baud=1200, fifo=23, **kw):
+    return VirtualUart(UartConfig(baud=baud, fifo_bytes=fifo, **kw))
+
+
+def test_b01_exact_boundary_reproduction_1200_baud():
+    u = _u()
+    u.enqueue(0, bytes(range(1, 20)), 0)
+    assert u.fifo_occupancy(125_000) == 4  # exactly 15 bytes on the wire (15 * 8333.33.. us)
+    r = u.enqueue(1, bytes(range(1, 20)), 125_000)
+    assert not r.overflow and u.fifo_occupancy(125_000) == 23  # 4 + 19 fits exactly
+
+
+def test_b01_one_microsecond_before_and_after_boundary():
+    u = _u()
+    u.enqueue(0, bytes(19), 0)
+    assert u.fifo_occupancy(124_999) == 5  # byte 15 not finished yet (partial byte)
+    assert u.enqueue(1, bytes(19), 124_999).overflow  # 5 + 19 = 24 > 23: genuinely full, drop-newest
+    assert u.fifo_occupancy(125_000) == 4
+    assert u.fifo_occupancy(125_001) == 4
+    assert not u.enqueue(2, bytes(19), 125_001).overflow
+
+
+def test_b01_exact_capacity_and_one_byte_beyond():
+    u = _u(fifo=38)
+    assert not u.enqueue(0, bytes(19), 0).overflow
+    assert not u.enqueue(1, bytes(19), 0).overflow  # 38 == capacity
+    r = u.enqueue(2, bytes(1), 0)
+    assert r.overflow and r.fault == "overflow"  # one byte beyond
+    assert u.fifo_occupancy(0) == 38  # queue unchanged by the rejected frame
+
+
+def test_b01_partial_byte_progress_is_floor_exact():
+    u = _u(baud=9600)  # 10 bits -> 1041.666.. us per byte
+    u.enqueue(0, bytes(19), 0)
+    for k in range(1, 20):
+        boundary_q = k * 10_000_000  # quanta
+        exact_us, rem = divmod(boundary_q, 9600)
+        at = exact_us + (1 if rem else 0)  # first integer us at/after the boundary
+        assert u.fifo_occupancy(at - 1) == 19 - (k - 1)
+        assert u.fifo_occupancy(at) == 19 - k
+
+
+@pytest.mark.parametrize("baud", [1200, 2400, 9600, 19200, 57600, 115200, 230400, 921600, 1_000_000, 2_000_000])
+def test_b01_consecutive_packets_at_many_baud_rates(baud):
+    u = _u(baud=baud, fifo=19 * 3)
+    recs = [u.enqueue(i, bytes(19), 0) for i in range(3)]
+    assert not any(r.overflow for r in recs)
+    for a, b in zip(recs, recs[1:]):
+        assert b.start_q == a.end_q  # back-to-back, exact
+    end = recs[-1].end_us_ceil
+    assert u.fifo_occupancy(end - 1) >= 1 and u.fifo_occupancy(end) == 0
+    arrivals = u.advance(end)
+    assert len(arrivals) == 57 and [a.packet_seq for a in arrivals] == [0] * 19 + [1] * 19 + [2] * 19
+    assert all(a.at_us <= end for a in arrivals) and all(x.at_q < y.at_q for x, y in zip(arrivals, arrivals[1:]))
+
+
+def test_b01_nominal_serialization_duration_preserved():
+    u = VirtualUart(UartConfig())
+    a = u.enqueue(0, bytes(15), 0)
+    b = u.enqueue(1, bytes(19), 0)
+    assert a.end_us == pytest.approx(1302.0833, abs=1e-3) and b.end_us - b.start_us == pytest.approx(1649.3056, abs=1e-3)
+    assert a.end_q == 15 * 10_000_000 and a.end_us_ceil == 1303
+
+
+def test_b01_advance_delivers_only_arrived_bytes_once():
+    u = _u()
+    u.enqueue(0, bytes(range(1, 20)), 0)
+    first = u.advance(124_999)
+    assert len(first) == 14 and u.advance(124_999) == []
+    nxt = u.advance(125_000)
+    assert [a.index for a in nxt] == [14] and nxt[0].at_us == 125_000

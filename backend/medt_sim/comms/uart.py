@@ -5,12 +5,23 @@ byte by byte at ``bits_per_byte * 1e6 / baud`` microseconds per byte (8N1: 10 bi
 so 15 B = 1302.1 us and 19 B = 1649.3 us). These are modelled wire durations, not measured ESP32 or physical UART
 timings.
 
+Exact arithmetic (Phase 3.1, B-01): all wire times are kept as INTEGERS in "quanta" of 1/baud microseconds
+(1 us = ``baud`` quanta). One byte lasts exactly ``bits_per_byte * 1_000_000`` quanta, so byte boundaries at any
+supported baud rate are exact integer comparisons: no floating-point progress, no epsilon. Byte i (0-based) of a
+frame that starts at quantum S has fully arrived at S + (i+1)*byte_q. Float microsecond values are derived for
+display only.
+
 Faults (seeded, reproducible; applied per frame at enqueue):
   drop      the whole frame never reaches the wire
   corrupt   one random bit of one random byte is flipped (may hit the 0x00 delimiter)
   truncate  the frame is cut at a random point (delimiter lost: a real "stuck mid-frame" case)
-Bounded FIFO: frames waiting for the wire may occupy at most ``fifo_bytes``. A frame that does not fit is rejected
-whole ("overflow"), and the queue is unchanged (explicit drop-newest policy).
+Bounded FIFO: frames waiting for or on the wire may occupy at most ``fifo_bytes`` (bytes not yet fully
+transmitted). A frame that does not fit is rejected whole ("overflow"), and the queue is unchanged (drop-newest).
+Delivery delay: extra latency before a frame's first bit; the frame waits in the FIFO meanwhile.
+
+Delivery (Phase 3.1, B-02): ``enqueue`` only SCHEDULES a frame. Bytes reach a receiver exclusively through
+``advance(horizon_us)``, which returns, in wire order, the bytes whose arrival time is <= the horizon and that have
+not been returned before. A receiver can therefore never see a byte before its scheduled arrival.
 """
 from __future__ import annotations
 
@@ -41,7 +52,17 @@ class UartConfig(BaseModel):
 
     @property
     def byte_us(self) -> float:
+        """Display value only. Exact arithmetic uses ``byte_q`` quanta."""
         return self.bits_per_byte * 1e6 / self.baud
+
+    @property
+    def byte_q(self) -> int:
+        """Exact byte duration in quanta of 1/baud microseconds."""
+        return self.bits_per_byte * 1_000_000
+
+
+def ceil_div(a: int, b: int) -> int:
+    return -(-a // b)
 
 
 @dataclass
@@ -51,37 +72,75 @@ class TxRecord:
     wire: bytes  # bytes as transmitted (after faults)
     fault: Optional[str]
     fault_detail: Optional[str]
-    start_us: Optional[float] = None  # first bit on the wire
-    end_us: Optional[float] = None  # last byte received
+    baud: int = 1
+    start_q: Optional[int] = None  # first bit on the wire (quanta)
+    end_q: Optional[int] = None  # last byte fully arrived (quanta)
     dropped: bool = False
     overflow: bool = False
+    delivered: int = 0  # bytes already handed to the receiver by advance()
+
+    @property
+    def start_us(self) -> Optional[float]:
+        return None if self.start_q is None else self.start_q / self.baud
+
+    @property
+    def end_us(self) -> Optional[float]:
+        return None if self.end_q is None else self.end_q / self.baud
+
+    @property
+    def end_us_ceil(self) -> Optional[int]:
+        """First integer microsecond at which the whole frame has arrived."""
+        return None if self.end_q is None else ceil_div(self.end_q, self.baud)
+
+
+@dataclass(frozen=True)
+class Arrival:
+    """One byte that has fully arrived at the receiver."""
+    packet_seq: int
+    index: int  # byte index within its frame
+    last: bool  # last byte of its (possibly truncated) frame
+    value: int
+    at_q: int  # exact arrival (quanta)
+    at_us: int  # first integer microsecond at which the byte is readable (ceil)
 
 
 @dataclass
 class VirtualUart:
     cfg: UartConfig
     _rng: random.Random = field(init=False)
-    _fifo: deque = field(default_factory=deque)  # TxRecords not yet fully on the wire
-    _wire_free_us: float = 0.0
-    bytes_sent: int = 0
+    _fifo: deque = field(default_factory=deque)  # TxRecords not yet fully delivered
+    _wire_free_q: int = 0
+    bytes_sent: int = 0  # bytes scheduled on the wire (accepted into the FIFO)
     frames_sent: int = 0
+    bytes_delivered: int = 0
+    frames_delivered: int = 0
     counts: dict = field(default_factory=lambda: {"dropped": 0, "corrupted": 0, "truncated": 0, "overflow": 0})
 
     def __post_init__(self):
         self._rng = random.Random(self.cfg.seed)
 
-    def fifo_occupancy(self, now_us: float) -> int:
+    # ----------------------------------------------------------------- exact progress
+    def _sent_bytes(self, r: TxRecord, now_us: int) -> int:
+        """Bytes of ``r`` fully on the wire at integer time ``now_us`` (exact)."""
+        if r.start_q is None:
+            return 0
+        now_q = int(now_us) * self.cfg.baud
+        if now_q <= r.start_q:
+            return 0
+        return min(len(r.wire), (now_q - r.start_q) // self.cfg.byte_q)
+
+    def fifo_occupancy(self, now_us: int) -> int:
+        """Bytes accepted into the FIFO and not yet fully transmitted at ``now_us``."""
         return sum(len(r.wire) - self._sent_bytes(r, now_us) for r in self._fifo)
 
-    def _sent_bytes(self, r: TxRecord, now_us: float) -> int:
-        if r.start_us is None or now_us <= r.start_us:
-            return 0
-        return min(len(r.wire), int((now_us - r.start_us) / self.cfg.byte_us))
+    def pending(self) -> list[TxRecord]:
+        return list(self._fifo)
 
+    # ----------------------------------------------------------------- schedule
     def enqueue(self, packet_seq: int, wire: bytes, now_us: int) -> TxRecord:
-        """Schedule a frame. Returns its record (with fault metadata and virtual wire times)."""
-        self._fifo = deque(r for r in self._fifo if r.end_us is None or r.end_us > now_us)
-        rec = TxRecord(packet_seq, now_us, wire, None, None)
+        """Schedule a frame. Returns its record (fault metadata and exact virtual wire times). Delivers nothing."""
+        now_us = int(now_us)
+        rec = TxRecord(packet_seq, now_us, wire, None, None, baud=self.cfg.baud)
         rng = self._rng
         if rng.random() < self.cfg.drop_probability:
             rec.fault, rec.fault_detail, rec.dropped = "drop", "frame dropped before the wire", True
@@ -105,11 +164,31 @@ class VirtualUart:
             rec.fault_detail = f"FIFO full ({self.cfg.fifo_bytes} B): frame rejected"
             self.counts["overflow"] += 1
             return rec
-        start = max(float(now_us + self.cfg.delivery_delay_us), self._wire_free_us)
-        rec.start_us = start
-        rec.end_us = start + len(rec.wire) * self.cfg.byte_us
-        self._wire_free_us = rec.end_us
+        start = max((now_us + self.cfg.delivery_delay_us) * self.cfg.baud, self._wire_free_q)
+        rec.start_q = start
+        rec.end_q = start + len(rec.wire) * self.cfg.byte_q
+        self._wire_free_q = rec.end_q
         self._fifo.append(rec)
         self.bytes_sent += len(rec.wire)
         self.frames_sent += 1
         return rec
+
+    # ----------------------------------------------------------------- deliver
+    def advance(self, horizon_us: int) -> list[Arrival]:
+        """Return (once) every byte whose exact arrival time is <= ``horizon_us``, in wire order."""
+        out: list[Arrival] = []
+        bq, baud = self.cfg.byte_q, self.cfg.baud
+        while self._fifo:
+            r = self._fifo[0]
+            upto = self._sent_bytes(r, horizon_us)
+            n = len(r.wire)
+            for i in range(r.delivered, upto):
+                at_q = r.start_q + (i + 1) * bq
+                out.append(Arrival(r.packet_seq, i, i == n - 1, r.wire[i], at_q, ceil_div(at_q, baud)))
+            self.bytes_delivered += upto - r.delivered
+            r.delivered = upto
+            if upto < n:
+                break  # later frames start after this one ends (back-to-back ordering)
+            self._fifo.popleft()
+            self.frames_delivered += 1
+        return out
