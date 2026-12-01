@@ -17,7 +17,11 @@ export interface PacketSummary {
   vt_enqueue_us: number;
   wire_bytes: number;
   receiver_profile: CommsProfile;
-  result: string;
+  patch_count: number;
+  /** queued | transmitting | delivered | decoded | applied | dropped | overflow | abandoned | failed */
+  stage: string;
+  /** null while the packet is still in flight / awaiting the receiver */
+  result: string | null;
   fault: string | null;
   reason: string | null;
   reason_basis: string | null;
@@ -27,7 +31,6 @@ export interface PacketRecord extends PacketSummary {
   config_revision: number;
   source_type: string;
   source_frame: unknown | null;
-  patch_count: number;
   states: number[];
   raw_hex: string;
   packed_hex: string;
@@ -35,18 +38,26 @@ export interface PacketRecord extends PacketSummary {
   wire_hex: string;
   transmitted_hex: string;
   serialization_us: number;
+  delivery_delay_us: number;
+  /** scheduled wire times (virtual, exact) */
   vt_tx_start_us: number | null;
   vt_rx_complete_us: number | null;
+  /** actual events (virtual): last byte handed to the receiver, decode, application */
+  vt_delivered_us: number | null;
+  vt_receiver_us: number | null;
+  receiver_time_basis: "exact_delimiter_arrival" | "firmware_consumed_by_window_end" | null;
+  vt_applied_us: number | null;
+  applied: boolean | null;
   host_enqueue_ns: number;
   fault_detail: string | null;
   decoded_frame_id: number | null;
   decoded_states: number[] | null;
-  output_vt_us: number | null;
   ipc_ms: number | null;
 }
 
 export interface NativeOutput {
-  packet_seq: number;
+  vt_us: number;
+  last_applied_seq: number | null;
   depth: number[];
   blink: number[];
   led_on: number[];
@@ -62,7 +73,8 @@ export interface NativeOutput {
 }
 
 export interface ExperimentalOutput {
-  packet_seq: number;
+  vt_us: number;
+  last_applied_seq: number | null;
   states: number[];
   rows: number;
   cols: number;
@@ -83,10 +95,14 @@ export interface CommsMessage {
   native: { available: boolean; reason: string | null; label: string };
   labels: Record<CommsProfile, string>;
   session: null | {
-    id: string; config: CommsConfig; continuous: boolean; vt_us: number; packet_seq_next: number; wire_id_next: number;
+    id: string; config: CommsConfig; continuous: boolean; workers: { id: number; state: string; alive: boolean }[];
+    vt_us: number; ticks: number; packet_seq_next: number; wire_id_next: number;
     rows: number; cols: number; label: string;
   };
   counts?: Record<string, number>;
+  in_flight?: number;
+  awaiting_receiver?: number;
+  last_applied_seq?: number | null;
   uart_faults?: Record<string, number>;
   fifo_bytes?: number;
   fifo_capacity?: number;

@@ -26,13 +26,13 @@
   "reason": null,
   "label": "Production ESP32 LED firmware (unchanged sketch, native build, mock HAL) \u2014 16 patches only"
  },
- "epoch_wall_time": 1796097358.7026987,
+ "epoch_wall_time": 1796099822.5864644,
  "labels": {
   "legacy16": "Production ESP32 LED firmware (unchanged sketch, native build, mock HAL) \u2014 16 patches only",
   "experimental24": "Experimental 24-patch compatibility receiver \u2014 not production ESP32-S3 firmware"
  },
  "session": {
-  "id": "eb415f31ad6444dc904d9589031d8c58",
+  "id": "0c796a3ad4794c72bc18d59352056a77",
   "config": {
    "revision": 0,
    "profile": "legacy16",
@@ -56,7 +56,9 @@
    }
   },
   "continuous": false,
+  "workers": [],
   "vt_us": 150000,
+  "ticks": 3,
   "packet_seq_next": 3,
   "wire_id_next": 3,
   "rows": 4,
@@ -67,14 +69,22 @@
  "error": null,
  "counts": {
   "generated": 3,
-  "transmitted": 3,
+  "enqueued": 3,
   "dropped": 0,
   "overflow": 0,
+  "bytes_enqueued": 45,
+  "delivered": 3,
+  "bytes_delivered": 45,
   "accepted": 3,
   "rejected": 0,
   "incomplete": 0,
-  "bytes": 45
+  "applied": 3,
+  "not_observed": 0,
+  "failed": 0,
+  "abandoned": 0
  },
+ "in_flight": 0,
+ "awaiting_receiver": 0,
  "uart_faults": {
   "dropped": 0,
   "corrupted": 0,
@@ -83,19 +93,21 @@
  },
  "fifo_bytes": 0,
  "fifo_capacity": 256,
- "tx_rate_hz_host": 2615.747,
+ "tx_rate_hz_host": 1190.264,
  "rate_window_s": 2.0,
  "native_host": {
   "alive": true,
   "failed": null,
   "requests": 6,
   "exit": null,
-  "ipc_ms_p50": 0.12490013614296913,
-  "ipc_ms_p95": 0.18230010755360126
+  "ipc_ms_p50": 0.2500999253243208,
+  "ipc_ms_p95": 0.36019994877278805
  },
  "last_accepted_seq": 2,
+ "last_applied_seq": 2,
  "output": {
-  "packet_seq": 2,
+  "vt_us": 150000,
+  "last_applied_seq": 2,
   "depth": [
    100,
    25,
@@ -263,39 +275,45 @@
  },
  "packets": [
   {
-   "session_id": "eb415f31ad6444dc904d9589031d8c58",
+   "session_id": "0c796a3ad4794c72bc18d59352056a77",
    "packet_seq": 2,
    "wire_frame_id": 2,
    "command_id": 2,
    "vt_enqueue_us": 100000,
    "wire_bytes": 15,
    "receiver_profile": "legacy16",
+   "patch_count": 16,
+   "stage": "applied",
    "result": "accepted",
    "fault": null,
    "reason": null,
    "reason_basis": "firmware_observed"
   },
   {
-   "session_id": "eb415f31ad6444dc904d9589031d8c58",
+   "session_id": "0c796a3ad4794c72bc18d59352056a77",
    "packet_seq": 1,
    "wire_frame_id": 1,
    "command_id": 1,
    "vt_enqueue_us": 50000,
    "wire_bytes": 15,
    "receiver_profile": "legacy16",
+   "patch_count": 16,
+   "stage": "applied",
    "result": "accepted",
    "fault": null,
    "reason": null,
    "reason_basis": "firmware_observed"
   },
   {
-   "session_id": "eb415f31ad6444dc904d9589031d8c58",
+   "session_id": "0c796a3ad4794c72bc18d59352056a77",
    "packet_seq": 0,
    "wire_frame_id": 0,
    "command_id": 0,
    "vt_enqueue_us": 0,
    "wire_bytes": 15,
    "receiver_profile": "legacy16",
+   "patch_count": 16,
+   "stage": "applied",
    "result": "accepted",
    "fault": null,
    "reason": null,

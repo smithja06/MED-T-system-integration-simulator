@@ -131,6 +131,14 @@ class NativeFirmwareHost:
             return {"ok": True, "queued": 0}
         return self.request(f"RX {int(t0_us)} {byte_us:.6f} {data.hex()}")
 
+    def rx_at(self, data: bytes, arrivals_us: list[int]) -> dict:
+        """Queue bytes with explicit integer arrival times (exact; computed by the virtual UART)."""
+        if not data:
+            return {"ok": True, "queued": 0}
+        if len(arrivals_us) != len(data):
+            raise ValueError("one arrival time per byte")
+        return self.request(f"RXV {data.hex()} " + " ".join(str(int(t)) for t in arrivals_us))
+
     def run(self, until_us: int) -> dict:
         return self.request(f"RUN {int(until_us)}")
 

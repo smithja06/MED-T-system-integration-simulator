@@ -1,21 +1,41 @@
-"""Session-owned communications runtime (SIMULATOR-SPECIFIC). Phase 3.
+"""Session-owned communications runtime (SIMULATOR-SPECIFIC). Phase 3, remediated in Phase 3.1.
 
 ``CommsEngine`` runs one ``CommsSession`` at a time, independent of the vision engine (no camera is needed).
 It follows the established contracts (ADR-0011/0013, Phase 2.2/2.3):
-  * a lifecycle lock (start / stop / config / shutdown) that workers never take;
-  * every Start creates a fresh session (uuid4) that OWNS its state source, virtual UART, receiver and, for the
-    legacy profile, its native firmware subprocess; nothing is inherited by a later session;
-  * Stop: signal -> bounded join -> terminate the subprocess (QUIT, terminate, kill) -> bounded re-join. If the
-    worker is still alive the session stays current in ``retiring`` and Stop raises ``CommsStopTimeout``;
+  * a lifecycle lock (start / stop / config / continuous / shutdown) that workers never take;
+  * every Start creates a fresh session (uuid4) that OWNS its state source, virtual UART, receiver, continuous
+    transmission workers and, for the legacy profile, its native firmware subprocess; nothing is inherited;
+  * Stop: signal -> bounded join of every worker -> terminate the subprocess (QUIT, terminate, kill) -> bounded
+    re-join. If anything is still alive the session stays current in ``retiring`` and Stop raises
+    ``CommsStopTimeout``;
   * every packet record, error and published message carries its session id; the broadcast cache is written only
     through a generation + session guarded commit; lifecycle transitions invalidate it before returning.
 
 Time domains (never subtracted from each other):
-  vt_us     virtual comms timeline (UART + firmware). It advances by EXACTLY one send period per transmission
-            tick, so results are deterministic for a given config and seed.
+  vt_us     virtual comms timeline (UART + firmware). Each tick advances it by EXACTLY one send period, so results
+            are deterministic for a given config and seed.
   host_ns   host monotonic clock (perf_counter_ns) for pacing, IPC duration and rates.
-Continuous mode paces ticks against host time at ``send_hz``. Single-send mode performs one tick per request. The
-firmware only runs during ticks, so its virtual time advances one period per tick in both modes.
+
+Delivery event model (Phase 3.1, B-02). A tick covering (vt, vt + period]:
+  1. generated   the state source produces a command; the V1 frame is built        (send ticks only)
+  2. enqueued    the virtual UART schedules it (or drops it / rejects it on overflow)
+  3. the UART is advanced to the tick horizon; ONLY bytes whose exact arrival time <= horizon reach the receiver
+     -> a packet is "transmitting" once any byte has arrived and "delivered" when its last byte has arrived
+  4. decoded / accepted / rejected
+       experimental24: at the exact arrival time of the delimiter byte (Python receiver)
+       legacy16:       when the FIRMWARE has consumed the delimiter byte (fed - rx_pending after the run window);
+                       the accept/reject reason is host-inferred; the time is the firmware clock at the end of the
+                       window ("by"), which may exceed the tick horizon by part of one loop()
+  5. applied     experimental24: the receiver's state is updated at decode time
+                 legacy16: the firmware's own depth/blink arrays equal the frame's states at the end of the window
+                 (``firmware_observed``); an accepted frame overwritten by a later frame in the same window is
+                 accepted but not observable.
+Packets never reach a receiver because they were generated or enqueued; a delayed packet stays queued until its
+bytes arrive. ``advance_once`` runs a tick without generating a packet so single-send users can let time pass.
+
+Continuous workers (Phase 3.1, B-03): each worker has its own id and cancellation token. Off cancels the token and
+waits (bounded); a worker that has not exited stays owned by the session in ``retiring`` and On is refused
+(``CommsBusy``) until it exits. A cancelled token is checked under the tick lock before any packet is generated.
 """
 from __future__ import annotations
 
@@ -25,9 +45,10 @@ import threading
 import time
 import uuid
 from collections import deque
+from dataclasses import dataclass, field
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from . import v1
 from .native_host import NativeFirmwareHost, NativeHostError, find_executable
@@ -38,6 +59,7 @@ from .uart import UartConfig, VirtualUart
 log = logging.getLogger(__name__)
 HISTORY = 200
 RATE_WINDOW_S = 2.0
+INTENSITY = {0: 25, 1: 60, 2: 100}
 
 
 class CommsStopTimeout(RuntimeError):
@@ -46,6 +68,14 @@ class CommsStopTimeout(RuntimeError):
 
 class CommsUnavailable(RuntimeError):
     pass
+
+
+class CommsBusy(RuntimeError):
+    """A previous worker or tick still owns the session's transmission path."""
+
+
+class CommsCancelled(RuntimeError):
+    """The worker's token was cancelled before the tick started (no packet generated)."""
 
 
 class CommsConfig(BaseModel):
@@ -79,6 +109,26 @@ class CommsConfig(BaseModel):
 RESTART_FIELDS = {"profile", "uart"}  # changing these requires a new session (wire timing / receiver identity)
 
 
+@dataclass
+class TxWorker:
+    """One continuous-transmission worker. Owned by exactly one session; never reused."""
+    id: int
+    token: threading.Event = field(default_factory=threading.Event)
+    thread: Optional[threading.Thread] = None
+    state: str = "running"  # running | retiring | exited
+    error: Optional[str] = None
+
+    @property
+    def alive(self) -> bool:
+        return self.thread is not None and self.thread.is_alive()
+
+
+def _new_counts() -> dict:
+    return {"generated": 0, "enqueued": 0, "dropped": 0, "overflow": 0, "bytes_enqueued": 0,
+            "delivered": 0, "bytes_delivered": 0, "accepted": 0, "rejected": 0, "incomplete": 0, "applied": 0,
+            "not_observed": 0, "failed": 0, "abandoned": 0}
+
+
 class CommsSession:
     def __init__(self, cfg: CommsConfig):
         self.id = uuid.uuid4().hex
@@ -86,24 +136,32 @@ class CommsSession:
         self.state = "running"  # running | stopping | retiring | stopped | error
         self.error: Optional[str] = None
         self.lock = threading.Lock()  # session data (records, counters, snapshots)
-        self.op_lock = threading.Lock()  # serialises ticks (single sends and continuous worker)
+        self.op_lock = threading.Lock()  # serialises ticks (single sends, advances and the continuous worker)
         self.stop_evt = threading.Event()
-        self.continuous = False
-        self.worker: Optional[threading.Thread] = None
+        self.workers: list[TxWorker] = []  # every worker not yet exited (normally 0 or 1)
+        self.worker_seq = 0
         self.source = StateSource(cfg.profile, cfg.pattern, **cfg.source_params())
         self.uart = VirtualUart(cfg.uart)
         self.host: Optional[NativeFirmwareHost] = None
         self.receiver: Any = None
         self.vt_us = 0
+        self.ticks = 0
         self.packet_seq = 0
         self.wire_id = 0
         self.history: deque[dict] = deque(maxlen=HISTORY)
-        self.counts = {"generated": 0, "transmitted": 0, "dropped": 0, "overflow": 0, "accepted": 0, "rejected": 0,
-                       "incomplete": 0, "bytes": 0}
+        self.in_flight: dict[int, dict] = {}  # packet_seq -> record not yet delivered (queued / transmitting)
+        self.awaiting: list[tuple[int, int, Any]] = []  # native: (delimiter byte index, packet_seq, host verdict)
+        self.records: dict[int, dict] = {}  # packet_seq -> record still referenced by in_flight / awaiting
+        self.counts = _new_counts()
         self.tx_host_ns: deque[int] = deque(maxlen=4096)
         self.last_accepted_seq: Optional[int] = None
+        self.last_applied_seq: Optional[int] = None
         self.last_output: Optional[dict] = None
         self.started_ns = time.perf_counter_ns()
+
+    @property
+    def continuous(self) -> bool:
+        return any(w.state == "running" for w in self.workers)
 
 
 class CommsEngine:
@@ -145,7 +203,7 @@ class CommsEngine:
     # ------------------------------------------------------------------ lifecycle
     def _locked(self):
         if not self._lifecycle.acquire(timeout=10.0):
-            raise RuntimeError("comms engine busy")
+            raise CommsBusy("comms engine busy")
         return _Release(self._lifecycle)
 
     def start(self) -> CommsSession:
@@ -185,22 +243,30 @@ class CommsEngine:
 
     def _end(self, s: CommsSession) -> None:
         with s.lock:
-            if s.state not in ("retiring",):
+            if s.state != "retiring":
                 s.state = "stopping"
+            workers = list(s.workers)
+            for w in workers:
+                if w.state == "running":
+                    w.state = "retiring"
+                w.token.set()
         s.stop_evt.set()
         self._invalidate()
         self._hook("comms_before_join")
-        w = s.worker
-        if w is not None:
-            w.join(self.join_timeout_s)
+        for w in workers:
+            if w.thread is not None:
+                w.thread.join(self.join_timeout_s)
         if s.host is not None:
             s.host.close()  # unblocks a worker stuck in IPC; bounded QUIT -> terminate -> kill
-        if w is not None and w.is_alive():
-            w.join(self.join_timeout_s)
-        if (w is not None and w.is_alive()) or (s.host is not None and s.host.alive):
+        for w in workers:
+            if w.alive:
+                w.thread.join(self.join_timeout_s)
+        alive = [w for w in workers if w.alive]
+        if alive or (s.host is not None and s.host.alive):
             with s.lock:
                 s.state = "retiring"
-                s.error = "comms worker or native host did not stop in time; session retiring"
+                what = f"continuous worker(s) {[w.id for w in alive]}" if alive else "native host"
+                s.error = f"{what} did not stop in time; session retiring"
             self._invalidate()
             raise CommsStopTimeout(s.error)
         if not s.op_lock.acquire(timeout=self.join_timeout_s):  # an in-flight single send must finish first
@@ -209,9 +275,12 @@ class CommsEngine:
                 s.error = "a single-send tick did not finish in time; session retiring"
             self._invalidate()
             raise CommsStopTimeout(s.error)
-        s.op_lock.release()
-        with s.lock:
-            s.state = "stopped"
+        try:
+            with s.lock:
+                self._abandon_pending(s, "session stopped before delivery")
+                s.state = "stopped"
+        finally:
+            s.op_lock.release()
         self._session = None
         self._last = s
         self._invalidate()
@@ -231,32 +300,63 @@ class CommsEngine:
                 changed = {k for k in new.model_fields if k != "revision" and getattr(new, k) != getattr(s.cfg, k)}
                 if changed & RESTART_FIELDS:
                     raise RuntimeError(f"stop the comms session to change {sorted(changed & RESTART_FIELDS)}")
-                with s.op_lock:  # apply between ticks
+                # apply between ticks; never wait unboundedly on a tick that may be blocked in native IPC
+                if not s.op_lock.acquire(timeout=self.join_timeout_s):
+                    raise CommsBusy("a transmission tick is in progress; try again")
+                try:
                     s.cfg = new
                     s.source = StateSource(new.profile, new.pattern, **new.source_params())
                     s.source.next_id = s.packet_seq  # command ids stay unique within the session
+                finally:
+                    s.op_lock.release()
             self._requested = new
             return new
 
     def set_continuous(self, on: bool) -> None:
+        """Idempotent. On: exactly one worker; refused while a previous worker is still retiring.
+        Off: cancel the worker's token and wait (bounded); a worker that has not exited stays owned (retiring)."""
         with self._locked():
             s = self._require_running()
-            if on and not s.continuous:
-                s.continuous = True
-                s.worker = threading.Thread(target=self._continuous_loop, args=(s,), name=f"comms-tx-{s.id[:8]}", daemon=True)
-                s.worker.start()
-            elif not on and s.continuous:
-                s.continuous = False
-        if not on and s.worker is not None:
-            s.worker.join(self.join_timeout_s)
+            with s.lock:
+                live = [w for w in s.workers if w.alive or w.state == "running"]
+            if on:
+                if any(w.state == "running" for w in live):
+                    return
+                if live:
+                    raise CommsBusy(f"continuous worker {live[0].id} is still retiring; try again when it has exited")
+                with s.lock:
+                    s.worker_seq += 1
+                    w = TxWorker(s.worker_seq)
+                    w.thread = threading.Thread(target=self._continuous_loop, args=(s, w),
+                                                name=f"comms-tx-{s.id[:8]}-{w.id}", daemon=True)
+                    s.workers.append(w)
+                w.thread.start()
+                self._invalidate()
+                return
+            with s.lock:
+                for w in live:
+                    if w.state == "running":
+                        w.state = "retiring"
+                    w.token.set()
+            self._invalidate()
+        # wait outside the lifecycle lock: a worker may be blocked in native IPC
+        for w in live:
+            if w.thread is not None:
+                w.thread.join(self.join_timeout_s)
+        stuck = [w.id for w in live if w.alive]
+        if stuck:
+            raise CommsStopTimeout(f"continuous worker(s) {stuck} did not retire within {self.join_timeout_s} s; "
+                                   "still owned by the session (retiring)")
 
     def send_once(self) -> dict:
-        s = self._session
-        if s is None or s.state != "running":
-            raise RuntimeError("no running comms session")
-        if s.continuous:
-            raise RuntimeError("continuous transmission is active")
-        return self._tick(s)
+        s = self._require_idle_transmission()
+        return self._tick(s, generate=True)
+
+    def advance_once(self) -> dict:
+        """Let one send period of virtual time pass without generating a packet (delivers what arrives)."""
+        s = self._require_idle_transmission()
+        self._tick(s, generate=False)
+        return {"session_id": s.id, "vt_us": s.vt_us}
 
     def shutdown(self) -> None:
         try:
@@ -272,129 +372,233 @@ class CommsEngine:
             raise RuntimeError("no running comms session")
         return s
 
-    # ------------------------------------------------------------------ transmission
-    def _continuous_loop(self, s: CommsSession) -> None:
-        next_t = time.perf_counter()
-        while not s.stop_evt.is_set() and s.continuous:
-            try:
-                self._tick(s)
-            except Exception:
-                return  # _tick recorded the failure on the session
-            next_t += 1.0 / s.cfg.send_hz
-            delay = next_t - time.perf_counter()
-            if delay < -1.0:
-                next_t = time.perf_counter()
-            elif delay > 0 and s.stop_evt.wait(delay):
-                return
+    def _require_idle_transmission(self) -> CommsSession:
+        s = self._require_running()
+        with s.lock:
+            if s.workers:
+                raise CommsBusy("continuous transmission is active or still retiring")
+        return s
 
-    def _tick(self, s: CommsSession) -> dict:
+    # ------------------------------------------------------------------ transmission
+    def _continuous_loop(self, s: CommsSession, w: TxWorker) -> None:
+        next_t = time.perf_counter()
+        try:
+            while not w.token.is_set():
+                try:
+                    self._tick(s, token=w.token)
+                except CommsCancelled:
+                    break
+                except Exception as e:  # _tick recorded the failure on the session
+                    w.error = str(e)
+                    break
+                next_t += 1.0 / s.cfg.send_hz
+                delay = next_t - time.perf_counter()
+                if delay < -1.0:
+                    next_t = time.perf_counter()
+                elif delay > 0 and w.token.wait(delay):
+                    break
+        finally:
+            with s.lock:
+                w.state = "exited"
+                if w in s.workers:
+                    s.workers.remove(w)
+
+    def _tick(self, s: CommsSession, token: Optional[threading.Event] = None, generate: bool = True) -> Optional[dict]:
         with s.op_lock:
+            if token is not None and token.is_set():
+                raise CommsCancelled("worker cancelled")
             if s.stop_evt.is_set() or s.state != "running":
                 raise RuntimeError("comms session is stopping")
             cfg = s.cfg
             period_us = int(round(1e6 / cfg.send_hz))
-            cmd = s.source.next()
-            seq, wire_id = s.packet_seq, s.wire_id
-            s.packet_seq += 1
-            s.wire_id = (s.wire_id + 1) & 0xFFFF
-            raw = v1.raw_frame(wire_id, list(cmd.states))
-            wire = v1.cobs_frame(raw)
-            t_enq = s.vt_us
+            t0 = s.vt_us
+            horizon = t0 + period_us
             host_ns = time.perf_counter_ns()
-            tx = s.uart.enqueue(seq, wire, t_enq)
-            rec = {
-                "session_id": s.id, "config_revision": cfg.revision, "command_id": cmd.command_id, "packet_seq": seq,
-                "source_type": cmd.source_type, "source_frame": cmd.source_frame, "receiver_profile": cfg.profile,
-                "wire_frame_id": wire_id, "patch_count": len(cmd.states), "states": list(cmd.states),
-                "raw_hex": raw.hex(), "packed_hex": raw[4:-1].hex(), "crc": raw[-1], "wire_hex": wire.hex(),
-                "transmitted_hex": tx.wire.hex() if not tx.dropped else "", "wire_bytes": len(wire),
-                "serialization_us": round(v1.serialization_us(len(tx.wire), cfg.uart.baud,
-                                                              cfg.uart.bits_per_byte), 3),
-                "vt_enqueue_us": t_enq, "vt_tx_start_us": tx.start_us, "vt_rx_complete_us": tx.end_us,
-                "host_enqueue_ns": host_ns - s.started_ns, "fault": tx.fault, "fault_detail": tx.fault_detail,
-                "result": None, "reason": None, "reason_basis": None, "decoded_frame_id": None, "decoded_states": None,
-                "output_vt_us": None, "ipc_ms": None,
-            }
+            rec = self._generate(s, cfg, t0, host_ns) if generate else None
+            arrivals = s.uart.advance(horizon)
             try:
-                if tx.dropped:
-                    rec["result"] = "overflow" if tx.overflow else "dropped"
-                    if s.host is not None:  # firmware time still advances one period
-                        s.receiver.run_until(t_enq + period_us)
-                elif s.host is not None:
+                if s.host is not None:
                     self._hook("comms_before_ipc")
-                    t0 = time.perf_counter()
-                    verdicts = s.receiver.deliver(tx.wire, tx.start_us, s.uart.cfg.byte_us, tx.end_us)
-                    out = s.receiver.run_until(max(t_enq + period_us, int(tx.end_us) + 1))
-                    rec["ipc_ms"] = round((time.perf_counter() - t0) * 1000, 3)
-                    self._classify(rec, verdicts, cmd.states, out)
-                    rec["output_vt_us"] = out["now_us"]
+                    ipc0 = time.perf_counter()
+                    verdicts = s.receiver.feed(arrivals, cfg.uart.baud)
+                    out = s.receiver.run_until(horizon)
+                    ipc_ms = round((time.perf_counter() - ipc0) * 1000, 3)
+                    with s.lock:
+                        self._on_arrivals(s, arrivals)
+                        for idx, a, v in verdicts:
+                            s.awaiting.append((idx, a.packet_seq, v))
+                        self._resolve_native(s, out, horizon)
+                        if rec is not None:
+                            rec["ipc_ms"] = ipc_ms
                 else:
-                    verdicts = s.receiver.deliver(tx.wire, tx.end_us)
-                    self._classify(rec, verdicts, cmd.states, None)
+                    verdicts = s.receiver.feed(arrivals, cfg.uart.baud)
+                    with s.lock:
+                        self._on_arrivals(s, arrivals)
+                        for a, v in verdicts:
+                            self._resolve_experimental(s, a.packet_seq, v)
             except NativeHostError as e:
-                rec["result"] = "native_host_failed"
-                rec["reason"] = str(e)
                 with s.lock:
+                    s.counts["failed"] += 1
                     s.state, s.error = "error", f"native firmware host failed: {e}"
-                    self._record(s, rec, host_ns)
+                    for r in list(s.records.values()):
+                        r["result"], r["stage"], r["reason"] = "native_host_failed", "failed", str(e)
+                    s.in_flight.clear()
+                    s.awaiting.clear()
+                    s.records.clear()
                 raise
-            s.vt_us = t_enq + period_us
             with s.lock:
-                self._record(s, rec, host_ns)
-            return rec
+                for seq, r in list(s.records.items()):  # release finished records (verdicts attached first)
+                    if r["result"] is not None:
+                        self._maybe_release(s, r)
+                self._update_in_flight(s, horizon)
+                s.vt_us = horizon
+                s.ticks += 1
+                snap = s.receiver.snapshot() if s.receiver is not None else None
+                if snap is not None:
+                    s.last_output = {"vt_us": horizon, "last_applied_seq": s.last_applied_seq, **snap}
+                return dict(rec) if rec is not None else None
 
-    @staticmethod
-    def _classify(rec: dict, verdicts: list, states, native_out: Optional[dict]):
-        if not verdicts:
-            rec["result"], rec["reason"] = "incomplete", "no frame delimiter received yet"
-            rec["reason_basis"] = "host_inferred" if native_out is not None else "receiver"
+    def _generate(self, s: CommsSession, cfg: CommsConfig, t_enq: int, host_ns: int) -> dict:
+        cmd = s.source.next()
+        seq, wire_id = s.packet_seq, s.wire_id
+        s.packet_seq += 1
+        s.wire_id = (s.wire_id + 1) & 0xFFFF
+        raw = v1.raw_frame(wire_id, list(cmd.states))
+        wire = v1.cobs_frame(raw)
+        tx = s.uart.enqueue(seq, wire, t_enq)
+        rec = {
+            "session_id": s.id, "config_revision": cfg.revision, "command_id": cmd.command_id, "packet_seq": seq,
+            "source_type": cmd.source_type, "source_frame": cmd.source_frame, "receiver_profile": cfg.profile,
+            "wire_frame_id": wire_id, "patch_count": len(cmd.states), "states": list(cmd.states),
+            "raw_hex": raw.hex(), "packed_hex": raw[4:-1].hex(), "crc": raw[-1], "wire_hex": wire.hex(),
+            "transmitted_hex": tx.wire.hex() if not tx.dropped else "", "wire_bytes": len(wire),
+            "serialization_us": round(v1.serialization_us(len(tx.wire), cfg.uart.baud, cfg.uart.bits_per_byte), 3),
+            "delivery_delay_us": cfg.uart.delivery_delay_us,
+            "vt_enqueue_us": t_enq, "vt_tx_start_us": tx.start_us, "vt_rx_complete_us": tx.end_us,
+            "vt_delivered_us": None, "vt_receiver_us": None, "receiver_time_basis": None, "vt_applied_us": None,
+            "host_enqueue_ns": host_ns - s.started_ns, "fault": tx.fault, "fault_detail": tx.fault_detail,
+            "stage": "queued", "result": None, "reason": None, "reason_basis": None, "applied": None,
+            "decoded_frame_id": None, "decoded_states": None, "ipc_ms": None,
+        }
+        with s.lock:
+            c = s.counts
+            c["generated"] += 1
+            if tx.dropped:
+                rec["stage"] = rec["result"] = "overflow" if tx.overflow else "dropped"
+                c["overflow" if tx.overflow else "dropped"] += 1
+            else:
+                c["enqueued"] += 1
+                c["bytes_enqueued"] += len(tx.wire)
+                s.in_flight[seq] = rec
+                s.records[seq] = rec
+            s.tx_host_ns.append(host_ns)
+            s.history.append(rec)
+        return rec
+
+    # --------------------------------------------------------------- event resolution (called under s.lock)
+    def _on_arrivals(self, s: CommsSession, arrivals: list) -> None:
+        s.counts["bytes_delivered"] += len(arrivals)
+        for a in arrivals:
+            rec = s.records.get(a.packet_seq)
+            if rec is None:
+                continue
+            if rec["stage"] == "queued":
+                rec["stage"] = "transmitting"
+            if a.last:
+                rec["stage"] = "delivered"
+                rec["vt_delivered_us"] = a.at_us
+                s.in_flight.pop(a.packet_seq, None)
+                s.counts["delivered"] += 1
+                if a.value != 0:  # frame ends without its delimiter (truncated / corrupted delimiter)
+                    rec["result"], rec["reason"] = "incomplete", "frame ended without a 0x00 delimiter; its bytes merge into the next frame"
+                    rec["reason_basis"] = "host_inferred" if s.host is not None else "receiver"
+                    s.counts["incomplete"] += 1
+
+    def _maybe_release(self, s: CommsSession, rec: dict) -> None:
+        seq = rec["packet_seq"]
+        if seq in s.in_flight or any(p == seq for _, p, _ in s.awaiting):
             return
-        v = verdicts[-1]
+        s.records.pop(seq, None)
+
+    def _apply_verdict_fields(self, rec: dict, v) -> None:
         rec["reason_basis"] = v.reason_basis
         if v.decoded is not None and v.decoded.frame_id is not None:
             rec["decoded_frame_id"] = v.decoded.frame_id
         if v.accepted:
             rec["decoded_states"] = list(v.decoded.states)
-        if native_out is None:
-            rec["result"] = "accepted" if v.accepted else "rejected"
-            rec["reason"] = v.reason
-            return
-        # native: compare with what the FIRMWARE actually holds (observable), host diagnosis labelled as inferred
-        exp_depth = [{0: 25, 1: 60, 2: 100}[x & 3] for x in states]
-        exp_blink = [x >> 2 for x in states]
-        holds = native_out["depth"] == exp_depth and native_out["blink"] == exp_blink
-        if v.accepted:
-            rec["result"] = "accepted" if holds else "accepted_not_observed"
-            rec["reason"] = None if holds else "host decoder accepted, firmware state does not match"
-            if holds:
-                rec["reason_basis"] = "firmware_observed"  # verified against the firmware's own depth/blink arrays
-        else:
-            rec["result"] = "rejected"
-            rec["reason"] = v.reason
 
-    def _record(self, s: CommsSession, rec: dict, host_ns: int):
-        c = s.counts
-        c["generated"] += 1
-        r = rec["result"]
-        if r in ("dropped",):
-            c["dropped"] += 1
-        elif r == "overflow":
-            c["overflow"] += 1
+    def _resolve_experimental(self, s: CommsSession, seq: int, v) -> None:
+        rec = s.records.get(seq)
+        if rec is None or rec["result"] == "incomplete":
+            return
+        self._apply_verdict_fields(rec, v)
+        rec["vt_receiver_us"], rec["receiver_time_basis"] = v.complete_at_us, "exact_delimiter_arrival"
+        if v.accepted:
+            rec["result"], rec["reason"], rec["stage"], rec["applied"] = "accepted", None, "applied", True
+            rec["vt_applied_us"] = v.complete_at_us
+            s.counts["accepted"] += 1
+            s.counts["applied"] += 1
+            s.last_accepted_seq = s.last_applied_seq = seq
         else:
-            c["transmitted"] += 1
-            c["bytes"] += len(bytes.fromhex(rec["transmitted_hex"])) if rec["transmitted_hex"] else 0
-        if r in ("accepted",):
-            c["accepted"] += 1
-            s.last_accepted_seq = rec["packet_seq"]
-        elif r in ("rejected", "accepted_not_observed"):
-            c["rejected"] += 1
-        elif r == "incomplete":
-            c["incomplete"] += 1
-        s.tx_host_ns.append(host_ns)
-        s.history.append(rec)
-        snap = s.receiver.snapshot() if s.receiver is not None else None
-        if snap is not None:
-            s.last_output = {"packet_seq": rec["packet_seq"], **snap}
+            rec["result"], rec["reason"], rec["stage"], rec["applied"] = "rejected", v.reason, "decoded", False
+            s.counts["rejected"] += 1
+        self._maybe_release(s, rec)
+
+    def _resolve_native(self, s: CommsSession, out: dict, horizon: int) -> None:
+        # The firmware's clock ends the window at out["now_us"] >= horizon (RUN finishes the loop() in progress).
+        # Consumption and application are only known to have happened BY that firmware time.
+        fw_now = out["now_us"]
+        consumed = s.receiver.consumed
+        ready = [x for x in s.awaiting if x[0] < consumed]
+        s.awaiting = [x for x in s.awaiting if x[0] >= consumed]
+        last_acc = max((i for i, (_, _, v) in enumerate(ready) if v.accepted), default=None)
+        for i, (_, seq, v) in enumerate(ready):
+            rec = s.records.get(seq)
+            if rec is None or rec["result"] == "incomplete":
+                if rec is not None:
+                    self._maybe_release(s, rec)
+                continue
+            self._apply_verdict_fields(rec, v)
+            rec["vt_receiver_us"], rec["receiver_time_basis"] = fw_now, "firmware_consumed_by_window_end"
+            if not v.accepted:
+                rec["result"], rec["reason"], rec["stage"], rec["applied"] = "rejected", v.reason, "decoded", False
+                s.counts["rejected"] += 1
+            elif i == last_acc:
+                states = v.decoded.states
+                holds = (out["depth"] == [INTENSITY[x & 3] for x in states] and out["blink"] == [x >> 2 for x in states])
+                s.counts["accepted"] += 1
+                s.last_accepted_seq = seq
+                if holds:
+                    rec["result"], rec["reason"], rec["stage"], rec["applied"] = "accepted", None, "applied", True
+                    rec["reason_basis"], rec["vt_applied_us"] = "firmware_observed", fw_now
+                    s.counts["applied"] += 1
+                    s.last_applied_seq = seq
+                else:
+                    rec["result"], rec["stage"], rec["applied"] = "accepted_not_observed", "decoded", False
+                    rec["reason"] = "host decoder accepted, firmware state does not match"
+                    s.counts["not_observed"] += 1
+            else:
+                rec["result"], rec["stage"], rec["applied"] = "accepted", "decoded", None
+                rec["reason"] = "overwritten by a later accepted frame in the same firmware window (not observable)"
+                s.counts["accepted"] += 1
+                s.counts["not_observed"] += 1
+                s.last_accepted_seq = seq
+            self._maybe_release(s, rec)
+
+    def _update_in_flight(self, s: CommsSession, horizon: int) -> None:
+        for r in s.uart.pending():
+            rec = s.in_flight.get(r.packet_seq)
+            if rec is not None and rec["stage"] == "queued" and r.delivered > 0:
+                rec["stage"] = "transmitting"
+
+    def _abandon_pending(self, s: CommsSession, why: str) -> None:
+        for seq, rec in list(s.records.items()):
+            if rec["result"] is None:
+                rec["result"], rec["stage"], rec["reason"] = "not_delivered", "abandoned", why
+                s.counts["abandoned"] += 1
+        s.in_flight.clear()
+        s.awaiting.clear()
+        s.records.clear()
 
     # ------------------------------------------------------------------ snapshot + publication
     def snapshot(self, s: Optional[CommsSession] = None, history: int = 40) -> dict:
@@ -409,14 +613,18 @@ class CommsEngine:
             win = [t for t in s.tx_host_ns if now - t <= RATE_WINDOW_S * 1e9]
             ipc = sorted(s.host.ipc_ms) if s.host is not None else []
             current = s is self._session
+            workers = [{"id": w.id, "state": w.state, "alive": w.alive} for w in s.workers]
             return {
                 **base,
                 "session": {"id": s.id, "config": s.cfg.model_dump(), "continuous": s.continuous,
-                            "vt_us": s.vt_us, "packet_seq_next": s.packet_seq, "wire_id_next": s.wire_id,
+                            "workers": workers, "vt_us": s.vt_us, "ticks": s.ticks,
+                            "packet_seq_next": s.packet_seq, "wire_id_next": s.wire_id,
                             "rows": PROFILES[s.cfg.profile][0], "cols": PROFILES[s.cfg.profile][1],
                             "label": NATIVE_LABEL if s.cfg.profile == "legacy16" else EXPERIMENTAL_LABEL},
                 "state": s.state if current else "idle", "error": s.error,
-                "counts": dict(s.counts), "uart_faults": dict(s.uart.counts),
+                "counts": dict(s.counts),
+                "in_flight": len(s.in_flight), "awaiting_receiver": len(s.awaiting),
+                "uart_faults": dict(s.uart.counts),
                 "fifo_bytes": s.uart.fifo_occupancy(s.vt_us), "fifo_capacity": s.uart.cfg.fifo_bytes,
                 "tx_rate_hz_host": round((len(win) - 1) / ((win[-1] - win[0]) / 1e9), 3) if len(win) > 1 and win[-1] > win[0] else None,
                 "rate_window_s": RATE_WINDOW_S,
@@ -424,6 +632,7 @@ class CommsEngine:
                     "alive": s.host.alive, "failed": s.host.failed, "requests": s.host.requests, "exit": s.host.exit_info,
                     "ipc_ms_p50": ipc[len(ipc) // 2] if ipc else None, "ipc_ms_p95": ipc[int(len(ipc) * 0.95)] if ipc else None},
                 "last_accepted_seq": s.last_accepted_seq,
+                "last_applied_seq": s.last_applied_seq,
                 "output": s.last_output if current else None,  # never present an old session's output as current
                 "packets": [_summary(r) for r in list(s.history)[-history:]][::-1],
             }
@@ -471,7 +680,7 @@ class CommsEngine:
 
 def _summary(r: dict) -> dict:
     return {k: r[k] for k in ("session_id", "packet_seq", "wire_frame_id", "command_id", "vt_enqueue_us", "wire_bytes",
-                              "receiver_profile", "result", "fault", "reason", "reason_basis")}
+                              "receiver_profile", "patch_count", "stage", "result", "fault", "reason", "reason_basis")}
 
 
 class _Release:

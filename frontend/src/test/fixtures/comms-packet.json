@@ -1,5 +1,5 @@
 {
- "session_id": "eb415f31ad6444dc904d9589031d8c58",
+ "session_id": "0c796a3ad4794c72bc18d59352056a77",
  "config_revision": 0,
  "command_id": 2,
  "packet_seq": 2,
@@ -33,15 +33,22 @@
  "transmitted_hex": "0301020b10245689a01245689a7800",
  "wire_bytes": 15,
  "serialization_us": 1302.083,
+ "delivery_delay_us": 0,
  "vt_enqueue_us": 100000,
  "vt_tx_start_us": 100000.0,
  "vt_rx_complete_us": 101302.08333333333,
- "host_enqueue_ns": 28246600,
+ "vt_delivered_us": 101303,
+ "vt_receiver_us": 152000,
+ "receiver_time_basis": "firmware_consumed_by_window_end",
+ "vt_applied_us": 152000,
+ "host_enqueue_ns": 31913800,
  "fault": null,
  "fault_detail": null,
+ "stage": "applied",
  "result": "accepted",
  "reason": null,
  "reason_basis": "firmware_observed",
+ "applied": true,
  "decoded_frame_id": 2,
  "decoded_states": [
   2,
@@ -61,6 +68,5 @@
   9,
   10
  ],
- "output_vt_us": 152000,
- "ipc_ms": 0.172
+ "ipc_ms": 0.462
 }

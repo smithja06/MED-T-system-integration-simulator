@@ -14,11 +14,12 @@ const pkt = pktFixture as unknown as PacketRecord;
 // Key-set contract check: the hand-written TS interfaces must name exactly what the backend sends.
 const MESSAGE_KEYS = ["type", "seq", "generation", "epoch_wall_time", "state", "error", "requested_config", "native", "labels",
   "session", "counts", "uart_faults", "fifo_bytes", "fifo_capacity", "tx_rate_hz_host", "rate_window_s", "native_host",
-  "last_accepted_seq", "output", "packets"];
+  "last_accepted_seq", "last_applied_seq", "in_flight", "awaiting_receiver", "output", "packets"];
 const PACKET_KEYS = ["session_id", "packet_seq", "wire_frame_id", "command_id", "vt_enqueue_us", "wire_bytes", "receiver_profile",
   "result", "fault", "reason", "reason_basis", "config_revision", "source_type", "source_frame", "patch_count", "states", "raw_hex",
   "packed_hex", "crc", "wire_hex", "transmitted_hex", "serialization_us", "vt_tx_start_us", "vt_rx_complete_us", "host_enqueue_ns",
-  "fault_detail", "decoded_frame_id", "decoded_states", "output_vt_us", "ipc_ms"];
+  "fault_detail", "decoded_frame_id", "decoded_states", "ipc_ms", "stage", "applied", "delivery_delay_us",
+  "vt_delivered_us", "vt_receiver_us", "receiver_time_basis", "vt_applied_us"];
 
 let calls: { url: string; method: string; body: unknown }[];
 beforeEach(() => {
@@ -69,7 +70,7 @@ describe("CommsWorkspace", () => {
     exp.requested_config.profile = "experimental24";
     exp.session!.config.profile = "experimental24";
     exp.session!.label = exp.labels.experimental24;
-    exp.output = { packet_seq: 0, states: Array(24).fill(0), rows: 6, cols: 4, applied_frames: 1, intensity_percent: Array(24).fill(25), blink_level: Array(24).fill(0), output_note: "No physical output model (ERM simulation is Phase 4)." };
+    exp.output = { vt_us: 50000, last_applied_seq: 0, states: Array(24).fill(0), rows: 6, cols: 4, applied_frames: 1, intensity_percent: Array(24).fill(25), blink_level: Array(24).fill(0), output_note: "No physical output model (ERM simulation is Phase 4)." };
     render(<CommsWorkspace stream={stream({ message: exp })} />);
     expect(screen.getByTestId("profile-label")).toHaveTextContent("Experimental 24-patch compatibility receiver — not production ESP32-S3 firmware");
     expect(screen.getByTestId("exp-state").querySelectorAll(".cell")).toHaveLength(24);

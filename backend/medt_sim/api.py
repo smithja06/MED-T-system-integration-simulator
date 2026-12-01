@@ -42,7 +42,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import __version__, extensions
 from .contracts import SCHEMA_MODELS, EngineStatus, PerformanceSnapshot, SimulatorConfig
-from .comms.runtime import CommsEngine, CommsStopTimeout, CommsUnavailable
+from .comms.runtime import CommsBusy, CommsEngine, CommsStopTimeout, CommsUnavailable
 from .comms.native_host import NativeHostError
 from .engine import Engine, EngineBusy, StopTimeout
 from .sources import SourceError, list_media, media_dir, probe_webcams
@@ -202,6 +202,8 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
             return None, _err(500, "stop_timeout", str(e))
         except CommsUnavailable as e:
             return None, _err(409, "native_unavailable", str(e))
+        except CommsBusy as e:
+            return None, _err(409, "comms_busy", str(e))
         except NativeHostError as e:
             return None, _err(502, "native_host_failed", str(e))
         except ValueError as e:
@@ -300,6 +302,11 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
     async def comms_send():
         rec, err = await _guarded(comms.send_once)
         return err or rec
+
+    @app.post("/api/comms/advance")
+    async def comms_advance():
+        res, err = await _guarded(comms.advance_once)
+        return err or res
 
     @app.get("/api/comms/packets/{session_id}/{seq}")
     def comms_packet(session_id: str, seq: int):

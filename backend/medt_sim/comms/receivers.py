@@ -18,6 +18,9 @@ from typing import Optional
 
 from . import v1
 from .native_host import NativeFirmwareHost
+from .uart import Arrival
+
+RXV_CHUNK = 512  # bytes per RXV request (keeps each IPC line far below the host's 16 KiB limit)
 
 EXPERIMENTAL_LABEL = "Experimental 24-patch compatibility receiver — not production ESP32-S3 firmware"
 NATIVE_LABEL = "Production ESP32 LED firmware (unchanged sketch, native build, mock HAL) — 16 patches only"
@@ -45,7 +48,26 @@ class Experimental24Receiver:
         self.states: list[int] = [0] * self.patches  # last valid (initial 0 like the sketch)
         self.applied_frames = 0
 
+    def feed(self, arrivals: list[Arrival], baud: int) -> list[tuple[Arrival, FrameVerdict]]:
+        """Phase 3.1: byte-level delivery. Called only with bytes that have ARRIVED (VirtualUart.advance). A frame is
+        decoded and applied at the exact arrival time of its delimiter byte; the verdict belongs to that byte's
+        packet."""
+        out = []
+        for a in arrivals:
+            for enc, overflow in self.deframer.feed(bytes([a.value])):
+                t = a.at_q / baud
+                if overflow:
+                    out.append((a, FrameVerdict(False, overflow, "receiver", None, t)))
+                    continue
+                d = v1.decode_frame(enc, expected_patches=self.patches)
+                if d.accepted:
+                    self.states = list(d.states)
+                    self.applied_frames += 1
+                out.append((a, FrameVerdict(d.accepted, d.reason, "receiver", d, t)))
+        return out
+
     def deliver(self, data: bytes, complete_at_us: float) -> list[FrameVerdict]:
+        """Whole-chunk delivery (unit tests only; the runtime uses ``feed``)."""
         out = []
         for enc, overflow in self.deframer.feed(data):
             if overflow:
@@ -75,6 +97,31 @@ class NativeLegacyReceiver:
         self.host = host
         self.diag = v1.StreamDeframer(max_encoded=5 + 8 + 1)  # mirrors encodedPacketSize = 14 (host-side diagnosis)
         self.last: Optional[dict] = None
+        self.fed = 0  # bytes handed to the firmware so far (the firmware has consumed fed - rx_pending)
+
+    def feed(self, arrivals: list[Arrival], baud: int) -> list[tuple[int, Arrival, FrameVerdict]]:
+        """Phase 3.1: queue ARRIVED bytes in the firmware with their exact integer arrival times, plus host-side
+        diagnosis. Returns (global byte index of the delimiter, delimiter arrival, host-inferred verdict). The
+        verdict is NOT a firmware decode: the caller resolves it only once the firmware has consumed that byte."""
+        for i in range(0, len(arrivals), RXV_CHUNK):
+            chunk = arrivals[i:i + RXV_CHUNK]
+            self.host.rx_at(bytes(a.value for a in chunk), [a.at_us for a in chunk])
+        out = []
+        for i, a in enumerate(arrivals):
+            for enc, overflow in self.diag.feed(bytes([a.value])):
+                t = a.at_q / baud
+                if overflow:
+                    out.append((self.fed + i, a, FrameVerdict(False, overflow, "host_inferred", None, t)))
+                    continue
+                d = v1.decode_frame(enc, expected_patches=self.patches)
+                out.append((self.fed + i, a, FrameVerdict(d.accepted, d.reason, "host_inferred", d, t)))
+        self.fed += len(arrivals)
+        return out
+
+    @property
+    def consumed(self) -> int:
+        """Bytes the firmware has actually read (observable from its RX queue after a RUN)."""
+        return self.fed - (self.last["rx_pending"] if self.last is not None else 0)
 
     def deliver(self, data: bytes, t0_us: float, byte_us: float, complete_at_us: float) -> list[FrameVerdict]:
         """Queue the bytes in the firmware with their virtual arrival times, plus host-side diagnosis."""

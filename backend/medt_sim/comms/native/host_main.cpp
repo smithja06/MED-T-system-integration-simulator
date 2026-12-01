@@ -3,6 +3,8 @@
 //
 // Host IPC (NOT the MED-T UART wire protocol): one request line on stdin, one JSON reply line on stdout.
 //   RX <t0_us> <byte_us> <hex>   queue UART bytes; byte i becomes readable at t0_us + (i+1)*byte_us
+//   RXV <hex> <t_1> ... <t_n>    queue n UART bytes with explicit integer arrival times (non-decreasing, >= last
+//                                queued); used by the comms runtime, which computes exact arrivals (Phase 3.1)
 //   RUN <until_us>               call loop() until the virtual clock reaches until_us; report state + output
 //   STATE                        report state without running
 //   QUIT                         exit
@@ -129,6 +131,25 @@ int main() {
       }
       if (!okhex) { reply_error("bad hex"); continue; }
       std::cout << "{\"ok\":true,\"cmd\":\"rx\",\"queued\":" << n << ",\"rx_pending\":" << Serial.rx.size() << "}" << std::endl;
+      continue;
+    }
+    if (cmd == "RXV") {
+      std::string hex;
+      in >> hex;
+      if (!in || hex.size() % 2) { reply_error("bad RXV"); continue; }
+      size_t n = hex.size() / 2;
+      std::vector<std::pair<uint64_t, uint8_t>> items;
+      bool ok = true;
+      uint64_t prev = Serial.rx.empty() ? 0 : Serial.rx.back().first;
+      for (size_t i = 0; i < n; i++) {
+        unsigned v; unsigned long long at;
+        if (std::sscanf(hex.c_str() + 2 * i, "%2x", &v) != 1 || !(in >> at) || at < prev) { ok = false; break; }
+        prev = at;
+        items.emplace_back((uint64_t)at, (uint8_t)v);
+      }
+      if (!ok) { reply_error("bad RXV (hex, count or non-monotonic times)"); continue; }
+      for (auto& it : items) Serial.rx.push_back(it);
+      std::cout << "{\"ok\":true,\"cmd\":\"rxv\",\"queued\":" << n << ",\"rx_pending\":" << Serial.rx.size() << "}" << std::endl;
       continue;
     }
     if (cmd == "RUN") {

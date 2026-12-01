@@ -73,18 +73,20 @@ def test_trace_record_contents_and_time_domains(ce):
     assert r["vt_tx_start_us"] == 0 and r["vt_rx_complete_us"] == pytest.approx(1302.083, abs=0.01)
     assert r["serialization_us"] == pytest.approx(1302.083, abs=0.01)
     assert r["reason_basis"] == "firmware_observed"
-    assert r["output_vt_us"] >= r["vt_rx_complete_us"] and r["ipc_ms"] > 0 and r["host_enqueue_ns"] >= 0
+    assert r["stage"] == "applied" and r["vt_delivered_us"] == 1303 and r["receiver_time_basis"] == "firmware_consumed_by_window_end"
+    assert r["vt_applied_us"] >= r["vt_rx_complete_us"] and r["ipc_ms"] > 0 and r["host_enqueue_ns"] >= 0
     out = ce.snapshot()["output"]
-    assert out["packet_seq"] == 0 and max(range(16), key=lambda i: out["led_on"][i]) == 4  # transpose: p=1 -> LED(1,0)
+    assert out["last_applied_seq"] == 0 and max(range(16), key=lambda i: out["led_on"][i]) == 4  # transpose: p=1 -> LED(1,0)
 
 
 def test_stop_during_continuous_transmission(ce):
     native_or_skip()
     s = ce.start()
     ce.set_continuous(True)
+    w = s.workers[0]
     assert wait_for(lambda: s.counts["generated"] >= 5, 5)
     ce.stop()
-    assert not s.worker.is_alive() and not s.host.alive and ce.session is None
+    assert not w.alive and not s.workers and not s.host.alive and ce.session is None
 
 
 def test_stop_while_worker_blocked_before_ipc_retires_truthfully(ce):
@@ -97,6 +99,7 @@ def test_stop_while_worker_blocked_before_ipc_retires_truthfully(ce):
         gate.wait(10)
 
     ce.set_continuous(True)
+    w = s.workers[0]
     ce._test_hooks["comms_before_ipc"] = hook
     assert reached.wait(5)
     with pytest.raises(CommsStopTimeout):
@@ -106,7 +109,7 @@ def test_stop_while_worker_blocked_before_ipc_retires_truthfully(ce):
         ce.start()  # no replacement while retiring
     ce._test_hooks.clear()
     gate.set()  # worker resumes, IPC fails against the dead child, worker exits
-    assert wait_for(lambda: not s.worker.is_alive(), 5)
+    assert wait_for(lambda: not w.alive, 5)
     ce.stop()
     assert ce.session is None
 
@@ -174,7 +177,7 @@ def test_bounded_history_and_counters(ce):
     for _ in range(rt.HISTORY + 25):
         ce.send_once()
     assert len(s.history) == rt.HISTORY and s.counts["generated"] == rt.HISTORY + 25
-    assert s.counts["accepted"] == rt.HISTORY + 25 and s.counts["bytes"] == 19 * (rt.HISTORY + 25)
+    assert s.counts["accepted"] == rt.HISTORY + 25 and s.counts["bytes_delivered"] == 19 * (rt.HISTORY + 25)
 
 
 def test_obsolete_publication_rejected_and_stop_clears_output(ce):
@@ -228,7 +231,8 @@ def client():
     e.shutdown()
 
 
-@pytest.mark.parametrize("path", ["/api/comms/start", "/api/comms/stop", "/api/comms/send", "/api/comms/continuous?on=true"])
+@pytest.mark.parametrize("path", ["/api/comms/start", "/api/comms/stop", "/api/comms/send", "/api/comms/advance",
+                                  "/api/comms/continuous?on=true"])
 def test_comms_routes_require_token(client, path):
     assert client.post(path, headers={"Origin": ORIGIN}).status_code == 403
     assert client.post(path, headers={"X-MEDT-Token": TOKEN, "Origin": "http://evil.example"}).status_code == 403
