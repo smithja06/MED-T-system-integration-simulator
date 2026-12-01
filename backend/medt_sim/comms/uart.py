@@ -23,7 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class UartConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", json_schema_serialization_defaults_required=True)
     baud: int = Field(115200, ge=1200, le=2_000_000)
     data_bits: int = Field(8, ge=5, le=9)
     parity: bool = False

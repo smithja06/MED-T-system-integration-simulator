@@ -384,27 +384,27 @@ export interface MedtSimContracts {
  * via the `definition` "CommsConfig".
  */
 export interface CommsConfig {
-  manual_states?: ManualStates;
-  patch?: Patch;
-  pattern?: Pattern;
-  profile?: Profile;
-  revision?: Revision;
-  seed?: Seed;
-  send_hz?: SendHz;
-  state?: State;
-  uart?: UartConfig;
+  manual_states: ManualStates;
+  patch: Patch;
+  pattern: Pattern;
+  profile: Profile;
+  revision: Revision;
+  seed: Seed;
+  send_hz: SendHz;
+  state: State;
+  uart: UartConfig;
 }
 export interface UartConfig {
-  baud?: Baud;
-  corrupt_probability?: CorruptProbability;
-  data_bits?: DataBits;
-  delivery_delay_us?: DeliveryDelayUs;
-  drop_probability?: DropProbability;
-  fifo_bytes?: FifoBytes;
-  parity?: Parity;
-  seed?: Seed1;
-  stop_bits?: StopBits;
-  truncate_probability?: TruncateProbability;
+  baud: Baud;
+  corrupt_probability: CorruptProbability;
+  data_bits: DataBits;
+  delivery_delay_us: DeliveryDelayUs;
+  drop_probability: DropProbability;
+  fifo_bytes: FifoBytes;
+  parity: Parity;
+  seed: Seed1;
+  stop_bits: StopBits;
+  truncate_probability: TruncateProbability;
 }
 /**
  * This interface was referenced by `MedtSimContracts`'s JSON-Schema
@@ -887,16 +887,16 @@ export interface SyntheticSourceConfig1 {
  * via the `definition` "UartConfig".
  */
 export interface UartConfig1 {
-  baud?: Baud;
-  corrupt_probability?: CorruptProbability;
-  data_bits?: DataBits;
-  delivery_delay_us?: DeliveryDelayUs;
-  drop_probability?: DropProbability;
-  fifo_bytes?: FifoBytes;
-  parity?: Parity;
-  seed?: Seed1;
-  stop_bits?: StopBits;
-  truncate_probability?: TruncateProbability;
+  baud: Baud;
+  corrupt_probability: CorruptProbability;
+  data_bits: DataBits;
+  delivery_delay_us: DeliveryDelayUs;
+  drop_probability: DropProbability;
+  fifo_bytes: FifoBytes;
+  parity: Parity;
+  seed: Seed1;
+  stop_bits: StopBits;
+  truncate_probability: TruncateProbability;
 }
 /**
  * This interface was referenced by `MedtSimContracts`'s JSON-Schema

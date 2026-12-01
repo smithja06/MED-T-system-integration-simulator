@@ -72,6 +72,7 @@ def test_trace_record_contents_and_time_domains(ce):
     assert r["raw_hex"].startswith("01") and len(bytes.fromhex(r["wire_hex"])) == 15 and r["crc"] == bytes.fromhex(r["raw_hex"])[-1]
     assert r["vt_tx_start_us"] == 0 and r["vt_rx_complete_us"] == pytest.approx(1302.083, abs=0.01)
     assert r["serialization_us"] == pytest.approx(1302.083, abs=0.01)
+    assert r["reason_basis"] == "firmware_observed"
     assert r["output_vt_us"] >= r["vt_rx_complete_us"] and r["ipc_ms"] > 0 and r["host_enqueue_ns"] >= 0
     out = ce.snapshot()["output"]
     assert out["packet_seq"] == 0 and max(range(16), key=lambda i: out["led_on"][i]) == 4  # transpose: p=1 -> LED(1,0)

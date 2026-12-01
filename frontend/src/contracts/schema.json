@@ -172,6 +172,17 @@
           }
         }
       },
+      "required": [
+        "revision",
+        "profile",
+        "send_hz",
+        "pattern",
+        "state",
+        "patch",
+        "seed",
+        "manual_states",
+        "uart"
+      ],
       "title": "CommsConfig",
       "type": "object"
     },
@@ -2069,6 +2080,18 @@
           "type": "number"
         }
       },
+      "required": [
+        "baud",
+        "data_bits",
+        "parity",
+        "stop_bits",
+        "fifo_bytes",
+        "delivery_delay_us",
+        "drop_probability",
+        "corrupt_probability",
+        "truncate_probability",
+        "seed"
+      ],
       "title": "UartConfig",
       "type": "object"
     },

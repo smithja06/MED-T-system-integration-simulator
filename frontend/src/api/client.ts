@@ -1,4 +1,5 @@
-import type { EngineStatus, SimulatorConfig } from "../contracts/generated";
+import type { CommsConfig, EngineStatus, SimulatorConfig } from "../contracts/generated";
+import type { PacketRecord } from "../contracts/comms";
 
 export interface SourcesInfo {
   synthetic_scenes: string[];
@@ -91,4 +92,11 @@ export const api = {
   probeWebcams: () => request<{ cameras: ProbedCamera[] }>("POST", "/api/sources/webcams/probe?max_index=3"),
   control: (action: "start" | "stop" | "pause" | "resume" | "restart") =>
     request<EngineStatus>("POST", `/api/control/${action}`),
+  // Phase 3 communications
+  commsConfig: () => request<CommsConfig>("GET", "/api/comms/config"),
+  patchComms: (patch: DeepPartial<CommsConfig>) => request<CommsConfig>("PATCH", "/api/comms/config", patch),
+  commsControl: (action: "start" | "stop") => request<unknown>("POST", `/api/comms/${action}`),
+  commsContinuous: (on: boolean) => request<unknown>("POST", `/api/comms/continuous?on=${on}`),
+  commsSend: () => request<PacketRecord>("POST", "/api/comms/send"),
+  commsPacket: (sessionId: string, seq: number) => request<PacketRecord>("GET", `/api/comms/packets/${encodeURIComponent(sessionId)}/${seq}`),
 };

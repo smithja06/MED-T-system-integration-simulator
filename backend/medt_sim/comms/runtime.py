@@ -49,7 +49,7 @@ class CommsUnavailable(RuntimeError):
 
 
 class CommsConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", json_schema_serialization_defaults_required=True)
     revision: int = 0
     profile: Literal["legacy16", "experimental24"] = "legacy16"
     send_hz: float = Field(20.0, ge=0.5, le=60.0, description="Reference sender: 20 Hz (SEND_INTERVAL 0.05 s)")
@@ -366,6 +366,8 @@ class CommsEngine:
         if v.accepted:
             rec["result"] = "accepted" if holds else "accepted_not_observed"
             rec["reason"] = None if holds else "host decoder accepted, firmware state does not match"
+            if holds:
+                rec["reason_basis"] = "firmware_observed"  # verified against the firmware's own depth/blink arrays
         else:
             rec["result"] = "rejected"
             rec["reason"] = v.reason

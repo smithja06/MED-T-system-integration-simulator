@@ -5,10 +5,12 @@ import type { SimulatorConfig } from "./contracts/generated";
 import { useLiveStream, type LiveStream } from "./hooks/useLiveStream";
 import type { ImageDecoder } from "./hooks/usePresentation";
 import { LiveWorkspace } from "./workspaces/LiveWorkspace";
+import { CommsWorkspace } from "./workspaces/CommsWorkspace";
+import { useCommsStream, type CommsStream } from "./hooks/useCommsStream";
 
 const WORKSPACES = [
   { id: "live", label: "Live simulation", phase: null },
-  { id: "packets", label: "Packet inspector", phase: "Phase 3" },
+  { id: "comms", label: "Communications", phase: null },
   { id: "tactile", label: "Tactile lab", phase: "Phase 4" },
   { id: "performance", label: "Performance lab", phase: "Phase 5" },
   { id: "experiments", label: "Experiments", phase: "Phase 6" },
@@ -17,10 +19,13 @@ const WORKSPACES = [
 type Action = "start" | "stop" | "pause" | "resume" | "restart";
 
 export function App() {
-  return <Shell live={useLiveStream()} />;
+  return <Shell live={useLiveStream()} comms={useCommsStream()} />;
 }
 
-export function Shell({ live, decoder }: { live: LiveStream; decoder?: ImageDecoder }) {
+const NO_COMMS: CommsStream = { connection: "closed", synced: false, message: null };
+
+export function Shell({ live, decoder, comms = NO_COMMS }: { live: LiveStream; decoder?: ImageDecoder; comms?: CommsStream }) {
+  const [workspace, setWorkspace] = useState<"live" | "comms">("live");
   const [config, setConfig] = useState<SimulatorConfig | null>(null);
   const [sources, setSources] = useState<SourcesInfo | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -102,14 +107,15 @@ export function Shell({ live, decoder }: { live: LiveStream; decoder?: ImageDeco
       <div className="body">
         <nav className="nav" aria-label="Workspaces">
           {WORKSPACES.map((w) => (
-            <button key={w.id} type="button" className={w.phase ? "nav-item deferred" : "nav-item active"} disabled={!!w.phase}
-              title={w.phase ? `Deferred to ${w.phase}` : undefined} aria-current={w.phase ? undefined : "page"}>
+            <button key={w.id} type="button" className={w.phase ? "nav-item deferred" : workspace === w.id ? "nav-item active" : "nav-item"} disabled={!!w.phase}
+              title={w.phase ? `Deferred to ${w.phase}` : undefined} aria-current={workspace === w.id ? "page" : undefined}
+              onClick={() => !w.phase && setWorkspace(w.id as "live" | "comms")} data-testid={`nav-${w.id}`}>
               <span>{w.label}</span>
               {w.phase && <span className="tag">{w.phase}</span>}
             </button>
           ))}
           <div className="nav-foot muted small">
-            Classification, tactile output, UART and firmware are deferred.
+            Classification and ERM output are deferred (Phase 4).
             Features are raw measurements; motion is not depth.
           </div>
         </nav>
@@ -120,7 +126,9 @@ export function Shell({ live, decoder }: { live: LiveStream; decoder?: ImageDeco
           {live.publisherError && <div className="banner error" role="alert" data-testid="publisher-error">Telemetry publisher error: {live.publisherError.error}. Displayed data may be stale.</div>}
           {status?.error && <div className="banner error" role="alert" data-testid="engine-error">Engine error: {status.error}</div>}
           {actionError && <div className="banner error" role="alert">{actionError}</div>}
-          <LiveWorkspace message={live.message} onGridMode={setGrid} decoder={decoder} mirror={config?.visualization.mirror_display ?? false} synced={live.synced} publisherError={!!live.publisherError} />
+          {workspace === "live"
+            ? <LiveWorkspace message={live.message} onGridMode={setGrid} decoder={decoder} mirror={config?.visualization.mirror_display ?? false} synced={live.synced} publisherError={!!live.publisherError} />
+            : <CommsWorkspace stream={comms} />}
         </main>
 
         <aside className="aside">

@@ -1,0 +1,308 @@
+{
+ "requested_config": {
+  "revision": 0,
+  "profile": "legacy16",
+  "send_hz": 20.0,
+  "pattern": "sequential",
+  "state": 10,
+  "patch": 0,
+  "seed": 1,
+  "manual_states": null,
+  "uart": {
+   "baud": 115200,
+   "data_bits": 8,
+   "parity": false,
+   "stop_bits": 1,
+   "fifo_bytes": 256,
+   "delivery_delay_us": 0,
+   "drop_probability": 0.0,
+   "corrupt_probability": 0.0,
+   "truncate_probability": 0.0,
+   "seed": 1
+  }
+ },
+ "native": {
+  "available": true,
+  "reason": null,
+  "label": "Production ESP32 LED firmware (unchanged sketch, native build, mock HAL) \u2014 16 patches only"
+ },
+ "epoch_wall_time": 1796097358.7026987,
+ "labels": {
+  "legacy16": "Production ESP32 LED firmware (unchanged sketch, native build, mock HAL) \u2014 16 patches only",
+  "experimental24": "Experimental 24-patch compatibility receiver \u2014 not production ESP32-S3 firmware"
+ },
+ "session": {
+  "id": "eb415f31ad6444dc904d9589031d8c58",
+  "config": {
+   "revision": 0,
+   "profile": "legacy16",
+   "send_hz": 20.0,
+   "pattern": "sequential",
+   "state": 10,
+   "patch": 0,
+   "seed": 1,
+   "manual_states": null,
+   "uart": {
+    "baud": 115200,
+    "data_bits": 8,
+    "parity": false,
+    "stop_bits": 1,
+    "fifo_bytes": 256,
+    "delivery_delay_us": 0,
+    "drop_probability": 0.0,
+    "corrupt_probability": 0.0,
+    "truncate_probability": 0.0,
+    "seed": 1
+   }
+  },
+  "continuous": false,
+  "vt_us": 150000,
+  "packet_seq_next": 3,
+  "wire_id_next": 3,
+  "rows": 4,
+  "cols": 4,
+  "label": "Production ESP32 LED firmware (unchanged sketch, native build, mock HAL) \u2014 16 patches only"
+ },
+ "state": "running",
+ "error": null,
+ "counts": {
+  "generated": 3,
+  "transmitted": 3,
+  "dropped": 0,
+  "overflow": 0,
+  "accepted": 3,
+  "rejected": 0,
+  "incomplete": 0,
+  "bytes": 45
+ },
+ "uart_faults": {
+  "dropped": 0,
+  "corrupted": 0,
+  "truncated": 0,
+  "overflow": 0
+ },
+ "fifo_bytes": 0,
+ "fifo_capacity": 256,
+ "tx_rate_hz_host": 2615.747,
+ "rate_window_s": 2.0,
+ "native_host": {
+  "alive": true,
+  "failed": null,
+  "requests": 6,
+  "exit": null,
+  "ipc_ms_p50": 0.12490013614296913,
+  "ipc_ms_p95": 0.18230010755360126
+ },
+ "last_accepted_seq": 2,
+ "output": {
+  "packet_seq": 2,
+  "depth": [
+   100,
+   25,
+   60,
+   100,
+   25,
+   60,
+   100,
+   25,
+   60,
+   100,
+   25,
+   60,
+   100,
+   25,
+   60,
+   100
+  ],
+  "blink": [
+   0,
+   1,
+   1,
+   1,
+   2,
+   2,
+   2,
+   0,
+   0,
+   0,
+   1,
+   1,
+   1,
+   2,
+   2,
+   2
+  ],
+  "led_on": [
+   0.242303,
+   0.048056,
+   0.143209,
+   0.242303,
+   0.076881,
+   0.062473,
+   0.242303,
+   0.043252,
+   0.149939,
+   0.115385,
+   0.062454,
+   0.069203,
+   0.25,
+   0.062454,
+   0.149939,
+   0.115385
+  ],
+  "now_us": 152000,
+  "window_us": 52000,
+  "loops": 13,
+  "events": {
+   "gpio": 914,
+   "pca": 612,
+   "freq": 1
+  },
+  "tail": [
+   [
+    150000,
+    "p",
+    8,
+    1639
+   ],
+   [
+    150000,
+    "p",
+    9,
+    4095
+   ],
+   [
+    150000,
+    "p",
+    10,
+    3072
+   ],
+   [
+    150000,
+    "p",
+    11,
+    4095
+   ],
+   [
+    150000,
+    "g",
+    18,
+    1
+   ],
+   [
+    151000,
+    "g",
+    18,
+    0
+   ],
+   [
+    151000,
+    "g",
+    23,
+    0
+   ],
+   [
+    151000,
+    "g",
+    19,
+    0
+   ],
+   [
+    151000,
+    "g",
+    18,
+    0
+   ],
+   [
+    151000,
+    "g",
+    5,
+    0
+   ],
+   [
+    151000,
+    "p",
+    8,
+    0
+   ],
+   [
+    151000,
+    "p",
+    9,
+    3072
+   ],
+   [
+    151000,
+    "p",
+    10,
+    1639
+   ],
+   [
+    151000,
+    "p",
+    11,
+    4095
+   ],
+   [
+    151000,
+    "g",
+    5,
+    1
+   ],
+   [
+    152000,
+    "g",
+    5,
+    0
+   ]
+  ],
+  "rx_pending": 0,
+  "input_index": 0,
+  "discarding": false,
+  "mapping_note": "Wire index p is shown on physical LED (row r, col c) with p = r + 4*c (sketch line 161)."
+ },
+ "packets": [
+  {
+   "session_id": "eb415f31ad6444dc904d9589031d8c58",
+   "packet_seq": 2,
+   "wire_frame_id": 2,
+   "command_id": 2,
+   "vt_enqueue_us": 100000,
+   "wire_bytes": 15,
+   "receiver_profile": "legacy16",
+   "result": "accepted",
+   "fault": null,
+   "reason": null,
+   "reason_basis": "firmware_observed"
+  },
+  {
+   "session_id": "eb415f31ad6444dc904d9589031d8c58",
+   "packet_seq": 1,
+   "wire_frame_id": 1,
+   "command_id": 1,
+   "vt_enqueue_us": 50000,
+   "wire_bytes": 15,
+   "receiver_profile": "legacy16",
+   "result": "accepted",
+   "fault": null,
+   "reason": null,
+   "reason_basis": "firmware_observed"
+  },
+  {
+   "session_id": "eb415f31ad6444dc904d9589031d8c58",
+   "packet_seq": 0,
+   "wire_frame_id": 0,
+   "command_id": 0,
+   "vt_enqueue_us": 0,
+   "wire_bytes": 15,
+   "receiver_profile": "legacy16",
+   "result": "accepted",
+   "fault": null,
+   "reason": null,
+   "reason_basis": "firmware_observed"
+  }
+ ],
+ "type": "comms",
+ "seq": 2,
+ "generation": 1
+}
