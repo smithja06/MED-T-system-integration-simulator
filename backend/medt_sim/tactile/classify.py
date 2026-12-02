@@ -1,7 +1,8 @@
 """Phase 4A normalisation, classification and mapping (SIMULATOR-SPECIFIC, EXPERIMENTAL). Pure and deterministic.
 
 Unavailable data stays unavailable: a missing, invalid, non-finite or out-of-domain feature yields ``None`` with a
-reason; it is never replaced by 0 (which would be a valid "no texture" / "no motion" measurement).
+reason; it is never replaced by 0 (which would be a valid "no texture" / "no motion" measurement). Contradictory
+input (a FeatureFrame whose grid fields, patch identities or availability flags disagree) is REJECTED, not repaired.
 """
 from __future__ import annotations
 
@@ -11,26 +12,51 @@ from typing import Optional, Sequence
 from ..contracts import FeatureFrame
 from .contracts import (MOTION_UNITS, ClassifierConfig, ExperimentalMapping, LegacyMapping, MotionSource,
                         NormalizationConfig, PatchInput, PatchResult, SourceIdentity, TactileCommand,
-                        TactileFrameResult)
+                        TactileFrameResult, check_layout, grid_mode_for)
 
 
 # ------------------------------------------------------------------------------------------------- inputs
+def _check_frame(frame: FeatureFrame) -> None:
+    """Every grid/identity/availability field of a FeatureFrame must agree (C-02, P2)."""
+    rows, cols = frame.grid_rows, frame.grid_cols
+    if grid_mode_for(rows, cols) != frame.grid_mode:
+        raise ValueError(f"FeatureFrame grid_mode {frame.grid_mode} contradicts grid_rows/grid_cols {rows}x{cols}")
+    check_layout(rows, cols, frame.patches, "FeatureFrame")
+    if frame.flow_interval is not None and frame.flow_reset_reason is not None:
+        raise ValueError("FeatureFrame has a flow interval and a flow reset reason at the same time")
+    for p in frame.patches:
+        if p.edge_valid != (p.edge_density is not None):
+            raise ValueError(f"patch {p.patch_id}: edge_valid={p.edge_valid} contradicts edge_density")
+        if p.motion_valid != (p.motion_raw_px is not None):
+            raise ValueError(f"patch {p.patch_id}: motion_valid={p.motion_valid} contradicts motion_raw_px")
+        if p.motion_comp_valid != (p.motion_comp_px is not None):
+            raise ValueError(f"patch {p.patch_id}: motion_comp_valid contradicts motion_comp_px")
+        if frame.flow_interval is None and (p.motion_valid or p.motion_raw_px_per_s is not None):
+            raise ValueError(f"patch {p.patch_id}: motion present although the frame has no flow interval")
+        if not p.motion_valid and p.motion_raw_px_per_s is not None:
+            raise ValueError(f"patch {p.patch_id}: motion rate present although motion is invalid")
+
+
 def inputs_from_feature_frame(frame: FeatureFrame, motion_source: MotionSource) -> tuple[SourceIdentity, list[PatchInput]]:
     """Patch inputs + provenance from a real FeatureFrame, with explicit unavailability reasons."""
+    _check_frame(frame)
     src = SourceIdentity(kind="feature_frame", session_id=frame.session_id, frame_id=frame.frame_id,
                          config_revision=frame.config_revision, continuity_generation=frame.continuity_generation,
                          source_frame_index=frame.source_frame_index)
     out = []
     for p in frame.patches:
-        edge_why = None if (p.edge_valid and p.edge_density is not None) else "edge_unavailable"
+        edge_why = None if p.edge_density is not None else "edge_unavailable"
         motion = getattr(p, motion_source)
-        motion_why = None
         if frame.flow_interval is None:
             motion_why = f"no_flow_history: {frame.flow_reset_reason or 'no previous frame in this continuity generation'}"
-        elif motion_source == "motion_comp_px" and not p.motion_comp_valid:
+        elif motion_source == "motion_comp_px" and motion is None:
             motion_why = f"compensated_motion_unavailable: compensation {frame.compensation.status}"
-        elif not p.motion_valid or motion is None:
+        elif motion_source == "motion_raw_px_per_s" and motion is None and p.motion_valid:
+            motion_why = "motion_raw_px_per_s_unavailable: flow interval dt_s <= 0"
+        elif motion is None:
             motion_why = f"{motion_source}_unavailable"
+        else:
+            motion_why = None
         out.append(PatchInput(grid_rows=frame.grid_rows, grid_cols=frame.grid_cols,
                               patch_id=p.patch_id, row=p.row, col=p.col,
                               edge_density=None if edge_why else p.edge_density,
@@ -42,40 +68,37 @@ def inputs_from_feature_frame(frame: FeatureFrame, motion_source: MotionSource) 
 def inputs_from_arrays(rows: int, cols: int, edge: Sequence[Optional[float]], motion: Sequence[Optional[float]],
                        motion_source: MotionSource, label: str) -> tuple[SourceIdentity, list[PatchInput]]:
     """Synthetic feature arrays (row-major, patch_id = row*cols + col). No camera-frame identity is fabricated."""
+    grid_mode_for(rows, cols)
     n = rows * cols
     if len(edge) != n or len(motion) != n:
-        raise ValueError(f"expected {n} values for a {rows}x{cols} grid")
+        raise ValueError(f"expected exactly {n} values for a {rows}x{cols} grid")
     src = SourceIdentity(kind="synthetic", synthetic_label=label)
     return src, [PatchInput(grid_rows=rows, grid_cols=cols, patch_id=i, row=i // cols, col=i % cols,
-                            edge_density=edge[i], motion=motion[i],
-                            motion_source=motion_source,
+                            edge_density=edge[i], motion=motion[i], motion_source=motion_source,
                             edge_unavailable=None if edge[i] is not None else "edge_unavailable (synthetic input)",
                             motion_unavailable=None if motion[i] is not None else "motion_unavailable (synthetic input)")
                  for i in range(n)]
 
 
-def _check_grid(rows: int, cols: int, inputs: Sequence[PatchInput]) -> None:
-    if (rows, cols) not in ((6, 4), (4, 4)):
-        raise ValueError(f"unsupported grid {rows}x{cols}: expected 6x4 or 4x4")
-    if len(inputs) != rows * cols:
-        raise ValueError(f"{len(inputs)} patches for a {rows}x{cols} grid (no truncation or padding)")
-    for i, p in enumerate(inputs):
+def _check_inputs(rows: int, cols: int, inputs: Sequence[PatchInput]) -> None:
+    check_layout(rows, cols, inputs, "classification input")
+    for p in inputs:
         if (p.grid_rows, p.grid_cols) != (rows, cols):
-            raise ValueError(f"patch {i} was measured on a {p.grid_rows}x{p.grid_cols} grid, not {rows}x{cols} "
+            raise ValueError(f"patch {p.patch_id} was measured on a {p.grid_rows}x{p.grid_cols} grid, not {rows}x{cols} "
                              "(a 6x4 grid is never truncated or reinterpreted as 4x4)")
-        if (p.patch_id, p.row, p.col) != (i, i // cols, i % cols):
-            raise ValueError(f"patch {i}: identity must be row-major patch_id = row*cols + col")
 
 
 # ------------------------------------------------------------------------------------------------- normalisation
 def _norm(value: Optional[float], rng, name: str, domain_max: Optional[float]) -> tuple[Optional[float], Optional[str]]:
     if value is None:
         return None, None
-    if not isinstance(value, (int, float)) or not math.isfinite(value):
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
         return None, f"{name}_non_finite"
     if value < 0 or (domain_max is not None and value > domain_max):
         return None, f"{name}_out_of_domain"
     x = (value - rng.lo) / (rng.hi - rng.lo)
+    if not math.isfinite(x):
+        return None, f"{name}_normalisation_overflow"
     return (min(1.0, max(0.0, x)) if rng.clip else x), None
 
 
@@ -111,6 +134,8 @@ class Classifier:
             return None, "combined classifier needs both edge density and motion"
         if c.strategy == "combined_weighted":
             score = (c.edge_weight * e + c.motion_weight * m) / (c.edge_weight + c.motion_weight)
+            if not math.isfinite(score):
+                return None, "combined score overflow"
             return c.level_categories[level(score, c.score_thresholds)], None
         return c.table[level(e, c.edge_thresholds)][level(m, c.motion_thresholds)], None
 
@@ -120,18 +145,21 @@ def experimental_command(category: Optional[str], mapping: ExperimentalMapping) 
     if entry is None:
         return None, (f"no experimental mapping for category {category!r}" if category is not None
                       else "unavailable patch and the mapping defines no unavailable command")
-    duty = 0.0 if entry.off else mapping.intensity_duty[entry.intensity_level]
-    spec = mapping.patterns[entry.pattern] if entry.pattern else None
-    return TactileCommand(category=category, wire_state=entry.wire_state, off=entry.off,
-                          intensity_level=entry.intensity_level, duty=duty, pattern=entry.pattern, pattern_spec=spec), None
+    wc = mapping.command_for_wire_state(entry.wire_state)  # the receiver-side meaning is the exported meaning
+    return TactileCommand(category=category, wire_state=entry.wire_state, off=wc.off,
+                          intensity_level=wc.intensity_level, duty=wc.duty,
+                          pattern=None if entry.off else entry.pattern, pattern_spec=wc.pattern_spec), None
 
 
 def legacy_state(category: Optional[str], mapping: LegacyMapping) -> tuple[Optional[int], Optional[str]]:
     if category is None:
-        return mapping.unavailable_state, (None if mapping.unavailable_state is not None
-                                           else "unavailable patch and the legacy mapping defines no state")
+        return None, "unclassified patch: the legacy firmware has no off state, so no legacy state is generated"
     st = mapping.entries.get(category)
     return st, (None if st is not None else f"no legacy mapping for category {category!r}")
+
+
+def _finite_or_none(x: Optional[float]) -> Optional[float]:
+    return x if x is not None and math.isfinite(x) else None
 
 
 # ------------------------------------------------------------------------------------------------- frame-level
@@ -139,7 +167,7 @@ def classify_inputs(source: SourceIdentity, rows: int, cols: int, inputs: Sequen
                     norm: NormalizationConfig, clf: ClassifierConfig,
                     mapping: Optional[ExperimentalMapping] = None,
                     legacy: Optional[LegacyMapping] = None) -> TactileFrameResult:
-    _check_grid(rows, cols, inputs)
+    _check_inputs(rows, cols, inputs)
     classifier = Classifier(clf)
     patches = []
     for p in inputs:
@@ -156,17 +184,18 @@ def classify_inputs(source: SourceIdentity, rows: int, cols: int, inputs: Sequen
             st, why = legacy_state(category, legacy)
             if why:
                 reasons.append(why)
-        patches.append(PatchResult(patch_id=p.patch_id, row=p.row, col=p.col, edge_density=p.edge_density,
-                                   motion=p.motion, motion_source=p.motion_source,
-                                   motion_unit=MOTION_UNITS[p.motion_source], edge_norm=e, motion_norm=m,
-                                   category=category, valid=category is not None,
+        patches.append(PatchResult(patch_id=p.patch_id, row=p.row, col=p.col,
+                                   edge_density=_finite_or_none(p.edge_density), motion=_finite_or_none(p.motion),
+                                   motion_source=p.motion_source, motion_unit=MOTION_UNITS[p.motion_source],
+                                   edge_norm=e, motion_norm=m, category=category, valid=category is not None,
                                    unavailable_reasons=tuple(dict.fromkeys(reasons)), experimental=cmd,
                                    legacy_state=st))
     return TactileFrameResult(
-        source=source, grid_rows=rows, grid_cols=cols, classifier_strategy=clf.strategy,
-        classifier_revision=clf.revision, classifier_id=clf.config_id(), normalization=norm,
-        normalization_id=norm.config_id(), mapping_name=mapping.name if mapping else None,
-        mapping_label=mapping.label if mapping else None, mapping_id=mapping.config_id() if mapping else None,
+        source=source, grid_mode=grid_mode_for(rows, cols), grid_rows=rows, grid_cols=cols,
+        classifier_strategy=clf.strategy, classifier_revision=clf.revision, classifier_id=clf.config_id(),
+        normalization=norm, normalization_id=norm.config_id(),
+        mapping_name=mapping.name if mapping else None, mapping_label=mapping.label if mapping else None,
+        mapping_id=mapping.config_id() if mapping else None,
         legacy_mapping_name=legacy.name if legacy else None, legacy_mapping_id=legacy.config_id() if legacy else None,
         patches=tuple(patches))
 

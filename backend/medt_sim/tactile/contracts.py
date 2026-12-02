@@ -1,15 +1,27 @@
-"""Phase 4A contracts (SIMULATOR-SPECIFIC, EXPERIMENTAL). All models are frozen and reject unknown fields.
+"""Phase 4A contracts (SIMULATOR-SPECIFIC, EXPERIMENTAL). Hardened in Phase 4A.1.
 
-Configuration identity: ``config_id()`` is a stable hash of the canonical JSON of a configuration, recorded in every
-result so that equal inputs + equal configuration are provably the same run.
+Configuration integrity (C-03):
+  * every configuration model is frozen, rejects unknown fields and non-finite numbers, and holds only immutable
+    data: tuples and ``FrozenMap`` (an immutable, key-sorted mapping copied at validation), so neither the model nor
+    the objects passed to its constructor can change it afterwards;
+  * ``model_copy(update=...)`` re-validates (it never bypasses the validators);
+  * ``config_id()`` is the SEMANTIC identity: sha256 of canonical JSON (sorted keys, no NaN/inf, ordered sequences kept
+    in order) of the configuration EXCLUDING ``revision``. Dictionary insertion order never changes it; any change of
+    a semantic parameter does. ``revision`` is a separate, human-managed counter recorded next to the id.
+Layout integrity (C-02): ``check_layout`` is the single canonical check (supported grid, exact cardinality, canonical
+  row-major patch identity and order) used at every public boundary.
+Wire-state integrity (C-01): within one experimental mapping every wire state has exactly one command meaning;
+  ``command_for_wire_state`` recovers it.
 """
 from __future__ import annotations
 
 import hashlib
+import json
 import math
-from typing import Literal, Optional
+from collections.abc import Mapping
+from typing import Annotated, Any, ClassVar, Iterator, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, PlainSerializer, model_validator
 
 from ..comms import v1
 
@@ -20,17 +32,68 @@ MOTION_UNITS: dict[str, str] = {
     "motion_comp_px": "px per processed-frame pair, residual |flow| after global-motion compensation",
 }
 EDGE_UNIT = "fraction (Canny edge pixels / valid pixels)"
+SUPPORTED_GRIDS: dict[tuple[int, int], str] = {(4, 4): "4x4", (6, 4): "6x4"}  # (rows, cols) -> grid_mode
+LEGACY_STATES = tuple(v1.LEGACY_VALID_STATES)  # 0, 1, 2, 4, 5, 6, 8, 9, 10 (no off; 0 = 25 % at 1 Hz)
+
+
+# ------------------------------------------------------------------------------------------------- immutability
+class FrozenMap(Mapping):
+    """Immutable, key-sorted mapping (a private copy of the validated input). No item or attribute assignment."""
+    __slots__ = ("_d",)
+
+    def __init__(self, data: Mapping):
+        object.__setattr__(self, "_d", dict(sorted(dict(data).items())))
+
+    def __setattr__(self, name, value):
+        raise TypeError("FrozenMap is immutable")
+
+    def __getitem__(self, k):
+        return self._d[k]
+
+    def __iter__(self) -> Iterator:
+        return iter(self._d)
+
+    def __len__(self) -> int:
+        return len(self._d)
+
+    def __hash__(self):
+        return hash(tuple(self._d.items()))
+
+    def __repr__(self):
+        return f"FrozenMap({self._d!r})"
+
+
+def _frozen(v: Any) -> FrozenMap:
+    return FrozenMap(v)
+
+
+def _plain(m: Mapping) -> dict:
+    return dict(m)
+
+
+def Frozen(value_type):  # noqa: N802  (type factory)
+    return Annotated[dict[str, value_type], AfterValidator(_frozen), PlainSerializer(_plain)]
 
 
 class _M(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    """Frozen, extra-forbidding, finite-only base for configurations and results."""
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+    _id_exclude: ClassVar[frozenset] = frozenset()
 
     def config_id(self) -> str:
-        return hashlib.sha256(self.model_dump_json().encode()).hexdigest()[:16]
+        data = self.model_dump(mode="json", exclude=set(self._id_exclude))
+        text = json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+    def model_copy(self, *, update: Optional[dict] = None, deep: bool = False):
+        """Always produces a NEW, fully validated instance (pydantic's default copy would skip validation)."""
+        data = self.model_dump()
+        data.update(update or {})
+        return type(self).model_validate(data)
 
 
 def _finite(*xs: float) -> bool:
-    return all(isinstance(x, (int, float)) and math.isfinite(x) for x in xs)
+    return all(isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) for x in xs)
 
 
 def _ascending(name: str, t: tuple[float, ...]) -> None:
@@ -40,18 +103,54 @@ def _ascending(name: str, t: tuple[float, ...]) -> None:
         raise ValueError(f"{name} must be strictly ascending")
 
 
+def _names(kind: str, names) -> None:
+    for n in names:
+        if not isinstance(n, str) or not n.strip():
+            raise ValueError(f"{kind} names must be non-empty strings")
+
+
+# ------------------------------------------------------------------------------------------------- layout
+def grid_mode_for(rows: int, cols: int) -> str:
+    try:
+        return SUPPORTED_GRIDS[(rows, cols)]
+    except KeyError:
+        raise ValueError(f"unsupported grid {rows}x{cols}: only 6x4 (24 patches) and 4x4 (16 patches)") from None
+
+
+def check_layout(rows: int, cols: int, patches, what: str = "patches") -> None:
+    """Canonical layout check: supported grid, exact cardinality, row-major patch_id = row*cols + col, in order.
+    Never infers a grid from the number of patches."""
+    grid_mode_for(rows, cols)
+    n = rows * cols
+    if len(patches) != n:
+        raise ValueError(f"{what}: a {rows}x{cols} grid needs exactly {n} patches, got {len(patches)} "
+                         "(no truncation, padding or reinterpretation)")
+    ids = [p.patch_id for p in patches]
+    if sorted(ids) != list(range(n)):
+        dup = sorted({i for i in ids if ids.count(i) > 1})
+        bad = sorted(i for i in ids if not 0 <= i < n)
+        raise ValueError(f"{what}: patch ids must be exactly 0..{n - 1} (duplicates {dup}, out of range {bad})")
+    for i, p in enumerate(patches):
+        if p.patch_id != i:
+            raise ValueError(f"{what}: patches must be in canonical order (position {i} holds patch {p.patch_id})")
+        if (p.row, p.col) != (i // cols, i % cols):
+            raise ValueError(f"{what}: patch {i} must be at row {i // cols}, col {i % cols} (got {p.row}, {p.col})")
+
+
 # ------------------------------------------------------------------------------------------------- normalisation
 class FeatureRange(_M):
     """Linear map of a raw value in ``[lo, hi]`` (raw units) to ``[0, 1]``. With ``clip`` False, values outside the
-    range map outside [0, 1] (kept, not discarded)."""
+    range map outside [0, 1]."""
     lo: float
     hi: float
     clip: bool = True
 
     @model_validator(mode="after")
     def _check(self):
-        if not _finite(self.lo, self.hi) or self.hi <= self.lo:
-            raise ValueError("FeatureRange requires finite lo < hi")
+        if self.hi <= self.lo:
+            raise ValueError("FeatureRange requires lo < hi")
+        if not math.isfinite(self.hi - self.lo):
+            raise ValueError("FeatureRange span hi - lo overflows")
         return self
 
 
@@ -67,7 +166,8 @@ Strategy = Literal["edge_only", "motion_only", "combined_weighted", "combined_ta
 
 class ClassifierConfig(_M):
     """Thresholds are in NORMALISED units. A value equal to a threshold belongs to the higher level:
-    level = number of thresholds t with value >= t."""
+    level = number of thresholds t with value >= t. ``revision`` is not part of ``config_id()``."""
+    _id_exclude: ClassVar[frozenset] = frozenset({"revision"})
     revision: int = Field(0, ge=0)
     strategy: Strategy
     edge_thresholds: tuple[float, ...] = (1 / 3, 2 / 3)
@@ -75,39 +175,35 @@ class ClassifierConfig(_M):
     edge_weight: float = Field(0.5, ge=0)
     motion_weight: float = Field(0.5, ge=0)
     score_thresholds: tuple[float, ...] = (1 / 3, 2 / 3)
-    level_categories: tuple[str, ...] = ()  # edge_only / motion_only / combined_weighted: level -> category
-    table: tuple[tuple[str, ...], ...] = ()  # combined_table: table[edge_level][motion_level] -> category
+    level_categories: tuple[str, ...] = ()
+    table: tuple[tuple[str, ...], ...] = ()
 
     @model_validator(mode="after")
     def _check(self):
         for n in ("edge_thresholds", "motion_thresholds", "score_thresholds"):
             _ascending(n, getattr(self, n))
-        if not _finite(self.edge_weight, self.motion_weight):
-            raise ValueError("weights must be finite")
+        total = self.edge_weight + self.motion_weight
+        if not math.isfinite(total):
+            raise ValueError("weights overflow")
         need = {"edge_only": len(self.edge_thresholds) + 1, "motion_only": len(self.motion_thresholds) + 1,
                 "combined_weighted": len(self.score_thresholds) + 1}
         if self.strategy in need:
             if len(self.level_categories) != need[self.strategy]:
                 raise ValueError(f"{self.strategy} needs {need[self.strategy]} level_categories")
-            if any(not c for c in self.level_categories):
-                raise ValueError("category names must be non-empty")
-        if self.strategy == "combined_weighted" and self.edge_weight + self.motion_weight <= 0:
+            _names("category", self.level_categories)
+        if self.strategy == "combined_weighted" and total <= 0:
             raise ValueError("combined_weighted needs a positive total weight")
         if self.strategy == "combined_table":
             rows, cols = len(self.edge_thresholds) + 1, len(self.motion_thresholds) + 1
             if len(self.table) != rows or any(len(r) != cols for r in self.table):
                 raise ValueError(f"combined_table needs a {rows}x{cols} table (edge levels x motion levels)")
-            if any(not c for r in self.table for c in r):
-                raise ValueError("category names must be non-empty")
+            _names("category", [c for r in self.table for c in r])
         return self
-
-    def categories(self) -> set[str]:
-        return set(self.level_categories) | {c for r in self.table for c in r}
 
 
 # ------------------------------------------------------------------------------------------------- mapping
 class PatternSpec(_M):
-    """Vibration pattern: ``continuous``, or ``pulse`` (on for on_ms, off for off_ms, repeating from command time)."""
+    """Vibration pattern: ``continuous``, or ``pulse`` (on for on_ms, off for off_ms, repeating)."""
     kind: Literal["continuous", "pulse"]
     on_ms: int = Field(0, ge=0, le=60_000)
     off_ms: int = Field(0, ge=0, le=60_000)
@@ -125,26 +221,50 @@ class MappingEntry(_M):
     wire_state: int = Field(ge=0, le=15, description="Experimental 4-bit V1 nibble (NOT legacy semantics)")
     off: bool = False
     intensity_level: Optional[int] = Field(None, ge=0)
-    pattern: Optional[str] = None
+    pattern: Optional[str] = Field(None, min_length=1)
+
+
+class WireCommand(_M):
+    """Receiver-side meaning of one experimental wire state under one mapping (identified by mapping_id)."""
+    mapping_id: str
+    wire_state: int = Field(ge=0, le=15)
+    off: bool
+    intensity_level: Optional[int]
+    duty: float = Field(ge=0.0, le=1.0)
+    pattern_spec: Optional[PatternSpec]
+    categories: tuple[str, ...] = Field(description="All categories (aliases) that export this state")
 
 
 class ExperimentalMapping(_M):
-    """Category -> experimental tactile command. Separate from, and incompatible with, the legacy firmware states."""
-    name: str
+    """Category -> experimental tactile command. Separate from, and incompatible with, the legacy firmware states.
+    Aliases (several categories on one wire state) are allowed only when their commands are equivalent."""
+    name: str = Field(min_length=1)
     label: str = "EXPERIMENTAL EXAMPLE - not a team-approved mapping"
     intensity_duty: tuple[float, ...] = Field(description="Normalised drive (0..1) per intensity level")
     off_is_intensity_level: bool = Field(False, description="True: level 0 is the explicit off level (duty 0)")
-    patterns: dict[str, PatternSpec]
-    entries: dict[str, MappingEntry]
+    patterns: Frozen(PatternSpec)
+    entries: Frozen(MappingEntry)
     unavailable: Optional[MappingEntry] = Field(None, description="Command for unavailable patches; None = no command")
+
+    def _all_entries(self):
+        return list(self.entries.items()) + ([("<unavailable>", self.unavailable)] if self.unavailable else [])
+
+    def semantics(self, e: MappingEntry) -> tuple:
+        """Everything that affects the motor command (names and labels excluded)."""
+        if e.off:
+            return ("off",)
+        spec = self.patterns[e.pattern]
+        return ("drive", e.intensity_level, self.intensity_duty[e.intensity_level], spec.kind, spec.on_ms, spec.off_ms)
 
     @model_validator(mode="after")
     def _check(self):
-        if not self.intensity_duty or not all(_finite(d) and 0.0 <= d <= 1.0 for d in self.intensity_duty):
+        if not self.intensity_duty or not all(0.0 <= d <= 1.0 for d in self.intensity_duty):
             raise ValueError("intensity_duty values must be within 0..1")
         if self.off_is_intensity_level and self.intensity_duty[0] != 0.0:
             raise ValueError("off_is_intensity_level requires intensity_duty[0] == 0")
-        for cat, e in list(self.entries.items()) + ([("<unavailable>", self.unavailable)] if self.unavailable else []):
+        _names("pattern", self.patterns.keys())
+        _names("category", self.entries.keys())
+        for cat, e in self._all_entries():
             if e.off:
                 if e.pattern is not None or (e.intensity_level not in (None, 0 if self.off_is_intensity_level else None)):
                     raise ValueError(f"{cat}: an off entry has no pattern and no drive level")
@@ -153,31 +273,51 @@ class ExperimentalMapping(_M):
                 raise ValueError(f"{cat}: intensity_level out of range")
             if self.off_is_intensity_level and e.intensity_level == 0:
                 raise ValueError(f"{cat}: level 0 is the off level; use off=True")
-            if e.pattern not in self.patterns:
-                raise ValueError(f"{cat}: unknown pattern {e.pattern!r}")
+            if e.pattern is None or e.pattern not in self.patterns:
+                raise ValueError(f"{cat}: an active entry needs a defined pattern (got {e.pattern!r})")
+        seen: dict[int, tuple[str, tuple]] = {}
+        for cat, e in self._all_entries():  # C-01: one meaning per wire state
+            sem = self.semantics(e)
+            if e.wire_state in seen and seen[e.wire_state][1] != sem:
+                raise ValueError(f"wire state {e.wire_state} is ambiguous: {seen[e.wire_state][0]!r} -> "
+                                 f"{seen[e.wire_state][1]} but {cat!r} -> {sem}")
+            seen.setdefault(e.wire_state, (cat, sem))
         return self
+
+    def command_for_wire_state(self, wire_state: int) -> WireCommand:
+        """Deterministic receiver-side recovery of the command for ``wire_state`` under this mapping."""
+        if not isinstance(wire_state, int) or isinstance(wire_state, bool) or not 0 <= wire_state <= 15:
+            raise ValueError(f"wire state must be an integer 0..15, got {wire_state!r}")
+        hits = [(cat, e) for cat, e in self._all_entries() if e.wire_state == wire_state]
+        if not hits:
+            raise ValueError(f"wire state {wire_state} is not mapped by {self.name} ({self.config_id()})")
+        cat, e = hits[0]  # validated: every alias has identical semantics
+        return WireCommand(mapping_id=self.config_id(), wire_state=wire_state, off=e.off,
+                           intensity_level=e.intensity_level,
+                           duty=0.0 if e.off else self.intensity_duty[e.intensity_level],
+                           pattern_spec=None if e.off else self.patterns[e.pattern],
+                           categories=tuple(sorted(c for c, _ in hits)))
 
 
 class LegacyMapping(_M):
-    """Category -> UNCHANGED legacy firmware state ((brightness<<2)|depth, one of the nine valid values). There is
-    no off state in the legacy firmware: state 0 is 25 % intensity blinking at 1 Hz."""
-    name: str
+    """Category -> UNCHANGED legacy firmware state ((brightness<<2)|depth, one of the nine valid values). The legacy
+    firmware has no off: state 0 is 25 % intensity blinking at 1 Hz, so an unavailable patch never gets a state."""
+    name: str = Field(min_length=1)
     label: str = "EXPERIMENTAL EXAMPLE - legacy 16-patch firmware states, not a team-approved mapping"
-    entries: dict[str, int]
-    unavailable_state: Optional[int] = Field(None, description="State sent for unavailable patches; None = refuse")
+    entries: Frozen(int)
 
     @model_validator(mode="after")
     def _check(self):
-        for cat, st in list(self.entries.items()) + ([("<unavailable>", self.unavailable_state)]
-                                                    if self.unavailable_state is not None else []):
-            if st not in v1.LEGACY_VALID_STATES:
-                raise ValueError(f"{cat}: {st} is not a legacy firmware state {list(v1.LEGACY_VALID_STATES)}")
+        _names("category", self.entries.keys())
+        for cat, st in self.entries.items():
+            if st not in LEGACY_STATES:
+                raise ValueError(f"{cat}: {st} is not a legacy firmware state {list(LEGACY_STATES)}")
         return self
 
 
 def legacy_semantics(state: int) -> dict:
     """What the unchanged legacy sketch does with a state (from the sketch; never 'off')."""
-    if state not in v1.LEGACY_VALID_STATES:
+    if state not in LEGACY_STATES:
         raise ValueError(f"not a legacy state: {state}")
     return {"intensity_percent": {0: 25, 1: 60, 2: 100}[state & 3], "blink_hz": {0: 1, 1: 2, 2: 4}[state >> 2],
             "off": False}
@@ -189,8 +329,17 @@ class TactileCommand(_M):
     off: bool
     intensity_level: Optional[int]
     duty: float = Field(ge=0.0, le=1.0, description="Commanded normalised drive (PWM fraction); 0 when off")
-    pattern: Optional[str]
+    pattern: Optional[str] = Field(None, min_length=1)
     pattern_spec: Optional[PatternSpec]
+
+    @model_validator(mode="after")
+    def _check(self):
+        if self.off:
+            if self.duty != 0.0 or self.pattern is not None or self.pattern_spec is not None:
+                raise ValueError("an off command has duty 0 and no pattern")
+        elif self.pattern is None or self.pattern_spec is None:
+            raise ValueError("an active command needs an explicit pattern and pattern_spec")
+        return self
 
 
 # ------------------------------------------------------------------------------------------------- traceability
@@ -216,7 +365,10 @@ class SourceIdentity(_M):
         return self
 
 
-class PatchInput(_M):
+class PatchInput(BaseModel):
+    """One patch's raw input. Raw values may be invalid (NaN/inf/out of domain): normalisation reports them.
+    Availability must be coherent: a value is present exactly when no unavailability reason is given."""
+    model_config = ConfigDict(extra="forbid", frozen=True)
     grid_rows: int = Field(description="Grid the feature was MEASURED on (6x4 and 4x4 share row-major ids)")
     grid_cols: int
     patch_id: int = Field(ge=0)
@@ -228,13 +380,28 @@ class PatchInput(_M):
     edge_unavailable: Optional[str] = None
     motion_unavailable: Optional[str] = None
 
+    @model_validator(mode="after")
+    def _check(self):
+        grid_mode_for(self.grid_rows, self.grid_cols)
+        n, c = self.grid_rows * self.grid_cols, self.grid_cols
+        if not self.patch_id < n or (self.row, self.col) != (self.patch_id // c, self.patch_id % c):
+            raise ValueError(f"patch {self.patch_id} at ({self.row}, {self.col}) is not a canonical "
+                             f"{self.grid_rows}x{self.grid_cols} patch")
+        for name, value, why in (("edge", self.edge_density, self.edge_unavailable),
+                                 ("motion", self.motion, self.motion_unavailable)):
+            if value is None and not why:
+                raise ValueError(f"{name}: no value but marked available (give an unavailability reason)")
+            if value is not None and why:
+                raise ValueError(f"{name}: marked unavailable ({why}) but a value is present")
+        return self
+
 
 class PatchResult(_M):
-    patch_id: int
-    row: int
-    col: int
-    edge_density: Optional[float] = Field(description=f"Original value; {EDGE_UNIT}")
-    motion: Optional[float] = Field(description="Original value of the selected motion feature")
+    patch_id: int = Field(ge=0)
+    row: int = Field(ge=0)
+    col: int = Field(ge=0)
+    edge_density: Optional[float] = Field(description=f"Original value when finite; {EDGE_UNIT}")
+    motion: Optional[float] = Field(description="Original value of the selected motion feature when finite")
     motion_source: MotionSource
     motion_unit: str
     edge_norm: Optional[float]
@@ -245,9 +412,29 @@ class PatchResult(_M):
     experimental: Optional[TactileCommand] = None
     legacy_state: Optional[int] = None
 
+    @model_validator(mode="after")
+    def _check(self):
+        if self.valid != (self.category is not None):
+            raise ValueError("valid must be True exactly when a category was assigned")
+        if not self.valid and not self.unavailable_reasons:
+            raise ValueError("an unclassified patch must state why")
+        if self.legacy_state is not None:
+            if self.legacy_state not in LEGACY_STATES:
+                raise ValueError(f"legacy_state {self.legacy_state} is not a legacy firmware state {list(LEGACY_STATES)}")
+            if self.category is None:
+                raise ValueError("an unclassified patch has no legacy state (the legacy firmware has no off)")
+        if self.edge_norm is not None and self.edge_density is None:
+            raise ValueError("edge_norm without an edge value")
+        if self.motion_norm is not None and self.motion is None:
+            raise ValueError("motion_norm without a motion value")
+        if self.experimental is not None and self.experimental.category != self.category:
+            raise ValueError("experimental command category does not match the patch category")
+        return self
+
 
 class TactileFrameResult(_M):
     source: SourceIdentity
+    grid_mode: Literal["6x4", "4x4"]
     grid_rows: int
     grid_cols: int
     classifier_strategy: Strategy
@@ -262,23 +449,38 @@ class TactileFrameResult(_M):
     legacy_mapping_id: Optional[str]
     patches: tuple[PatchResult, ...]
 
+    @model_validator(mode="after")
+    def _check(self):
+        if grid_mode_for(self.grid_rows, self.grid_cols) != self.grid_mode:
+            raise ValueError(f"grid_mode {self.grid_mode} contradicts {self.grid_rows}x{self.grid_cols}")
+        check_layout(self.grid_rows, self.grid_cols, self.patches, "classification result")
+        return self
+
     def experimental_wire_states(self) -> list[int]:
-        """Experimental 4-bit states for the whole grid (raises if any patch has no command)."""
+        """Experimental 4-bit states in canonical patch order (raises if any patch has no command)."""
+        check_layout(self.grid_rows, self.grid_cols, self.patches, "experimental export")
         out = []
         for p in self.patches:
             if p.experimental is None:
                 raise ValueError(f"patch {p.patch_id} has no experimental command: {p.unavailable_reasons}")
+            if not 0 <= p.experimental.wire_state <= 15:
+                raise ValueError(f"patch {p.patch_id}: wire state outside 4 bits")
             out.append(p.experimental.wire_state)
         return out
 
     def legacy_wire_states(self) -> list[int]:
-        """States for the unchanged 16-patch legacy firmware. Only a 4x4 classification qualifies: a 6x4 grid is
-        never truncated to 16 patches."""
-        if (self.grid_rows, self.grid_cols) != (4, 4):
+        """Exactly 16 valid legacy states for the unchanged firmware. Only a canonical 4x4 classification qualifies
+        (a 6x4 grid is never truncated) and every patch must be classified (no off exists to substitute)."""
+        if (self.grid_rows, self.grid_cols, self.grid_mode) != (4, 4, "4x4"):
             raise ValueError("legacy firmware takes exactly the 4x4 grid; classify the 4x4 grid instead of truncating")
+        check_layout(4, 4, self.patches, "legacy export")
         out = []
         for p in self.patches:
             if p.legacy_state is None:
                 raise ValueError(f"patch {p.patch_id} has no legacy state: {p.unavailable_reasons}")
+            if p.legacy_state not in LEGACY_STATES:
+                raise ValueError(f"patch {p.patch_id}: {p.legacy_state} is not a legacy firmware state")
             out.append(p.legacy_state)
+        if len(out) != 16:
+            raise ValueError("legacy export must contain exactly 16 states")
         return out

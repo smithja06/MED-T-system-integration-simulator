@@ -21,15 +21,27 @@ Default parameters are illustrative only: omega_max 9000 rpm is the nominal rati
 time constants are placeholders. Nothing here is measured or calibrated; no electrical current is modeled.
 Experimental command expiry (``command_timeout_us``) is a standalone model option; it does not describe the
 unchanged legacy firmware.
+
+Command semantics (Phase 4A.1; PROVISIONAL simulator behaviour, not an approved team requirement):
+  explicit off          drive 0, inactive; the pattern state is discarded.
+  active, duty 0        an active command whose target is 0 rpm; it keeps / starts a pattern cycle and arms expiry.
+  refresh               a command at time t while ACTIVE (not off, not expired) with the SAME pattern: the pattern
+                        phase is preserved (repeated 20 Hz commands never restart a 60 ms on-period); duty may change;
+                        expiry is extended to t + timeout.
+  new activation        a command after explicit off, after expiry (a command exactly at the expiry instant counts as
+                        expired), or with a DIFFERENT pattern: a new pattern cycle starts at t.
+  expired               after command_t + timeout the target is 0 (inactive) until a new command arrives.
+Timestamps are integers (microseconds); fractional or non-integer values are rejected, never rounded.
 """
 from __future__ import annotations
 
 import math
+import numbers
 from typing import Optional, Sequence
 
 from pydantic import Field
 
-from .contracts import PatternSpec, TactileCommand, _M
+from .contracts import PatternSpec, TactileCommand, _M, check_layout
 
 CONTINUOUS = PatternSpec(kind="continuous")
 
@@ -42,12 +54,26 @@ class ErmParams(_M):
                                               "last command (standalone model option only)")
 
 
+def _time(t_us) -> int:
+    if isinstance(t_us, bool) or not isinstance(t_us, numbers.Integral):
+        raise TypeError(f"virtual time must be an integer number of microseconds, got {t_us!r}")
+    return int(t_us)
+
+
+def segments_bound(pattern: PatternSpec, dt_us: int) -> int:
+    """Upper bound on the analytic segments needed to advance a pulsed channel by dt_us (2 edges per period)."""
+    if pattern.kind != "pulse":
+        return 2
+    period = (pattern.on_ms + pattern.off_ms) * 1000
+    return 2 * (dt_us // period) + 4
+
+
 class ErmChannel:
     """One motor. Times are integer microseconds of virtual time; they must never decrease."""
 
     def __init__(self, params: ErmParams, t_us: int = 0):
         self.p = params
-        self.t_us = int(t_us)
+        self.t_us = _time(t_us)
         self.omega_rpm = 0.0
         self.duty = 0.0
         self.off = True  # explicit zero command until the first command
@@ -56,27 +82,33 @@ class ErmChannel:
         self.command_t_us: Optional[int] = None
 
     # ---------------------------------------------------------------- commands
-    def command(self, t_us: int, duty: float, pattern: Optional[PatternSpec] = None, off: bool = False) -> None:
-        """Apply a command at an explicit event time (the motor is first advanced exactly to that time)."""
-        if not (isinstance(duty, (int, float)) and math.isfinite(duty) and 0.0 <= duty <= 1.0):
+    def active(self, t_us: int) -> bool:
+        return not self.off and not self._expired(t_us)
+
+    def command(self, t_us: int, duty: float, pattern: PatternSpec = CONTINUOUS, off: bool = False) -> None:
+        """Apply a command at an explicit event time (the motor is first advanced exactly to that time).
+        See the module docstring for refresh / re-arm / off semantics."""
+        t_us = _time(t_us)
+        if isinstance(duty, bool) or not (isinstance(duty, (int, float)) and math.isfinite(duty) and 0.0 <= duty <= 1.0):
             raise ValueError("duty must be a finite value in 0..1")
+        if not isinstance(pattern, PatternSpec):
+            raise TypeError("pattern must be an explicit, validated PatternSpec (no implicit continuous drive)")
         self.advance_to(t_us)
-        new_pattern = pattern or CONTINUOUS
-        if off or duty == 0.0:
+        if off:
             self.off, self.duty = True, 0.0
-        else:
-            if self.off or new_pattern != self.pattern:
-                self.pattern_t0_us = self.t_us  # a new or changed pattern starts its cycle at the command time
-            self.off, self.duty = False, float(duty)
-        self.pattern = new_pattern
-        self.command_t_us = self.t_us
+            self.command_t_us = self.t_us
+            return
+        if not self.active(self.t_us) or pattern != self.pattern:
+            self.pattern_t0_us = self.t_us  # new activation (after off / expiry) or a changed pattern: new cycle
+        self.off, self.duty, self.pattern = False, float(duty), pattern
+        self.command_t_us = self.t_us  # refresh extends expiry; an unchanged active pattern keeps its phase
 
     def apply(self, t_us: int, cmd: Optional[TactileCommand]) -> None:
         """Apply a tactile command (None = explicit zero drive)."""
-        if cmd is None:
+        if cmd is None or cmd.off:
             self.command(t_us, 0.0, off=True)
         else:
-            self.command(t_us, cmd.duty, cmd.pattern_spec, off=cmd.off)
+            self.command(t_us, cmd.duty, cmd.pattern_spec)  # validated: an active command always has a pattern_spec
 
     # ---------------------------------------------------------------- model
     def _expired(self, t_us: int) -> bool:
@@ -84,7 +116,7 @@ class ErmChannel:
         return to is not None and self.command_t_us is not None and t_us >= self.command_t_us + to
 
     def gate_on(self, t_us: int) -> bool:
-        if self.off or self._expired(t_us):
+        if not self.active(t_us):
             return False
         if self.pattern.kind == "continuous":
             return True
@@ -107,10 +139,14 @@ class ErmChannel:
                 cands.append(t_us + (on - phase if phase < on else period - phase))
         return min(cands) if cands else None
 
-    def advance_to(self, t_us: int) -> None:
-        t_us = int(t_us)
+    def advance_to(self, t_us: int, max_segments: Optional[int] = None) -> None:
+        """Exact advance. ``max_segments`` (optional) refuses, before doing any work, an advance whose pulse edges
+        would exceed the bound (cost grows with the number of pattern edges in the interval)."""
+        t_us = _time(t_us)
         if t_us < self.t_us:
             raise ValueError(f"time must not decrease ({t_us} < {self.t_us} us)")
+        if max_segments is not None and segments_bound(self.pattern, t_us - self.t_us) > max_segments:
+            raise ValueError(f"advance of {t_us - self.t_us} us needs more than {max_segments} pattern segments")
         while self.t_us < t_us:
             nb = self._next_boundary(self.t_us)
             end = t_us if nb is None else min(t_us, nb)
@@ -145,9 +181,14 @@ class ErmArray:
     def t_us(self) -> int:
         return self.channels[0].t_us
 
-    def advance_to(self, t_us: int) -> None:
+    def advance_to(self, t_us: int, max_segments: Optional[int] = None) -> None:
+        t_us = _time(t_us)
         if t_us < self.t_us:
             raise ValueError(f"time must not decrease ({t_us} < {self.t_us} us)")
+        if max_segments is not None:
+            total = sum(segments_bound(c.pattern, t_us - c.t_us) for c in self.channels)
+            if total > max_segments:
+                raise ValueError(f"advance needs more than {max_segments} pattern segments across channels")
         for c in self.channels:
             c.advance_to(t_us)
 
@@ -158,10 +199,13 @@ class ErmArray:
             c.apply(t_us, cmd)
 
     def apply_result(self, t_us: int, result) -> None:
-        """Apply the experimental commands of a TactileFrameResult (a patch without a command -> zero drive)."""
-        if len(result.patches) != len(self.channels):
-            raise ValueError("result grid does not match the motor array")
-        self.apply(t_us, [p.experimental for p in result.patches])
+        """Apply a TactileFrameResult by CANONICAL PATCH ID (never by unchecked list position). The layout is
+        re-validated first; a patch without a command gets explicit zero drive (off)."""
+        check_layout(result.grid_rows, result.grid_cols, result.patches, "motor application")
+        if result.grid_rows * result.grid_cols != len(self.channels):
+            raise ValueError(f"a {result.grid_rows}x{result.grid_cols} result does not match {len(self.channels)} motors")
+        by_id = {p.patch_id: p.experimental for p in result.patches}
+        self.apply(t_us, [by_id[i] for i in range(len(self.channels))])
 
     def snapshot(self) -> list[dict]:
         return [c.sample() for c in self.channels]

@@ -11,7 +11,7 @@ from pydantic import ValidationError
 from medt_sim.tactile import presets as P
 from medt_sim.tactile.classify import classify_inputs, inputs_from_arrays
 from medt_sim.tactile.contracts import PatternSpec
-from medt_sim.tactile.erm import ErmArray, ErmChannel, ErmParams
+from medt_sim.tactile.erm import CONTINUOUS, ErmArray, ErmChannel, ErmParams
 
 LN2 = 0.6931471805599453
 W = 9000.0
@@ -144,7 +144,7 @@ def test_experimental_command_timeout():
 def test_numerical_stability_and_bounds():
     c = ch(tau_up=1e-6, tau_down=60.0)
     for i in range(10_000):
-        c.command(i * 7, (i * 37 % 101) / 100.0, PatternSpec(kind="pulse", on_ms=1, off_ms=2) if i % 3 else None)
+        c.command(i * 7, (i * 37 % 101) / 100.0, PatternSpec(kind="pulse", on_ms=1, off_ms=2) if i % 3 else CONTINUOUS)
         assert 0.0 <= c.omega_rpm <= W and math.isfinite(c.omega_rpm)
     with pytest.raises(ValueError):
         c.command(10**6, 1.5)

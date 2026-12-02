@@ -130,7 +130,11 @@ def test_deterministic_output_and_identity():
     b = run(6, 4, list(edge), list(motion), P.EXAMPLE_COMBINED_TABLE.model_copy(), P.EXAMPLE_NINE_STATE_MAPPING)
     assert a.model_dump_json() == b.model_dump_json()
     c = run(6, 4, edge, motion, P.EXAMPLE_COMBINED_TABLE.model_copy(update={"revision": 1}), P.EXAMPLE_NINE_STATE_MAPPING)
-    assert c.classifier_revision == 1 and c.classifier_id != a.classifier_id  # configuration identity is recorded
+    # Phase 4A.1: revision is recorded separately and is NOT part of the semantic id; a semantic change is
+    assert c.classifier_revision == 1 and c.classifier_id == a.classifier_id
+    d = run(6, 4, edge, motion, P.EXAMPLE_COMBINED_TABLE.model_copy(update={"edge_thresholds": (0.3, 0.7)}),
+            P.EXAMPLE_NINE_STATE_MAPPING)
+    assert d.classifier_id != a.classifier_id
 
 
 @pytest.mark.parametrize("rows,cols", [(6, 4), (4, 4)])
