@@ -14,4 +14,5 @@ Follow `AGENTS.md`. It is the shared guidance for all agents in this repository.
   - the vendored sketch is never edited;
   - native rejection reasons are host-inferred;
   - the 24-patch receiver is experimental.
-- Start with the latest handoff (currently `docs/phase-03.4-handoff.md`, then the 3.3, 3.2, 3.1 and 3.0 handoffs), then `docs/setup.md`. Known debt: `docs/technical-debt.md`.
+- Phase 4A tactile components live in `backend/medt_sim/tactile/` (see `docs/tactile-components.md`). They are not wired into the comms runtime until the Phase 3 gate passes, and all presets are examples.
+- Start with the latest handoff (currently `docs/phase-04a-handoff.md` and `docs/phase-03.4-handoff.md`, then the 3.3, 3.2, 3.1 and 3.0 handoffs), then `docs/setup.md`. Known debt: `docs/technical-debt.md`.

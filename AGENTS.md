@@ -44,6 +44,12 @@ This guidance applies to every coding agent (Claude Code, Codex, others) working
 - Grids: `6x4` (default) and `4x4` (legacy). `patch_id = row*cols + col` on the unmirrored, rotation-corrected processed image. Never truncate 24 patches to 16. Keep the camera grid, logical ids, physical placement and firmware channels separate (ADR-0008).
 - Edge density and DIS stay **independent extractors** sharing one grayscale frame. Combined logic goes through `CombinedStrategy` (ADR-0010). Do not couple edge density to intensity or DIS to pattern.
 - No finalised classification or tactile semantics until Phase 4 is approved.
+- Phase 4A (`backend/medt_sim/tactile/`):
+  - unavailable features stay `None` with a reason, never 0;
+  - experimental mappings (4-bit, configurable off) and legacy mappings (nine firmware states, no off) stay separate types;
+  - every result records its source identity and config ids, and synthetic input never carries a camera-frame identity;
+  - the ERM model uses integer-µs virtual time;
+  - do not connect any of this to the comms runtime before the Phase 3 gate.
 - `None`/`null` means unavailable. Never substitute 0.
 - Contracts: `backend/medt_sim/contracts.py` is authoritative. After changing it, run `python scripts/export_schemas.py` and `cd frontend && npm run gen:types`. Never hand-edit `generated.ts`.
 - Runtime (ADR-0011): every Start, Restart and source switch is a new `Session` that owns its source, workers, slot, pipeline and accounting. Lifecycle operations take `Engine._lifecycle`. Workers must never take it and must only touch their own `Session`. Discontinuities use continuity generations, never one-frame markers. Nothing may block the asyncio loop: wrap engine calls in `asyncio.to_thread`.
