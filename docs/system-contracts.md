@@ -4,6 +4,12 @@ Status:
 - **Phase 2:** the configuration, feature, telemetry and status contracts are implemented in `backend/medt_sim/contracts.py` (authoritative).
 - **Proposal:** §4 entries marked *(Phase 3+)*, and §5-6, §9.
 
+## 0f. Phase 3.3 changes
+
+- **Native host status.** `native_host` gains `released` (process exited and stdin/stdout/stderr all closed) and `pipes_closed` (`{stdin, stdout, stderr}`, the real stream state).
+- **Stop.** Stop succeeds only when the host is released. Otherwise it returns `stop_timeout`, names the open streams, and keeps the session (`retiring`) so it can be retried.
+- **Off.** Off reports only on the workers it cancelled (`Off #n: …`). A worker started by a later On is never cancelled or reported by an earlier Off.
+
 ## 0e. Phase 3.2 changes
 
 - **Worker entries.** `session.workers[]` entries carry `id`, `state` (`starting` | `running` | `retiring` | `exited` | `start_failed`), `alive` (thread-level truth), `started`, `body_done` and `error`.

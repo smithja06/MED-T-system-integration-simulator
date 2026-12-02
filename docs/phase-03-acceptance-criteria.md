@@ -83,3 +83,13 @@ The Codex review of `89f9d8d` passed B-01, B-02, B-04 and Gate A, and left two B
 - **5:** Off/On cannot overlap. **Pass** (tests A, D).
 - **6:** retirement is explicit and tracked. **Pass** (worker states, `worker_log`, `cleanup_errors`).
 - **7:** no obsolete worker generates packets. **Pass** (the token is checked under the tick lock; tests A, D, E).
+
+## Phase 3.3 update (2026-12-01)
+
+Codex's review of `0ea49ab` left two findings: Stop lost ownership of open IPC pipes after a `Popen.wait()` exception, and Off reported a replacement worker as retiring. Both are resolved (`phase-03.3-handoff.md`). **Phase 3 is not declared approved until Codex verifies this.**
+
+| # | Criterion | Phase 3.3 result |
+|---|---|---|
+| 15 | Resources are session-owned | **Pass**: the session is held until the process has exited **and** stdin/stdout/stderr are verifiably closed; Off's outcome is bound to the workers it cancelled |
+| 16 | Stop and replacement leave no unnoticed native subprocesses | **Pass**: real-child tests A–G; 0 leftover `medt_fw_host` processes after 5 repeated runs; pipe state asserted from the real streams |
+| 20 | Automated validation passes | **Pass for comms**: 163 tests, 5/5 runs. Full backend: 2 of 3 runs fully green (325 passed / 2 skipped); 1 run had the known TD-06 vision flake |

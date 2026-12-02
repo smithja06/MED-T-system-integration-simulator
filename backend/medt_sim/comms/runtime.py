@@ -164,6 +164,7 @@ class CommsSession:
         self.workers: list[TxWorker] = []  # authoritative ownership: every worker whose thread is not confirmed dead
         self.worker_seq = 0
         self.worker_log: deque[dict] = deque(maxlen=32)  # reaped / failed workers (diagnostics)
+        self.off_seq = 0  # identity of Off operations (each Off reports only on the workers it cancelled)
         self.cleanup_errors: list[str] = []
         self.source = StateSource(cfg.profile, cfg.pattern, **cfg.source_params())
         self.uart = VirtualUart(cfg.uart)
@@ -300,11 +301,13 @@ class CommsEngine:
         if not alive:
             if s.op_lock.acquire(timeout=self.join_timeout_s):
                 try:
-                    if s.host is not None:
+                    if s.host is not None and not s.host.released:
+                        n0 = len(s.host.cleanup_errors)
                         try:
-                            s.host.close()
-                        except Exception as e:
+                            s.host.close()  # never raises; retries only what is still owned
+                        except Exception as e:  # defensive: an unexpected raise must not lose ownership
                             errors.append(f"native host close failed: {e}")
+                        errors.extend(f"native host: {x}" for x in s.host.cleanup_errors[n0:])
                     with s.lock:
                         self._abandon_pending(s, "session stopped before delivery")
                     cleaned = True
@@ -313,8 +316,10 @@ class CommsEngine:
             else:
                 tick_busy = True
         host_alive = s.host is not None and s.host.alive
+        # Phase 3.3: the host is released only when the child exited AND stdin/stdout/stderr are verifiably closed
+        host_unreleased = s.host is not None and not s.host.released
         # 5. final state from the resources actually remaining
-        retire = bool(alive or tick_busy or host_alive or not cleaned)
+        retire = bool(alive or tick_busy or host_alive or host_unreleased or not cleaned)
         with s.lock:
             s.cleanup_errors.extend(errors)
             if retire:
@@ -325,6 +330,9 @@ class CommsEngine:
                     reasons.append("a transmission tick did not finish in time (native host left open)")
                 if host_alive and cleaned:
                     reasons.append("native host did not terminate")
+                elif host_unreleased and cleaned:
+                    still = [n for n, closed in s.host.pipe_state().items() if not closed]
+                    reasons.append(f"native IPC stream(s) {still} still open (owned; retry Stop)")
                 s.state = "retiring"
                 s.error = "; ".join(reasons + errors) + "; session retiring, retry Stop"
         if retire:  # decided from remaining resources, never from a previous attempt's state
@@ -407,24 +415,27 @@ class CommsEngine:
                 self._start_worker(s)
                 self._invalidate()
                 return
+            # Phase 3.3: this Off operation's targets are fixed HERE (identity + references). Its outcome depends only
+            # on these workers; a replacement started by a later On is never cancelled, joined or reported by it.
             with s.lock:
-                owned = list(s.workers)
-                for w in owned:
+                s.off_seq += 1
+                op = s.off_seq
+                targets = list(s.workers)
+                for w in targets:
                     if w.state in (STARTING, RUNNING):
                         w.state = RETIRING
                     w.token.set()
             self._invalidate()
         # bounded waits outside the lifecycle lock (a worker may be inside native IPC, which has its own timeout)
-        for w in owned:
+        for w in targets:
             if w.started:
                 w.thread.join(self.join_timeout_s)
         self._reap(s)
-        with s.lock:
-            stuck = [w.id for w in s.workers if w.alive]
+        stuck = [w.id for w in targets if w.alive]  # thread-level truth for THIS operation's targets only
         self._invalidate()
         if stuck:
-            raise CommsStopTimeout(f"continuous worker(s) {stuck} did not retire within {self.join_timeout_s} s; "
-                                   "still owned by the session (retiring)")
+            raise CommsStopTimeout(f"Off #{op}: continuous worker(s) {stuck} did not retire within "
+                                   f"{self.join_timeout_s} s; still owned by the session (retiring)")
 
     def _start_worker(self, s: CommsSession) -> TxWorker:
         """Transactional start: register STARTING, start the thread, then RUNNING; on failure START_FAILED and the
@@ -739,6 +750,7 @@ class CommsEngine:
                 "rate_window_s": RATE_WINDOW_S,
                 "native_host": None if s.host is None else {
                     "alive": s.host.alive, "failed": s.host.failed, "requests": s.host.requests, "exit": s.host.exit_info,
+                    "released": s.host.released, "pipes_closed": s.host.pipe_state(),
                     "ipc_ms_p50": ipc[len(ipc) // 2] if ipc else None, "ipc_ms_p95": ipc[int(len(ipc) * 0.95)] if ipc else None},
                 "last_accepted_seq": s.last_accepted_seq,
                 "last_applied_seq": s.last_applied_seq,

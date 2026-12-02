@@ -66,6 +66,8 @@ This guidance applies to every coding agent (Claude Code, Codex, others) working
     - continuous workers each own a cancellation token, and a retiring worker blocks re-activation;
     - (Phase 3.2) a worker never releases its own ownership: only `_reap` does, after `Thread.is_alive()` is False;
     - worker start is transactional (`start_failed`), and Stop is staged and never closes the native host while a worker is alive or a tick holds the tick lock;
+    - (Phase 3.3) a session is cleared only when `host.released` (process exited by `poll()` and stdin/stdout/stderr verifiably closed); `close()` never raises and is retryable;
+    - Off checks only the workers it captured and cancelled;
     - the packet inspector renders a record only when its `(session_id, packet_seq)` matches, with dimensions taken from the packet.
 
 ## Workflow

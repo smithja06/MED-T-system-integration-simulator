@@ -7,7 +7,9 @@ virtual arrival times.
 Lifecycle (one instance per comms session; never shared or reused):
   start()  spawn + wait for the "ready" line (bounded); any failure cleans up the child and raises NativeHostError
   request() one request -> one reply, bounded by ``timeout_s``; a timeout or child exit marks the host FAILED
-  close()  QUIT -> bounded wait -> terminate -> bounded wait -> kill; idempotent; reports how it ended
+  close()  QUIT -> bounded wait -> terminate -> bounded wait -> kill, then close stdin/stdout/stderr independently;
+           never raises, idempotent and retryable; ``released`` is True only when the process has exited AND all
+           three pipes are verifiably closed (Phase 3.3)
 stdout is drained by a reader thread into a bounded queue; stderr into a bounded tail, so the child can never block
 on a full pipe and memory stays bounded.
 """
@@ -53,6 +55,7 @@ class NativeFirmwareHost:
         self.exit_info: Optional[str] = None
         self.requests = 0
         self.ipc_ms: deque[float] = deque(maxlen=256)
+        self.cleanup_errors: list[str] = []  # every failure seen by close(), in order (diagnostic)
 
     # ------------------------------------------------------------------ lifecycle
     def start(self) -> dict:
@@ -75,17 +78,26 @@ class NativeFirmwareHost:
 
     def _read_stdout(self):
         proc = self.proc
-        for line in proc.stdout:
-            line = line[:MAX_LINE_CHARS]
-            try:
-                self._replies.put(line, timeout=self.timeout_s)
-            except queue.Full:  # nobody is consuming: drop (the waiting request will time out truthfully)
-                pass
-        self._replies.put(None)  # EOF marker
+        try:
+            for line in proc.stdout:
+                line = line[:MAX_LINE_CHARS]
+                try:
+                    self._replies.put(line, timeout=self.timeout_s)
+                except queue.Full:  # nobody is consuming: drop (the waiting request will time out truthfully)
+                    pass
+        except (ValueError, OSError):  # the pipe was closed by close() after the child exited
+            pass
+        try:
+            self._replies.put(None, timeout=self.timeout_s)  # EOF marker
+        except queue.Full:
+            pass
 
     def _read_stderr(self):
-        for line in self.proc.stderr:
-            self._stderr.append(line.rstrip()[:500])
+        try:
+            for line in self.proc.stderr:
+                self._stderr.append(line.rstrip()[:500])
+        except (ValueError, OSError):
+            pass
 
     def _wait_reply(self) -> dict:
         try:
@@ -145,36 +157,78 @@ class NativeFirmwareHost:
     def state(self) -> dict:
         return self.request("STATE")
 
-    def close(self, grace_s: float = 1.0) -> str:
-        """Bounded shutdown; returns how the child ended. Never leaves a running child behind."""
+    PIPES = ("stdin", "stdout", "stderr")
+
+    def pipe_state(self) -> dict:
+        """Actual state of each IPC stream (True = closed). A missing stream counts as closed."""
+        p = self.proc
+        if p is None:
+            return {n: True for n in self.PIPES}
+        return {n: (getattr(p, n) is None or bool(getattr(p, n).closed)) for n in self.PIPES}
+
+    @property
+    def process_exited(self) -> bool:
+        """Authoritative process state (Popen.poll), independent of any wait() outcome."""
+        return self.proc is None or self.proc.poll() is not None
+
+    @property
+    def released(self) -> bool:
+        """True only when the child has exited AND every IPC stream is verifiably closed."""
+        return self.process_exited and all(self.pipe_state().values())
+
+    def close(self, grace_s: float = 1.0) -> Optional[str]:
+        """Release the native child and its IPC streams. Never raises; safe to call again (retry).
+
+        Stage 1 (process): if running, QUIT -> bounded wait -> terminate -> bounded wait -> kill -> bounded wait.
+          Every step is isolated: an exception (e.g. OSError from wait()) is recorded and escalation continues; the
+          outcome is decided by Popen.poll(), never by whether wait() returned.
+        Stage 2 (streams): only once the process has EXITED (never underneath a live child that may still be in
+          IPC). stdin, stdout and stderr are each closed in their own try/except and then verified via ``.closed``.
+          Streams that stay open remain owned here; a later close() retries only those (closed streams are left
+          alone, nothing is recreated).
+        Returns how the child ended; check ``released`` for the complete outcome and ``cleanup_errors`` for why."""
         p = self.proc
         if p is None:
             return "never started"
+        errors: list[str] = []
         if p.poll() is None:
             try:
                 p.stdin.write("QUIT\n")
                 p.stdin.flush()
-            except OSError:
-                pass
-            try:
-                p.wait(grace_s)
-                self.exit_info = "quit"
-            except subprocess.TimeoutExpired:
-                p.terminate()
+            except (OSError, ValueError) as e:
+                errors.append(f"QUIT write failed: {e}")
+            for how, action in (("quit", None), ("terminated", p.terminate), ("killed", p.kill)):
+                if p.poll() is not None:
+                    break
+                if action is not None:
+                    try:
+                        action()
+                    except Exception as e:
+                        errors.append(f"{how}: signal failed: {e}")
                 try:
                     p.wait(grace_s)
-                    self.exit_info = "terminated"
                 except subprocess.TimeoutExpired:
-                    p.kill()
-                    p.wait(grace_s)
-                    self.exit_info = "killed"
-        else:
+                    pass
+                except Exception as e:  # e.g. OSError from wait(): record, then trust poll()
+                    errors.append(f"wait after {how} raised {type(e).__name__}: {e}")
+                if p.poll() is not None:
+                    self.exit_info = how
+                    break
+        if p.poll() is not None:
             self.exit_info = self.exit_info or f"exited (code {p.returncode})"
-        for s in (p.stdin, p.stdout, p.stderr):
-            try:
-                s.close()
-            except Exception:
-                pass
+            for name in self.PIPES:
+                stream = getattr(p, name)
+                if stream is None or stream.closed:
+                    continue  # already released: never touched again
+                try:
+                    stream.close()
+                except Exception as e:
+                    errors.append(f"{name} close failed: {type(e).__name__}: {e}")
+                if not stream.closed:
+                    errors.append(f"{name} still open after close()")
+        else:
+            errors.append("native child still alive after QUIT/terminate/kill; IPC streams left open (owned)")
+        self.cleanup_errors.extend(errors)
         return self.exit_info
 
     def stderr_tail(self) -> list[str]:

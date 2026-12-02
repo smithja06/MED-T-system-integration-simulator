@@ -69,6 +69,11 @@ The sketch multiplexes 4 rows, so the maximum per-LED fraction is 0.25. The UI s
 
 - **One process per comms session.** It is started by `CommsEngine.start()` and never shared or inherited.
 - **Shutdown escalates** with bounds: `QUIT` → `terminate()` → `kill()`. The exit reason is recorded (`exit_info`).
+- **Phase 3.3 cleanup.** `close()` never raises and can be retried.
+  - Process state comes from `Popen.poll()`; a `wait()` exception is recorded, not trusted.
+  - Once the process has exited, stdin, stdout and stderr are closed independently and verified with `.closed`.
+  - `released` = process exited and all three streams closed.
+  - A session is cleared only when its host is released; otherwise it stays `retiring` and Stop retries only the outstanding streams.
 - **If the child dies unexpectedly,** the next request raises `NativeHostError`:
   - the session goes to `error`;
   - the packet record is `native_host_failed`;
