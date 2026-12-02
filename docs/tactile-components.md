@@ -58,9 +58,11 @@ Flow: `FeatureFrame` / synthetic arrays → **normalise** → **classify** → *
 Other settings:
 - `off_is_intensity_level` chooses whether off is one of the levels (level 0, duty 0) or a separate command.
 - `unavailable` optionally defines what an unavailable patch sends (for example, explicit off). Otherwise it has no command.
+- Since Phase 4A.1, several categories may share a wire state only if their commands are equivalent (see §7).
 
 **Legacy mapping.** Each category maps to one of the **nine unchanged firmware states** (`(brightness<<2)|depth`). It is a completely separate type:
 - There is no off. `legacy_semantics(0)` = 25 % intensity, blinking at 1 Hz.
+- An unclassified patch never gets a legacy state. The Phase 4A `unavailable_state` option was removed in 4A.1.
 - A value outside the nine states, such as 3 or 15, is rejected.
 
 **Example presets** (`presets.py`, all labelled "EXPERIMENTAL EXAMPLE - not a team-approved mapping"):
@@ -115,3 +117,83 @@ Other settings:
 - **Placeholders.** The thresholds, categories, wire states, intensities, patterns and motor parameters are examples. The final nine-state and five-level semantics are unresolved.
 - **ERM model.** A single first-order lag with no start-up dead zone, no electrical model and no measured response.
 - **Not connected yet.** No camera-to-motor transmission, UI or communications wiring yet (Phase 4B).
+
+## 7. Contract rules (Phase 4A.1)
+
+### Configuration integrity and identity
+
+- **Immutable.** Every configuration is frozen, forbids unknown fields and rejects NaN/±inf.
+  - Maps (`patterns`, `entries`) are `FrozenMap`: an immutable, key-sorted copy made at validation. Neither the model nor the dict passed to its constructor can change it afterwards.
+  - `model_copy(update=…)` re-validates.
+- **Semantic identity.** `config_id()` is sha256 (16 hex characters) of canonical JSON: keys sorted, no NaN/inf, threshold and table sequences kept in their order.
+  - It **excludes `revision`**, which is a separate, human-managed counter recorded next to the id in results (`classifier_revision`).
+  - Dictionary insertion order never changes the id. Any semantic change (a threshold, a duty, a pattern timing, a state) does.
+  - IDs differ from the Phase 4A ones, which hashed insertion-ordered JSON and included `revision`.
+
+### Wire-state meaning (C-01)
+
+Within one `ExperimentalMapping`, every wire state has exactly one command meaning.
+
+**What makes two commands equivalent:**
+- off, or
+- (intensity level, duty, pattern kind, `on_ms`, `off_ms`).
+
+Category names, pattern names and labels don't count. Equivalent aliases are allowed (the example preset's `e0_m0` and `unavailable` both send off on wire 15); contradictory ones are rejected.
+
+**Recovery.** `mapping.command_for_wire_state(s)` returns a `WireCommand` with the mapping id, off, level, duty, `pattern_spec` and all alias categories. It rejects unmapped states and anything that is not an integer 0..15. Exported commands are built from this lookup, so export and recovery always agree.
+
+The V1 wire format is unchanged. Phase 4B must carry the mapping id in host-side session/trace identity.
+
+### Layout (C-02)
+
+`check_layout(rows, cols, patches)` is the single canonical check:
+- the grid is 4×4 (16 patches) or 6×4 (24 patches);
+- the patch count is exact;
+- `patch_id = row·cols + col`, in canonical order.
+
+It never infers a grid from the patch count. It is applied at:
+- FeatureFrame adaptation, which also rejects `grid_mode` vs rows/cols contradictions;
+- `PatchInput` construction;
+- classification;
+- `TactileFrameResult` construction and deserialization (results carry `grid_mode`);
+- both exports;
+- motor application. `ErmArray.apply_result` assigns commands **by canonical patch id** after re-validating.
+
+### Legacy safety
+
+- **Allowed states.** Only `0, 1, 2, 4, 5, 6, 8, 9, 10`. This is enforced at mapping construction, at result validation and deserialization (`PatchResult.legacy_state`), and again at export.
+- **Export.** `legacy_wire_states()` returns exactly 16 states, only from a canonical 4×4 result in which every patch is classified.
+
+### Availability (P2)
+
+A `PatchInput` value is present exactly when no unavailability reason is given.
+
+**FeatureFrames.** A frame is rejected when its flags and values disagree:
+- `edge_valid` vs `edge_density`, `motion_valid` vs `motion_raw_px`, or `motion_comp_valid` vs `motion_comp_px`;
+- motion is present without a flow interval;
+- a flow interval and a reset reason are present together.
+
+**Distinct cases.** A measured zero, a missing value (`*_unavailable`), an invalid value (`*_non_finite`, `*_out_of_domain`), and arithmetic overflow (`*_normalisation_overflow`, `combined score overflow`) stay distinct.
+
+**Stored values.** Raw values are stored only when they are finite.
+
+### Motor command semantics (provisional simulator behaviour, not a team requirement)
+
+| Transition | Phase | Expiry |
+|---|---|---|
+| Refresh: active, same pattern (any duty) | **kept** | extended to t + timeout |
+| New activation: after explicit off | new cycle at t | armed |
+| New activation: after expiry (a command exactly at the expiry instant counts as expired) | new cycle at t | armed |
+| Pattern change | new cycle at t | armed |
+| Active with duty 0 | an active command with target 0 rpm (keeps or starts a cycle) | armed |
+| Explicit off | inactive, drive 0 | n/a |
+
+- **Timestamps** are integers (µs). Floats, bools and strings are rejected, never rounded.
+- **Patterns** must be an explicit `PatternSpec`. `None` or an empty pattern name never means continuous drive.
+
+### Advancement cost
+
+- **The solver is exact.** Its cost is proportional to the number of pattern edges (about 1.2 µs per segment on the development PC).
+- **Measured:** advancing 24 channels by 60 s costs 1.7 s with 1/1 ms pulses (about 1.44 M segments), 0.17 s with 10/10 ms and 0.02 s with 60/60 ms. Continuous drive is effectively free.
+- **Bound.** `advance_to(t, max_segments=…)` refuses an advance that would exceed the bound, before doing any work.
+- **Deferred.** Constant-time periodic advancement is deferred (TD-07).

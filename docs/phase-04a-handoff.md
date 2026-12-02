@@ -65,3 +65,28 @@ These are model outputs, not measurements.
 - **Amplitude.** `amplitude_proxy` is not measured vibration.
 - **Not delivered.** No UI and no transmission.
 - **Technical debt.** TD-04, TD-05 and TD-06 remain open and non-blocking.
+
+## Phase 4A.1 remediation (2026-12-01)
+
+The Codex review of `de8818a..d5e1095` passed the classifiers and the ERM mathematics (a 50-digit oracle, 102 timestamps, max error 5.46e-12 rpm). It raised three P1 blockers and several P2 findings.
+
+**Fixed in `25fd85e`**, documented in `tactile-components.md` §7:
+
+| Finding | Root cause | Correction |
+|---|---|---|
+| **C-01:** off and full drive shared wire 15 | Entries were validated one at a time; nothing checked that a wire state has one meaning | Equivalence check over all command-affecting fields; `command_for_wire_state` reverse lookup; exports built from it |
+| **C-02:** sliced 6×4 frame exported as legacy; reversed result drove the wrong motors; a 1-patch "4×4" exported one nibble | Layout was checked only inside `classify_inputs`; results, FeatureFrame adaptation, exports and motors trusted their input | One `check_layout` at every boundary; `grid_mode` in results; FeatureFrame field and flag coherence; motors assigned by patch id |
+| **C-03:** mutated mapping or deserialized result exported state 15; insertion order changed ids | "Frozen" models held mutable dicts; `model_copy` skipped validation; ids hashed insertion-ordered JSON; `PatchResult.legacy_state` was unconstrained | `FrozenMap`; validating `model_copy`; canonical semantic id (revision excluded); legacy state validated at every boundary; `unavailable_state` removed |
+| **P2** | Non-finite and overflowing configs, contradictory availability, fractional timestamps, an empty pattern name meaning continuous | All rejected or reported unavailable; explicit pattern required |
+| **Motor semantics** | Refresh, re-arm and zero duty were undefined; zero duty meant off | Documented table (refresh keeps phase; off, expiry and pattern change start a new cycle; zero duty is active) |
+
+**Evidence:**
+- `scripts/repro_phase4a1.py`: all 7 cases FAIL on `d5e1095` (and on the pre-fix working tree) and PASS after.
+- **Tests:** 46 new regressions in `test_tactile_phase4a1.py`. All 85 tactile tests pass.
+- **Analytic pulse example** (9000 rpm, 50/100 ms, 60/60 ms) is unchanged: 3541.224 / 5689.085 / 4215.812 / 6000.362 / 6805.690 rpm at 25 / 50 / 100 / 200 / 400 ms.
+- **Full backend:** 439 passed, 2 skipped.
+
+**Phase 4B must also:**
+1. Carry the experimental `mapping_id` (and `classifier_id` + revision) in session/trace identity, so the receiver side can call `command_for_wire_state` under the right mapping.
+2. Apply results only through `ErmArray.apply_result`, which assigns by patch id.
+3. Impose an advancement bound (`max_segments`) and minimum pulse durations suited to the update rate.
