@@ -68,6 +68,10 @@ The sketch multiplexes 4 rows, so the maximum per-LED fraction is 0.25. The UI s
 ## 5. Process lifecycle (owned by the comms session)
 
 - **One process per comms session.** It is started by `CommsEngine.start()` and never shared or inherited.
+- **Transactional startup (Phase 3.4).** `launch()` acquires the child (`proc` is set as soon as Popen returns) and starts the readers; `handshake()` is bounded by `timeout_s`. Neither stage cleans up.
+  - The provisional session owns the host from before launch.
+  - A failed start is rolled back with the same `close()`/`released` contract as Stop.
+  - Anything left unreleased stays owned in `start_failed` (Start refused; Stop retries).
 - **Shutdown escalates** with bounds: `QUIT` → `terminate()` → `kill()`. The exit reason is recorded (`exit_info`).
 - **Phase 3.3 cleanup.** `close()` never raises and can be retried.
   - Process state comes from `Popen.poll()`; a `wait()` exception is recorded, not trusted.

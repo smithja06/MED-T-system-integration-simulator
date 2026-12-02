@@ -44,8 +44,8 @@ def find_executable() -> tuple[Optional[Path], Optional[str]]:
 
 
 class NativeFirmwareHost:
-    def __init__(self, exe: Path, owner: str, timeout_s: float = 2.0):
-        self.exe, self.owner, self.timeout_s = exe, owner, timeout_s
+    def __init__(self, exe: Path, owner: str, timeout_s: float = 2.0, close_grace_s: float = 1.0):
+        self.exe, self.owner, self.timeout_s, self.close_grace_s = exe, owner, timeout_s, close_grace_s
         self.proc: Optional[subprocess.Popen] = None
         self._replies: "queue.Queue[Optional[str]]" = queue.Queue(MAX_REPLY_QUEUE)
         self._stderr: deque[str] = deque(maxlen=50)
@@ -58,23 +58,50 @@ class NativeFirmwareHost:
         self.cleanup_errors: list[str] = []  # every failure seen by close(), in order (diagnostic)
 
     # ------------------------------------------------------------------ lifecycle
-    def start(self) -> dict:
+    # Phase 3.4: two-stage, transactional startup. Neither stage ever releases what it acquired: on failure the
+    # resources stay on THIS object (self.proc, its pipes, the reader threads), which the caller already holds, and
+    # the caller rolls back with close() and decides by ``released``. A failure can never make a child unreachable.
+    def launch(self) -> None:
+        """Stage 1: acquire the child process and start the host-side IPC readers."""
+        if self.proc is not None:
+            raise NativeHostError("native host already launched")
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         try:
-            self.proc = subprocess.Popen([str(self.exe)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                         stderr=subprocess.PIPE, text=True, bufsize=1, creationflags=flags)
-        except OSError as e:
-            raise NativeHostError(f"could not start native host: {e}") from e
-        threading.Thread(target=self._read_stdout, name=f"fw-stdout-{self.owner[:8]}", daemon=True).start()
-        threading.Thread(target=self._read_stderr, name=f"fw-stderr-{self.owner[:8]}", daemon=True).start()
+            proc = subprocess.Popen([str(self.exe)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, text=True, bufsize=1, creationflags=flags)
+        except OSError as e:  # nothing was acquired
+            raise NativeHostError(f"could not start native host: {type(e).__name__}") from e
+        self.proc = proc  # ownership of the child and its three pipes is established before anything else can fail
         try:
-            self.ready = self._wait_reply()
-            if not self.ready.get("ok") or self.ready.get("cmd") != "ready":
-                raise NativeHostError(f"unexpected startup reply: {self.ready}")
+            threading.Thread(target=self._read_stdout, name=f"fw-stdout-{self.owner[:8]}", daemon=True).start()
+            threading.Thread(target=self._read_stderr, name=f"fw-stderr-{self.owner[:8]}", daemon=True).start()
+        except Exception as e:
+            raise NativeHostError(f"host-side IPC initialisation failed: {e}") from e
+
+    def handshake(self) -> dict:
+        """Stage 2: the bounded startup handshake (``timeout_s``). Any failure raises NativeHostError."""
+        try:
+            reply = self._wait_reply()  # bounded; reports child exit (EOF) and timeout
+        except NativeHostError:
+            raise
+        except Exception as e:  # e.g. malformed JSON
+            self.failed = f"malformed startup handshake ({type(e).__name__})"
+            raise NativeHostError(self.failed) from e
+        if not isinstance(reply, dict) or not reply.get("ok") or reply.get("cmd") != "ready":
+            self.failed = "invalid startup handshake"
+            raise NativeHostError(f"{self.failed}: {str(reply)[:120]}")
+        self.ready = reply
+        return reply
+
+    def start(self) -> dict:
+        """Standalone convenience (FW-01 tests): launch + handshake, closing on failure. The comms runtime calls
+        launch()/handshake() itself so that a failed rollback stays owned by its session."""
+        try:
+            self.launch()
+            return self.handshake()
         except NativeHostError:
             self.close()
             raise
-        return self.ready
 
     def _read_stdout(self):
         proc = self.proc
@@ -176,7 +203,7 @@ class NativeFirmwareHost:
         """True only when the child has exited AND every IPC stream is verifiably closed."""
         return self.process_exited and all(self.pipe_state().values())
 
-    def close(self, grace_s: float = 1.0) -> Optional[str]:
+    def close(self, grace_s: Optional[float] = None) -> Optional[str]:
         """Release the native child and its IPC streams. Never raises; safe to call again (retry).
 
         Stage 1 (process): if running, QUIT -> bounded wait -> terminate -> bounded wait -> kill -> bounded wait.
@@ -187,6 +214,7 @@ class NativeFirmwareHost:
           Streams that stay open remain owned here; a later close() retries only those (closed streams are left
           alone, nothing is recreated).
         Returns how the child ended; check ``released`` for the complete outcome and ``cleanup_errors`` for why."""
+        grace_s = self.close_grace_s if grace_s is None else grace_s
         p = self.proc
         if p is None:
             return "never started"

@@ -93,3 +93,14 @@ Codex's review of `0ea49ab` left two findings: Stop lost ownership of open IPC p
 | 15 | Resources are session-owned | **Pass**: the session is held until the process has exited **and** stdin/stdout/stderr are verifiably closed; Off's outcome is bound to the workers it cancelled |
 | 16 | Stop and replacement leave no unnoticed native subprocesses | **Pass**: real-child tests A–G; 0 leftover `medt_fw_host` processes after 5 repeated runs; pipe state asserted from the real streams |
 | 20 | Automated validation passes | **Pass for comms**: 163 tests, 5/5 runs. Full backend: 2 of 3 runs fully green (325 passed / 2 skipped); 1 run had the known TD-06 vision flake |
+
+## Phase 3.4 update (2026-12-01)
+
+Codex's review of `0ae401e` closed every other Phase 3 finding and left native startup rollback ownership as the integration blocker. It is resolved by transactional startup plus provisional session ownership (`phase-03.4-handoff.md`, which includes the lifecycle ownership matrix). **Phase 3 is not declared approved until Codex verifies this.**
+
+| # | Criterion | Phase 3.4 result |
+|---|---|---|
+| 15 | Resources are session-owned | **Pass**: every resource is reachable from `_session` from before acquisition until confirmed release, on every path (14-path matrix) |
+| 16 | No unnoticed native subprocesses | **Pass**: a failed start never leaves an unowned child; replacement Start is refused without launching; 0 leftover `medt_fw_host` processes after 5 runs |
+| 18 | Security controls protect new endpoints | **Pass**: start still requires the token (403); rollback diagnostics are returned only through the existing protected/origin-checked API |
+| 20 | Automated validation | **Pass**: ownership suites 5/5 (215 passed, 2 skipped); full backend 341 passed / 2 skipped, 2/2 runs |

@@ -68,6 +68,8 @@ This guidance applies to every coding agent (Claude Code, Codex, others) working
     - worker start is transactional (`start_failed`), and Stop is staged and never closes the native host while a worker is alive or a tick holds the tick lock;
     - (Phase 3.3) a session is cleared only when `host.released` (process exited by `poll()` and stdin/stdout/stderr verifiably closed); `close()` never raises and is retryable;
     - Off checks only the workers it captured and cancelled;
+    - (Phase 3.4) `CommsEngine.start()` publishes the provisional session (`starting`) before acquiring anything, and native startup is `launch()` + `handshake()`, which never clean up themselves;
+    - a failed start is rolled back with `close()` + `released`, and anything unreleased stays owned in `start_failed` (Start refused, Stop retries). Never drop a session whose host is not `released`;
     - the packet inspector renders a record only when its `(session_id, packet_seq)` matches, with dimensions taken from the packet.
 
 ## Workflow

@@ -88,6 +88,11 @@ class CommsWorkerStartFailed(RuntimeError):
     """Thread.start() failed; no worker was registered as running."""
 
 
+class CommsStartRollbackIncomplete(CommsStopTimeout):
+    """Startup failed AND its rollback could not release every acquired resource. The provisional session keeps
+    owning them (state ``start_failed``); Stop retries the cleanup and Start is refused until it succeeds."""
+
+
 class CommsCancelled(RuntimeError):
     """The worker's token was cancelled before the tick started (no packet generated)."""
 
@@ -156,7 +161,9 @@ class CommsSession:
     def __init__(self, cfg: CommsConfig):
         self.id = uuid.uuid4().hex
         self.cfg = cfg
-        self.state = "running"  # running | stopping | retiring | stopped | error
+        # starting | running | start_failed | stopping | retiring | stopped | error
+        self.state = "starting"
+        self.startup_error: Optional[str] = None
         self.error: Optional[str] = None
         self.lock = threading.Lock()  # session data (records, counters, snapshots)
         self.op_lock = threading.Lock()  # serialises ticks (single sends, advances and the continuous worker)
@@ -191,8 +198,8 @@ class CommsSession:
 
 
 class CommsEngine:
-    def __init__(self, join_timeout_s: float = 4.0, ipc_timeout_s: float = 2.0):
-        self.join_timeout_s, self.ipc_timeout_s = join_timeout_s, ipc_timeout_s
+    def __init__(self, join_timeout_s: float = 4.0, ipc_timeout_s: float = 2.0, close_grace_s: float = 1.0):
+        self.join_timeout_s, self.ipc_timeout_s, self.close_grace_s = join_timeout_s, ipc_timeout_s, close_grace_s
         self._lifecycle = threading.Lock()
         self._requested = CommsConfig()
         self._session: Optional[CommsSession] = None
@@ -233,32 +240,80 @@ class CommsEngine:
         return _Release(self._lifecycle)
 
     def start(self) -> CommsSession:
+        """Transactional start (Phase 3.4). The provisional session becomes the engine's current session BEFORE any
+        resource is acquired, so every acquired resource always has a reachable owner. On failure the SAME cleanup
+        contract as Stop is applied (host.close() + host.released); if anything stays unreleased the session stays
+        current in ``start_failed`` (Start refused, Stop retries), otherwise it is cleared and Start is allowed."""
         with self._locked():
             if self._session is not None:
-                if self._session.state == "retiring":
-                    raise CommsStopTimeout("previous comms session is still retiring")
+                cur = self._session
+                if cur.state in ("retiring", "start_failed", "stopping"):
+                    raise CommsStopTimeout(f"previous comms session is {cur.state} and still owns unreleased "
+                                           "resources; Stop to retry its cleanup")
                 raise RuntimeError("comms session already running")
             cfg = self._requested
             s = CommsSession(cfg)
+            self._session = s  # provisional ownership: reachable by Stop/shutdown from here on
+            self._invalidate()
             try:
                 if cfg.profile == "legacy16":
                     exe, why = find_executable()
                     if exe is None:
                         raise CommsUnavailable(why)
-                    s.host = NativeFirmwareHost(exe, owner=s.id, timeout_s=self.ipc_timeout_s)
-                    s.host.start()
+                    s.host = NativeFirmwareHost(exe, owner=s.id, timeout_s=self.ipc_timeout_s,
+                                                close_grace_s=self.close_grace_s)
+                    s.host.launch()
+                    s.host.handshake()
                     s.receiver = NativeLegacyReceiver(s.host)
                 else:
                     s.receiver = Experimental24Receiver()
             except Exception as e:
-                if s.host is not None:
-                    s.host.close()  # partial startup never leaves a child behind
-                self._last_error = f"comms start failed: {e}"
-                raise
-            self._session = s
+                self._rollback_start(s, e)
+                raise  # unreachable: _rollback_start always raises
+            with s.lock:
+                s.state = "running"
             self._last_error = None
             self._invalidate()
             return s
+
+    def _rollback_start(self, s: CommsSession, cause: Exception) -> None:
+        """Release a failed startup with the verified Phase 3.3 contract. Always raises."""
+        s.startup_error = f"{type(cause).__name__}: {cause}"
+        if s.host is not None and not s.host.released:
+            n0 = len(s.host.cleanup_errors)
+            try:
+                s.host.close()  # never raises; retries only what is still owned
+            except Exception as e:  # defensive: must not lose ownership
+                s.cleanup_errors.append(f"native host close failed: {e}")
+            s.cleanup_errors.extend(f"native host: {x}" for x in s.host.cleanup_errors[n0:])
+        if s.host is None or s.host.released:
+            with s.lock:
+                s.state = "stopped"
+            self._session = None  # fully released: nothing left to own (the previous _last session is kept)
+            self._last_error = f"comms start failed: {cause}"
+            self._invalidate()
+            raise cause
+        outstanding = self._outstanding(s)
+        with s.lock:
+            s.state = "start_failed"
+            s.error = (f"start failed: {cause}; rollback incomplete: {outstanding}; "
+                       "the session still owns these resources; Stop retries cleanup")
+        self._invalidate()
+        raise CommsStartRollbackIncomplete(s.error) from cause
+
+    @staticmethod
+    def _outstanding(s: CommsSession) -> str:
+        parts = []
+        if s.host is not None:
+            if not s.host.process_exited:
+                parts.append("native process alive")
+            open_pipes = [n for n, closed in s.host.pipe_state().items() if not closed]
+            if open_pipes:
+                parts.append(f"IPC stream(s) {open_pipes} open")
+        alive = [w.id for w in s.workers if w.alive]
+        if alive:
+            parts.append(f"worker(s) {alive} alive")
+        return ", ".join(parts) or "none"
 
     def stop(self) -> None:
         with self._locked():
@@ -272,7 +327,7 @@ class CommsEngine:
         errors: list[str] = []
         # 1. stopping: no new ticks (stop_evt) and no new workers (state != running); cancel every owned worker
         with s.lock:
-            if s.state != "retiring":
+            if s.state not in ("retiring", "start_failed"):
                 s.state = "stopping"
             workers = list(s.workers)
             for w in workers:
@@ -333,8 +388,9 @@ class CommsEngine:
                 elif host_unreleased and cleaned:
                     still = [n for n, closed in s.host.pipe_state().items() if not closed]
                     reasons.append(f"native IPC stream(s) {still} still open (owned; retry Stop)")
-                s.state = "retiring"
-                s.error = "; ".join(reasons + errors) + "; session retiring, retry Stop"
+                s.state = "start_failed" if s.startup_error else "retiring"
+                s.error = ("; ".join(reasons + errors) + "; session retiring, retry Stop"
+                           + (f" (startup failed: {s.startup_error})" if s.startup_error else ""))
         if retire:  # decided from remaining resources, never from a previous attempt's state
             self._invalidate()
             raise CommsStopTimeout(s.error)
@@ -473,13 +529,21 @@ class CommsEngine:
         self._tick(s, generate=False)
         return {"session_id": s.id, "vt_us": s.vt_us}
 
-    def shutdown(self) -> None:
+    def shutdown(self) -> dict:
+        """Application shutdown: the same ownership-aware Stop. Returns whether everything was released; never
+        claims success while the session still owns a resource (it stays reachable for a later retry)."""
+        error = None
         try:
             self.stop()
         except Exception as e:
-            log.error("comms shutdown: %s", e)
+            error = str(e)
+            log.error("comms shutdown: cleanup incomplete: %s", e)
         self._pub_stop.set()
         self._publisher.join(self.join_timeout_s)
+        s = self._session
+        released = s is None
+        return {"released": released, "error": error,
+                "outstanding": None if released else self._outstanding(s)}
 
     def _require_running(self) -> CommsSession:
         s = self._session
@@ -725,7 +789,8 @@ class CommsEngine:
         base = {"requested_config": self._requested.model_dump(), "native": nat, "epoch_wall_time": self.epoch_wall,
                 "labels": {"legacy16": NATIVE_LABEL, "experimental24": EXPERIMENTAL_LABEL}}
         if s is None:
-            return {**base, "session": None, "state": "error" if self._last_error else "idle", "error": self._last_error}
+            return {**base, "session": None, "state": "error" if self._last_error else "idle", "error": self._last_error,
+                    "start_permitted": True}
         with s.lock:
             now = time.perf_counter_ns()
             win = [t for t in s.tx_host_ns if now - t <= RATE_WINDOW_S * 1e9]
@@ -742,6 +807,8 @@ class CommsEngine:
                             "rows": PROFILES[s.cfg.profile][0], "cols": PROFILES[s.cfg.profile][1],
                             "label": NATIVE_LABEL if s.cfg.profile == "legacy16" else EXPERIMENTAL_LABEL},
                 "state": s.state if current else "idle", "error": s.error,
+                "startup_error": s.startup_error, "outstanding": self._outstanding(s) if current else None,
+                "start_permitted": not current,
                 "counts": dict(s.counts),
                 "in_flight": len(s.in_flight), "awaiting_receiver": len(s.awaiting),
                 "uart_faults": dict(s.uart.counts),

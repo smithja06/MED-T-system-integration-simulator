@@ -4,6 +4,15 @@ Status:
 - **Phase 2:** the configuration, feature, telemetry and status contracts are implemented in `backend/medt_sim/contracts.py` (authoritative).
 - **Proposal:** §4 entries marked *(Phase 3+)*, and §5-6, §9.
 
+## 0g. Phase 3.4 changes
+
+- **Session states.** `starting` (provisional; resources may be acquired), `running`, `start_failed` (startup failed and its rollback left resources unreleased; the session still owns them), `stopping`, `retiring`, `stopped`, `error`.
+- **New snapshot fields.** `startup_error` (the original cause), `outstanding` (unreleased resources: native process, open IPC streams, live workers) and `start_permitted`.
+- **API.**
+  - `POST /api/comms/start` returns **500 `start_rollback_incomplete`** when the rollback is incomplete. It returns the original error code (for example 502 `native_host_failed`) when the rollback released everything.
+  - Start returns `stop_timeout` while a previous session still owns resources, and launches nothing.
+- **Shutdown.** `CommsEngine.shutdown()` returns `{released, error, outstanding}`.
+
 ## 0f. Phase 3.3 changes
 
 - **Native host status.** `native_host` gains `released` (process exited and stdin/stdout/stderr all closed) and `pipes_closed` (`{stdin, stdout, stderr}`, the real stream state).
