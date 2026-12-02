@@ -51,24 +51,30 @@ From acquisition until confirmed release, every resource is reachable from `Comm
 
 A resource is released only by the evidence `Popen.poll()`, the real `stream.closed` and `Thread.is_alive()`. `_session` is cleared only when `host.released` holds (process exited and all three streams closed) and no owned worker thread is alive. That is the same rule on every path: start success, start rollback, Stop, Stop retry and shutdown. Start is refused whenever `_session` is set.
 
-## Lifecycle-path ownership matrix
+## Lifecycle-path ownership matrix (updated in Phase 3.5)
 
-| # | Path | Ownership established | Resources that can exist | Cleanup invoked | Completion decided by | Incomplete cleanup keeps an owner? | Next Start |
-|---|---|---|---|---|---|---|---|
-| 1 | Normal Start | `_session = s` before launch | process, 3 pipes, 2 reader threads | n/a | handshake ok → `running` | n/a | refused (running) |
-| 2 | Process-launch failure | `_session` (provisional) | none (`proc` is None) | `_rollback_start` | `released` (True: nothing acquired) | n/a | allowed |
-| 3 | Partial host init (reader start fails) | `host.proc` set at Popen return | process, 3 pipes, maybe 1 reader | `_rollback_start` → `close()` | `released` | yes: `start_failed` | allowed if released, else refused |
-| 4 | Invalid handshake | `_session` + `host.proc` | process, pipes | `_rollback_start` → `close()` | `released` | yes: `start_failed` | as above |
-| 5 | Handshake timeout (bounded `timeout_s`) | same | same | same | `released` | yes | as above |
-| 6 | Child exit during startup (EOF) | same | exited process, pipes | same | `released` | yes | as above |
-| 7 | Startup cancellation | not supported: start is synchronous under the lifecycle lock and bounded by the handshake timeout | | | | | |
-| 8 | Startup rollback retry | `_session` in `start_failed` | whatever is outstanding | Stop → `_end` → `close()` (outstanding only) | `released` + no live worker | yes: stays `start_failed` | refused until released |
-| 9 | Normal Stop | `_session` | process, pipes, workers, ticks | `_end` (staged, Phase 3.2/3.3) | thread liveness + tick lock + `released` | yes: `retiring` | refused until released |
-| 10 | Stop after partial cleanup | `_session` (`retiring`) | outstanding only | `_end` retry | same | yes | refused until released |
-| 11 | Receiver / native IPC failure | `_session` (`error`) | process, pipes | Stop → `_end` | same | yes | refused until Stop succeeds |
-| 12 | Unexpected child exit | `_session` (`error` on next IPC) | exited process, pipes | Stop → `_end` | same | yes | refused until Stop succeeds |
-| 13 | Session replacement | old `_session` must be cleared first | | | | | refused while the old session owns anything |
-| 14 | Application shutdown | `_session` | any | `shutdown` → `stop` → `_end` | same | yes: reported `released: false`, session kept | n/a |
+**Resources** are the process, stdin/stdout/stderr, the **stdout and stderr reader threads** and the continuous workers.
+
+**`released`** (Phase 3.5) = the process has exited, all three streams are closed, and **every started reader thread has terminated** (`Thread.is_alive()`). It is the only completion predicate, and every path below uses it.
+
+**Readers** are registered in `host.readers` *before* `Thread.start()`; a reader is marked `started` only after `start()` returns.
+
+| # | Path | Ownership established | Resources that can exist | Reader threads | Cleanup invoked | Completion decided by | Incomplete cleanup keeps an owner? | Next Start |
+|---|---|---|---|---|---|---|---|---|
+| 1 | Normal Start | `_session = s` before launch | process, 3 pipes, 2 readers | registered then started in `launch()` | n/a | handshake ok → `running` | n/a | refused (running) |
+| 2 | Process-launch failure | `_session` (provisional) | none (`proc` is None) | none created | `_rollback_start` | `released` (True: nothing acquired) | n/a | allowed |
+| 3 | Partial host init (a reader's `start()` fails) | `host.proc` at Popen return; each reader in `host.readers` before its `start()` | process, 3 pipes, the stdout reader if stderr failed | failed reader → `start_failed`, never joined; started reader stays owned | `_rollback_start` → `close()` | `released` (includes the started reader) | yes: `start_failed` | allowed if released, else refused |
+| 4 | Invalid handshake | `_session` + `host.proc` + `host.readers` | process, pipes, 2 readers | owned until terminated | `_rollback_start` → `close()` | `released` | yes: `start_failed` | as above |
+| 5 | Handshake timeout (bounded `timeout_s`) | same | same | same | same | `released` | yes | as above |
+| 6 | Child exit during startup (EOF) | same | exited process, pipes, readers | readers end at EOF; join confirms | same | `released` | yes | as above |
+| 7 | Startup cancellation | not supported: start is synchronous under the lifecycle lock and bounded by the handshake timeout | | | | | | |
+| 8 | Startup rollback retry | `_session` in `start_failed` | whatever is outstanding | live readers re-joined (bounded) | Stop → `_end` → `close()` (outstanding only) | `released` + no live worker | yes: stays `start_failed` | refused until released |
+| 9 | Normal Stop | `_session` | process, pipes, readers, workers, ticks | bounded join after the process exits; a live reader stays owned (`retiring`) | `_end` (staged, Phase 3.2/3.3) | worker liveness + tick lock + `released` | yes: `retiring`, reader names in the message | refused until released |
+| 10 | Stop after partial cleanup | `_session` (`retiring`) | outstanding only | re-joined | `_end` retry | same | yes | refused until released |
+| 11 | Receiver / native IPC failure (including a malformed reply) | `_session` (`error`) | process, pipes, readers | as Stop | Stop → `_end` | same | yes | refused until Stop succeeds |
+| 12 | Unexpected child exit | `_session` (`error` on next IPC) | exited process, pipes, readers | readers end at EOF | Stop → `_end` | same | yes | refused until Stop succeeds |
+| 13 | Session replacement | old `_session` must be cleared first | | | | | | refused while the old session owns anything |
+| 14 | Application shutdown | `_session` | any | as Stop | `shutdown` → `stop` → `_end` | same | yes: `released: false` with the reader names in `outstanding`; session kept | n/a |
 
 ## Evidence
 
@@ -113,3 +119,28 @@ PASS  Scenario B: start=CommsStartRollbackIncomplete; failed child still owned b
 - **No cancel during startup.** Startup is not cancellable mid-handshake. It is bounded by `ipc_timeout_s` (2 s by default) and runs under the lifecycle lock.
 - **Frontend types.** The frontend TypeScript union does not list the new `start_failed` state. The UI shows the state verbatim and offers Stop (its existing behaviour for non-idle states), so the UI can retry cleanup, but no dedicated failed-startup view was added (frontend out of scope).
 - **Truthful, not forced.** A resource that never releases (for example a child that survives kill) keeps the subsystem in `start_failed`/`retiring` indefinitely. This is intended.
+
+## Phase 3.5 closure: native IPC reader-thread ownership (2026-12-01)
+
+Codex's review of `de8818a` found that the two host-side reader threads were started anonymously and never owned. A reader still alive after the child exited and all three streams closed was therefore invisible to `released`, and startup rollback, Stop and shutdown all reported complete cleanup.
+
+**Correction** (in `native_host.py`, plus diagnostics in `runtime.py`):
+- **Ownership:** `host.readers` holds each reader from before `start()` until `is_alive()` is False. States: registered, start_failed, running, retiring (body done, thread alive), terminated.
+- **`released`:** now also requires every started reader to have terminated.
+- **`close()`:** after the process exits, joins started readers (bounded by `close_grace_s`; never an unstarted thread or the calling thread). A live reader stays owned and is named in the diagnostics.
+- **Readers stop blocking at cleanup:** they publish with `put_nowait` once cleanup begins, so a full queue with no consumer can't hold them.
+- **Reader exceptions** are recorded and never skip cleanup.
+- **Malformed replies:** a malformed native reply now fails the host instead of desynchronising request/reply pairing. The startup wording stays "malformed startup handshake".
+
+**Evidence:**
+- `scripts/repro_phase35.py` holds the real stdout reader just before EOF. On `de8818a` all three paths FAIL: rollback and Stop claim release and admit a replacement Start; shutdown reports `released=True`. After the fix all three PASS (owned, refused, `released=False`, then complete after the reader is released).
+- `backend/tests/test_comms_phase35.py` (13 tests, real children and readers) covers:
+  - A: rollback with a live stdout reader;
+  - B/D: Stop, for stdout and for stderr;
+  - C/D: shutdown, for stdout and for stderr;
+  - E: both readers alive, one released is not enough;
+  - F: a failed reader start, for each stream;
+  - G: reader exception, malformed reply, a full queue with no consumer (bounded), EOF;
+  - H: the normal lifecycle.
+
+  The ownership suites (228 passed, 2 skipped) passed 5/5. Afterwards there were 0 `medt_fw_host` processes and 0 `fw-*` reader threads.

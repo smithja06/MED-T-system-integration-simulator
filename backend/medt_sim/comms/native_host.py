@@ -43,6 +43,29 @@ def find_executable() -> tuple[Optional[Path], Optional[str]]:
     return p, None
 
 
+class _Reader:
+    """One host-side IPC reader thread (Phase 3.5). Registered BEFORE Thread.start(); ``started`` only after start()
+    returned; ``body_done`` is set by the reader itself and never releases ownership; termination is confirmed only
+    by Thread.is_alive() being False for a started thread (same model as the comms continuous workers)."""
+    __slots__ = ("stream", "thread", "started", "body_done", "error")
+
+    def __init__(self, stream: str, thread: threading.Thread):
+        self.stream, self.thread = stream, thread
+        self.started, self.body_done, self.error = False, False, None
+
+    @property
+    def alive(self) -> bool:
+        return self.started and self.thread.is_alive()
+
+    @property
+    def state(self) -> str:
+        if not self.started:
+            return "start_failed" if self.error else "registered"
+        if self.thread.is_alive():
+            return "retiring" if self.body_done else "running"
+        return "terminated"
+
+
 class NativeFirmwareHost:
     def __init__(self, exe: Path, owner: str, timeout_s: float = 2.0, close_grace_s: float = 1.0):
         self.exe, self.owner, self.timeout_s, self.close_grace_s = exe, owner, timeout_s, close_grace_s
@@ -56,6 +79,9 @@ class NativeFirmwareHost:
         self.requests = 0
         self.ipc_ms: deque[float] = deque(maxlen=256)
         self.cleanup_errors: list[str] = []  # every failure seen by close(), in order (diagnostic)
+        self.readers: dict[str, _Reader] = {}  # Phase 3.5: owned until each STARTED thread has actually terminated
+        self._closing = threading.Event()  # readers stop blocking on the reply queue once cleanup begins
+        self.test_hooks: dict = {}  # tests only: "reader_before_exit"(stream) runs in the reader just before it ends
 
     # ------------------------------------------------------------------ lifecycle
     # Phase 3.4: two-stage, transactional startup. Neither stage ever releases what it acquired: on failure the
@@ -72,17 +98,24 @@ class NativeFirmwareHost:
         except OSError as e:  # nothing was acquired
             raise NativeHostError(f"could not start native host: {type(e).__name__}") from e
         self.proc = proc  # ownership of the child and its three pipes is established before anything else can fail
-        try:
-            threading.Thread(target=self._read_stdout, name=f"fw-stdout-{self.owner[:8]}", daemon=True).start()
-            threading.Thread(target=self._read_stderr, name=f"fw-stderr-{self.owner[:8]}", daemon=True).start()
-        except Exception as e:
-            raise NativeHostError(f"host-side IPC initialisation failed: {e}") from e
+        for stream, target in (("stdout", self._read_stdout), ("stderr", self._read_stderr)):
+            rec = _Reader(stream, threading.Thread(target=target, name=f"fw-{stream}-{self.owner[:8]}", daemon=True))
+            self.readers[stream] = rec  # registered (owned) before start
+            try:
+                rec.thread.start()
+            except Exception as e:
+                rec.error = f"{type(e).__name__}: {e}"
+                raise NativeHostError(f"host-side IPC initialisation failed ({stream} reader): {e}") from e
+            rec.started = True
 
     def handshake(self) -> dict:
         """Stage 2: the bounded startup handshake (``timeout_s``). Any failure raises NativeHostError."""
         try:
-            reply = self._wait_reply()  # bounded; reports child exit (EOF) and timeout
-        except NativeHostError:
+            reply = self._wait_reply()  # bounded; reports child exit (EOF), timeout and malformed replies
+        except NativeHostError as e:
+            if (self.failed or "").startswith("malformed native reply"):
+                self.failed = "malformed startup handshake" + self.failed[len("malformed native reply"):]
+                raise NativeHostError(self.failed) from e
             raise
         except Exception as e:  # e.g. malformed JSON
             self.failed = f"malformed startup handshake ({type(e).__name__})"
@@ -103,28 +136,46 @@ class NativeFirmwareHost:
             self.close()
             raise
 
-    def _read_stdout(self):
-        proc = self.proc
+    def _publish(self, item) -> None:
+        """Bounded hand-off to the request path. While closing (no consumer any more) never wait: drop."""
         try:
-            for line in proc.stdout:
-                line = line[:MAX_LINE_CHARS]
-                try:
-                    self._replies.put(line, timeout=self.timeout_s)
-                except queue.Full:  # nobody is consuming: drop (the waiting request will time out truthfully)
-                    pass
-        except (ValueError, OSError):  # the pipe was closed by close() after the child exited
-            pass
-        try:
-            self._replies.put(None, timeout=self.timeout_s)  # EOF marker
-        except queue.Full:
+            if self._closing.is_set():
+                self._replies.put_nowait(item)
+            else:
+                self._replies.put(item, timeout=self.timeout_s)
+        except queue.Full:  # nobody is consuming: drop (a waiting request times out truthfully)
             pass
 
+    def _read_stdout(self):
+        rec = self.readers["stdout"]
+        try:
+            for line in self.proc.stdout:
+                self._publish(line[:MAX_LINE_CHARS])
+        except (ValueError, OSError):  # the pipe was closed by close() after the child exited
+            pass
+        except Exception as e:  # never lets cleanup be bypassed: recorded, the thread still ends
+            rec.error = f"{type(e).__name__}: {e}"
+        finally:
+            rec.body_done = True
+            self._publish(None)  # EOF marker
+            hook = self.test_hooks.get("reader_before_exit")
+            if hook:
+                hook("stdout")
+
     def _read_stderr(self):
+        rec = self.readers["stderr"]
         try:
             for line in self.proc.stderr:
-                self._stderr.append(line.rstrip()[:500])
+                self._stderr.append(line.rstrip()[:500])  # bounded deque
         except (ValueError, OSError):
             pass
+        except Exception as e:
+            rec.error = f"{type(e).__name__}: {e}"
+        finally:
+            rec.body_done = True
+            hook = self.test_hooks.get("reader_before_exit")
+            if hook:
+                hook("stderr")
 
     def _wait_reply(self) -> dict:
         try:
@@ -136,7 +187,11 @@ class NativeFirmwareHost:
             code = self.proc.poll()
             self.failed = f"native host exited unexpectedly (code {code})"
             raise NativeHostError(self.failed)
-        return json.loads(line)
+        try:
+            return json.loads(line)
+        except ValueError as e:  # a malformed reply desynchronises request/reply pairing: fail the host truthfully
+            self.failed = f"malformed native reply ({type(e).__name__})"
+            raise NativeHostError(self.failed) from e
 
     @property
     def alive(self) -> bool:
@@ -198,10 +253,17 @@ class NativeFirmwareHost:
         """Authoritative process state (Popen.poll), independent of any wait() outcome."""
         return self.proc is None or self.proc.poll() is not None
 
+    def reader_state(self) -> dict:
+        return {name: r.state for name, r in self.readers.items()}
+
+    def alive_readers(self) -> list[str]:
+        return [name for name, r in self.readers.items() if r.alive]
+
     @property
     def released(self) -> bool:
-        """True only when the child has exited AND every IPC stream is verifiably closed."""
-        return self.process_exited and all(self.pipe_state().values())
+        """Complete release (Phase 3.5): the child has exited (or was never acquired), every IPC stream is verifiably
+        closed (or was never acquired), and every reader thread that was STARTED has actually terminated."""
+        return self.process_exited and all(self.pipe_state().values()) and not self.alive_readers()
 
     def close(self, grace_s: Optional[float] = None) -> Optional[str]:
         """Release the native child and its IPC streams. Never raises; safe to call again (retry).
@@ -218,6 +280,7 @@ class NativeFirmwareHost:
         p = self.proc
         if p is None:
             return "never started"
+        self._closing.set()  # from now on readers never block on the reply queue
         errors: list[str] = []
         if p.poll() is None:
             try:
@@ -256,6 +319,17 @@ class NativeFirmwareHost:
                     errors.append(f"{name} still open after close()")
         else:
             errors.append("native child still alive after QUIT/terminate/kill; IPC streams left open (owned)")
+        # Stage 3 (reader threads): bounded joins of STARTED readers only, never the calling thread; a reader still
+        # alive afterwards stays owned (released stays False) and a later close() joins it again.
+        if p.poll() is not None:
+            me = threading.current_thread()
+            for name, r in self.readers.items():
+                if not r.started or r.thread is me:
+                    continue
+                if r.thread.is_alive():
+                    r.thread.join(grace_s)
+                if r.thread.is_alive():
+                    errors.append(f"{name} reader thread still alive (owned; state {r.state})")
         self.cleanup_errors.extend(errors)
         return self.exit_info
 

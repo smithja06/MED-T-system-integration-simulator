@@ -310,6 +310,9 @@ class CommsEngine:
             open_pipes = [n for n, closed in s.host.pipe_state().items() if not closed]
             if open_pipes:
                 parts.append(f"IPC stream(s) {open_pipes} open")
+            readers = s.host.alive_readers()
+            if readers:
+                parts.append(f"native reader thread(s) {readers} alive")
         alive = [w.id for w in s.workers if w.alive]
         if alive:
             parts.append(f"worker(s) {alive} alive")
@@ -387,7 +390,11 @@ class CommsEngine:
                     reasons.append("native host did not terminate")
                 elif host_unreleased and cleaned:
                     still = [n for n, closed in s.host.pipe_state().items() if not closed]
-                    reasons.append(f"native IPC stream(s) {still} still open (owned; retry Stop)")
+                    if still:
+                        reasons.append(f"native IPC stream(s) {still} still open (owned; retry Stop)")
+                    readers = s.host.alive_readers()
+                    if readers:
+                        reasons.append(f"native reader thread(s) {readers} still alive (owned; retry Stop)")
                 s.state = "start_failed" if s.startup_error else "retiring"
                 s.error = ("; ".join(reasons + errors) + "; session retiring, retry Stop"
                            + (f" (startup failed: {s.startup_error})" if s.startup_error else ""))
@@ -818,6 +825,7 @@ class CommsEngine:
                 "native_host": None if s.host is None else {
                     "alive": s.host.alive, "failed": s.host.failed, "requests": s.host.requests, "exit": s.host.exit_info,
                     "released": s.host.released, "pipes_closed": s.host.pipe_state(),
+                    "readers": s.host.reader_state(),
                     "ipc_ms_p50": ipc[len(ipc) // 2] if ipc else None, "ipc_ms_p95": ipc[int(len(ipc) * 0.95)] if ipc else None},
                 "last_accepted_seq": s.last_accepted_seq,
                 "last_applied_seq": s.last_applied_seq,
