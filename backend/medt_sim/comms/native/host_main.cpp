@@ -9,6 +9,9 @@
 //   STATE                        report state without running
 //   QUIT                         exit
 // Every reply carries "ok". Errors never crash the host; malformed requests return ok=false.
+// Request correlation (Phase 3.6, internal IPC only): a request line may start with "@<decimal id> "; every reply to
+// it then carries "id":<id>, so the Python side can reject replies that belong to another request. The startup
+// "ready" line carries no id. Requests without a prefix still work (replies then carry no id).
 //
 // Output telemetry is derived ONLY from the sketch's own GPIO/PCA9685 writes (trace hook), integrated over the
 // RUN window: led_on[r*4+c] = fraction of the window during which physical LED (row r, col c) was driven
@@ -72,11 +75,15 @@ void mock::on_event(char k, int ch, int v) {
   tail.push_back({mock::now_us, k, ch, v});
 }
 
+static std::string g_id;  // id of the request being answered ("" = none)
+
+static std::string idf() { return g_id.empty() ? std::string() : ",\"id\":" + g_id; }
+
 static void reply_state(const char* cmd, uint64_t loops) {
   integrate(mock::now_us);
   double win = (double)(mock::now_us - window_t0);
   std::ostringstream o;
-  o << "{\"ok\":true,\"cmd\":\"" << cmd << "\",\"now_us\":" << mock::now_us << ",\"window_us\":" << (uint64_t)win
+  o << "{\"ok\":true,\"cmd\":\"" << cmd << "\"" << idf() << ",\"now_us\":" << mock::now_us << ",\"window_us\":" << (uint64_t)win
     << ",\"loops\":" << loops << ",\"depth\":[";
   for (int i = 0; i < num_LED; i++) o << (i ? "," : "") << depthGrid[i];
   o << "],\"blink\":[";
@@ -98,7 +105,7 @@ static void reply_state(const char* cmd, uint64_t loops) {
 }
 
 static void reply_error(const std::string& msg) {
-  std::cout << "{\"ok\":false,\"error\":\"" << msg << "\"}" << std::endl;
+  std::cout << "{\"ok\":false,\"error\":\"" << msg << "\"" << idf() << "}" << std::endl;
 }
 
 int main() {
@@ -110,12 +117,23 @@ int main() {
             << ",\"cols\":" << num_cols << ",\"now_us\":" << mock::now_us << "}" << std::endl;
   std::string line;
   while (std::getline(std::cin, line)) {
+    g_id.clear();
     if (line.size() > MAX_LINE) { reply_error("request too long"); continue; }
     if (!line.empty() && line.back() == '\r') line.pop_back();
     std::istringstream in(line);
     std::string cmd;
     in >> cmd;
-    if (cmd == "QUIT") { std::cout << "{\"ok\":true,\"cmd\":\"quit\"}" << std::endl; return 0; }
+    if (!cmd.empty() && cmd[0] == '@') {
+      std::string id = cmd.substr(1);
+      if (id.empty() || id.size() > 18 || id.find_first_not_of("0123456789") != std::string::npos) {
+        reply_error("bad request id");
+        continue;
+      }
+      g_id = id;
+      cmd.clear();
+      in >> cmd;
+    }
+    if (cmd == "QUIT") { std::cout << "{\"ok\":true,\"cmd\":\"quit\"" << idf() << "}" << std::endl; return 0; }
     if (cmd == "STATE") { reply_state("state", 0); continue; }
     if (cmd == "RX") {
       unsigned long long t0 = 0; double byte_us = 0; std::string hex;
@@ -130,7 +148,7 @@ int main() {
         Serial.rx.emplace_back(at, (uint8_t)v);
       }
       if (!okhex) { reply_error("bad hex"); continue; }
-      std::cout << "{\"ok\":true,\"cmd\":\"rx\",\"queued\":" << n << ",\"rx_pending\":" << Serial.rx.size() << "}" << std::endl;
+      std::cout << "{\"ok\":true,\"cmd\":\"rx\"" << idf() << ",\"queued\":" << n << ",\"rx_pending\":" << Serial.rx.size() << "}" << std::endl;
       continue;
     }
     if (cmd == "RXV") {
@@ -149,7 +167,7 @@ int main() {
       }
       if (!ok) { reply_error("bad RXV (hex, count or non-monotonic times)"); continue; }
       for (auto& it : items) Serial.rx.push_back(it);
-      std::cout << "{\"ok\":true,\"cmd\":\"rxv\",\"queued\":" << n << ",\"rx_pending\":" << Serial.rx.size() << "}" << std::endl;
+      std::cout << "{\"ok\":true,\"cmd\":\"rxv\"" << idf() << ",\"queued\":" << n << ",\"rx_pending\":" << Serial.rx.size() << "}" << std::endl;
       continue;
     }
     if (cmd == "RUN") {

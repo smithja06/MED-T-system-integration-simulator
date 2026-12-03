@@ -120,6 +120,25 @@ PASS  Scenario B: start=CommsStartRollbackIncomplete; failed child still owned b
 - **Frontend types.** The frontend TypeScript union does not list the new `start_failed` state. The UI shows the state verbatim and offers Stop (its existing behaviour for non-idle states), so the UI can retry cleanup, but no dedicated failed-startup view was added (frontend out of scope).
 - **Truthful, not forced.** A resource that never releases (for example a child that survives kill) keeps the subsystem in `start_failed`/`retiring` indefinitely. This is intended.
 
+## Phase 3.6 closure: native IPC reply validation and request correlation (2026-12-03)
+
+Codex's review of `1aac2ca` found two problems:
+- **Shape:** valid JSON of the wrong shape (`[]`, or an object without the expected fields) escaped as `AttributeError`/`KeyError`, leaving the host healthy and the session `running`, and the orphaned reply was then consumed by the next request.
+- **Correlation:** a well-formed reply to a different command satisfied the pending request, because replies were matched purely by FIFO position.
+
+**Correction:**
+- request ids `@<id>` echoed by the internal C++ host;
+- a strict per-operation reply contract;
+- any violation raises `NativeProtocolError` and fails the host closed;
+- the reader-registry snapshot is now lock-protected.
+
+The details are in `native-firmware-host.md` §8. Matrix rows 11 and 12 are unchanged: a protocol violation is one more "native IPC failure" handled by Stop → `_end` with the same `released` predicate.
+
+**Evidence:**
+- `scripts/repro_phase36.py`: A ([]), B (wrong-command reply) and C (manual Send) all FAIL on `1aac2ca` and fail closed after the fix.
+- `backend/tests/test_comms_phase36.py`: 32 tests on real children, covering non-object JSON ×7, invalid objects ×13, wrong operation, wrong/stale/duplicate/missing ids, a delayed reply after timeout, manual Send and API, continuous transmission, all valid operations, and the snapshot race.
+- IPC and ownership suites: 260 passed, 2 skipped, 5/5 runs, with 0 `medt_fw_host` processes left.
+
 ## Phase 3.5 closure: native IPC reader-thread ownership (2026-12-01)
 
 Codex's review of `de8818a` found that the two host-side reader threads were started anonymously and never owned. A reader still alive after the child exited and all three streams closed was therefore invisible to `released`, and startup rollback, Stop and shutdown all reported complete cleanup.

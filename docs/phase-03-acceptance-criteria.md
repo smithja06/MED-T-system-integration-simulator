@@ -114,3 +114,13 @@ Codex's review of `de8818a` left native IPC reader-thread ownership as the block
 | 15 | Resources are session-owned | **Pass**: both IPC reader threads are owned from registration until `is_alive()` is False; `released` includes them on every path |
 | 16 | No unnoticed native subprocesses or threads | **Pass**: held-reader rollback, Stop and shutdown all keep ownership and refuse a replacement; 0 `medt_fw_host` processes and 0 `fw-*` threads after 5 runs |
 | 20 | Automated validation | **Pass for comms**: 228 passed / 2 skipped, 5/5 runs. Full backend: 392 passed / 2 skipped, plus 1 known TD-06 vision flake |
+
+## Phase 3.6 update (2026-12-03)
+
+Codex's review of `1aac2ca` left native IPC reply validation and request correlation as the blocker. It is resolved (`native-firmware-host.md` §8; Phase 3.6 closure in `phase-03.4-handoff.md`). **Phase 3 is not declared approved until Codex verifies this.**
+
+| # | Criterion | Phase 3.6 result |
+|---|---|---|
+| 6 | Native output traces observable | **Pass**: replies are validated before use, so traces come only from correlated, well-formed firmware replies |
+| 17 | Obsolete telemetry cannot become current | **Pass**: a stale, duplicate, foreign or delayed reply can never satisfy a later request (the host fails closed) |
+| 20 | Automated validation | **Pass**: IPC/ownership suites 260 passed / 2 skipped, 5/5 runs; full backend 471 passed / 2 skipped |

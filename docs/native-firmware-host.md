@@ -109,3 +109,20 @@ The sketch multiplexes 4 rows, so the maximum per-LED fraction is 0.25. The UI s
 - **Application.** A packet is *applied* (`firmware_observed`) only when the firmware's own depth/blink arrays equal the frame's states.
 - **Overshoot.** `RUN` finishes the `loop()` in progress, so the firmware clock can end past the horizon. The sketch also reads Serial inside its row multiplex loop (line 179), so decode and application times are recorded as the firmware clock at the end of the window.
 - **Limitation.** Bytes that arrive between the horizon and that clock are handed over on the next tick, so the firmware may see them up to one `loop()` later than a continuously clocked model would.
+
+## 8. IPC reply contract and request correlation (Phase 3.6)
+
+This applies to the internal host IPC only. The MED-T V1 UART format, the sketch and the fixtures are unchanged.
+
+- **Requests.** Every ordinary request is sent as `@<id> <OP> …`. The id is strictly increasing and scoped to one `NativeFirmwareHost` instance; a replacement host starts a fresh id scope and a fresh reply queue.
+- **Replies.** The C++ host echoes `"id":<id>` in every reply. Bare requests (no `@`) are still accepted, so the cleanup `QUIT` is unchanged. A malformed `@` prefix is answered without an id.
+- **Accepting a reply.** A reply is accepted only if all of these hold:
+  - it is a JSON **object** (an array, string, number, boolean or null is rejected);
+  - its `id` equals the pending request's id;
+  - for `ok:true`, its `cmd` is the operation's reply type (`RX`→`rx`, `RXV`→`rxv`, `RUN`→`run`, `STATE`→`state`);
+  - it has exactly the documented fields with valid types (`REPLY_SCHEMAS`): non-negative integers, 16-element `depth`/`blink`/`led_on` arrays, finite `led_on` values in [0, 1], an `events` object, and `tail` entries of at most 32 `[t, kind, ch, v]`.
+- **Startup.** The `ready` line has no id and is accepted only by the handshake, which checks its exact shape.
+- **Fail closed.** Any violation raises `NativeProtocolError` and marks the host failed: non-object JSON, a missing/extra/ill-typed field, the wrong cardinality, a non-finite number, the wrong operation, or a wrong, missing, stale or duplicate id. The same applies to malformed JSON, a timeout or EOF. After that, every later request is refused, so alignment is never "recovered" by discarding lines, and a delayed reply can never satisfy a later request.
+  - Ownership of the process, pipes and readers is unaffected: Stop and shutdown retire a failed host with the normal cleanup contract.
+- **Correlated errors.** An `ok:false` reply carrying the right id (for example "RUN span exceeds 10 s") rejects only that request; the host stays usable.
+- **Runtime.** Any `NativeHostError` puts the session in `error`. Manual Send gets a structured error (API 502 `native_host_failed`, then 409 while the session is not running). A continuous worker stops making requests and stays owned until reaped. Packet traces record `native_host_failed`; success counters are not incremented.

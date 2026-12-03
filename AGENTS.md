@@ -75,6 +75,7 @@ This guidance applies to every coding agent (Claude Code, Codex, others) working
     - (Phase 3.3) a session is cleared only when `host.released` (process exited by `poll()` and stdin/stdout/stderr verifiably closed); `close()` never raises and is retryable;
     - Off checks only the workers it captured and cancelled;
     - (Phase 3.5) `host.released` also requires both IPC reader threads (registered before `start()`, owned until `is_alive()` is False) to have terminated;
+    - (Phase 3.6) native IPC requests carry `@<id>`; a reply is accepted only if it is a JSON object with the same id, the operation's `cmd` and exactly the `REPLY_SCHEMAS` fields; anything else fails the host closed (`NativeProtocolError`). Never resynchronise by discarding replies;
     - (Phase 3.4) `CommsEngine.start()` publishes the provisional session (`starting`) before acquiring anything, and native startup is `launch()` + `handshake()`, which never clean up themselves;
     - a failed start is rolled back with `close()` + `released`, and anything unreleased stays owned in `start_failed` (Start refused, Stop retries). Never drop a session whose host is not `released`;
     - the packet inspector renders a record only when its `(session_id, packet_seq)` matches, with dimensions taken from the packet.

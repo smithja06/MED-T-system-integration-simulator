@@ -12,10 +12,23 @@ Lifecycle (one instance per comms session; never shared or reused):
            three pipes are verifiably closed (Phase 3.3)
 stdout is drained by a reader thread into a bounded queue; stderr into a bounded tail, so the child can never block
 on a full pipe and memory stays bounded.
+
+IPC reply contract (Phase 3.6; internal simulator protocol, NOT the MED-T UART format):
+  * every ordinary request is sent as "@<id> <OP> ..." with a per-host, strictly increasing id; the host echoes
+    "id":<id> in its reply. A reply is accepted only if it is a JSON OBJECT whose id equals the pending request's id
+    and, when ok, whose "cmd" is the operation's reply type, with exactly the documented fields and value types
+    (``REPLY_SCHEMAS``). The startup "ready" line has no id and is accepted only by the handshake.
+  * any violation (non-object JSON, missing/extra/ill-typed field, wrong cardinality, non-finite number, wrong
+    operation, wrong/missing/stale id, malformed JSON, timeout, EOF) raises NativeProtocolError / NativeHostError and
+    marks the host FAILED: the request is rejected and every later request is refused (fail closed). Alignment is
+    never "recovered" by discarding lines. Ownership of the process, pipes and readers is unaffected; close() and the
+    session's ownership-aware Stop retire a failed host exactly like a healthy one.
+  * an ok:false reply that carries the right id is correlated: it rejects only that request (the host stays usable).
 """
 from __future__ import annotations
 
 import json
+import math
 import os
 import queue
 import subprocess
@@ -32,6 +45,63 @@ MAX_LINE_CHARS = 1 << 16
 
 class NativeHostError(RuntimeError):
     pass
+
+
+class NativeProtocolError(NativeHostError):
+    """The IPC stream can no longer be trusted (invalid or uncorrelated reply). The host is failed closed."""
+
+
+N_LED = 16
+_OPS = {"RX": "rx", "RXV": "rxv", "RUN": "run", "STATE": "state"}  # request op -> reply "cmd"
+
+
+def _is_int(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _is_num(v) -> bool:
+    return (isinstance(v, (int, float)) and not isinstance(v, bool)) and math.isfinite(v)
+
+
+def _nonneg_int(v) -> bool:
+    return _is_int(v) and v >= 0
+
+
+def _int_list(n):
+    return lambda v: isinstance(v, list) and len(v) == n and all(_is_int(x) for x in v)
+
+
+def _fraction_list(n):
+    return lambda v: isinstance(v, list) and len(v) == n and all(_is_num(x) and 0.0 <= x <= 1.0 for x in v)
+
+
+def _events(v) -> bool:
+    return isinstance(v, dict) and set(v) == {"gpio", "pca", "freq"} and all(_nonneg_int(x) for x in v.values())
+
+
+def _tail(v) -> bool:
+    return isinstance(v, list) and len(v) <= 32 and all(
+        isinstance(e, list) and len(e) == 4 and _nonneg_int(e[0]) and isinstance(e[1], str) and len(e[1]) == 1
+        and _is_int(e[2]) and _is_int(e[3]) for e in v)
+
+
+_COMMON = {"ok": lambda v: v is True, "cmd": lambda v: isinstance(v, str), "id": _nonneg_int}
+_STATE = {**_COMMON, "now_us": _nonneg_int, "window_us": _nonneg_int, "loops": _nonneg_int,
+          "depth": _int_list(N_LED), "blink": _int_list(N_LED), "led_on": _fraction_list(N_LED), "events": _events,
+          "rx_pending": _nonneg_int, "input_index": _nonneg_int, "discarding": lambda v: isinstance(v, bool),
+          "tail": _tail}
+_RX = {**_COMMON, "queued": _nonneg_int, "rx_pending": _nonneg_int}
+REPLY_SCHEMAS = {"rx": _RX, "rxv": _RX, "run": _STATE, "state": _STATE}
+_ERROR = {"ok": lambda v: v is False, "error": lambda v: isinstance(v, str), "id": _nonneg_int}
+_READY = {"ok": lambda v: v is True, "cmd": lambda v: v == "ready", "num_led": lambda v: v == N_LED,
+          "rows": lambda v: v == 4, "cols": lambda v: v == 4, "now_us": _nonneg_int}
+
+
+def _shape_errors(obj: dict, schema: dict) -> list[str]:
+    errs = [f"missing {k}" for k in schema if k not in obj]
+    errs += [f"unexpected field {k}" for k in obj if k not in schema]
+    errs += [f"invalid {k}" for k, check in schema.items() if k in obj and not check(obj[k])]
+    return errs
 
 
 def find_executable() -> tuple[Optional[Path], Optional[str]]:
@@ -80,6 +150,8 @@ class NativeFirmwareHost:
         self.ipc_ms: deque[float] = deque(maxlen=256)
         self.cleanup_errors: list[str] = []  # every failure seen by close(), in order (diagnostic)
         self.readers: dict[str, _Reader] = {}  # Phase 3.5: owned until each STARTED thread has actually terminated
+        self._readers_lock = threading.Lock()  # Phase 3.6: registration and snapshots never race (never held across IO)
+        self._next_id = 0  # Phase 3.6: request ids are scoped to this host instance
         self._closing = threading.Event()  # readers stop blocking on the reply queue once cleanup begins
         self.test_hooks: dict = {}  # tests only: "reader_before_exit"(stream) runs in the reader just before it ends
 
@@ -100,13 +172,26 @@ class NativeFirmwareHost:
         self.proc = proc  # ownership of the child and its three pipes is established before anything else can fail
         for stream, target in (("stdout", self._read_stdout), ("stderr", self._read_stderr)):
             rec = _Reader(stream, threading.Thread(target=target, name=f"fw-{stream}-{self.owner[:8]}", daemon=True))
-            self.readers[stream] = rec  # registered (owned) before start
+            self._register_reader(stream, rec)  # registered (owned) before start
             try:
                 rec.thread.start()
             except Exception as e:
                 rec.error = f"{type(e).__name__}: {e}"
                 raise NativeHostError(f"host-side IPC initialisation failed ({stream} reader): {e}") from e
             rec.started = True
+
+    def _register_reader(self, stream: str, rec: _Reader) -> None:
+        with self._readers_lock:
+            self.readers[stream] = rec
+
+    def _reader_snapshot(self) -> list:
+        """Immutable copy of the reader registry (taken under the lock; never held across a join or IPC)."""
+        with self._readers_lock:
+            return list(self.readers.items())
+
+    def _fail(self, why: str, cause: Optional[BaseException] = None) -> None:
+        self.failed = why
+        raise NativeProtocolError(why) from cause
 
     def handshake(self) -> dict:
         """Stage 2: the bounded startup handshake (``timeout_s``). Any failure raises NativeHostError."""
@@ -120,9 +205,10 @@ class NativeFirmwareHost:
         except Exception as e:  # e.g. malformed JSON
             self.failed = f"malformed startup handshake ({type(e).__name__})"
             raise NativeHostError(self.failed) from e
-        if not isinstance(reply, dict) or not reply.get("ok") or reply.get("cmd") != "ready":
+        if not isinstance(reply, dict) or _shape_errors(reply, _READY):
+            detail = "not a JSON object" if not isinstance(reply, dict) else ", ".join(_shape_errors(reply, _READY))
             self.failed = "invalid startup handshake"
-            raise NativeHostError(f"{self.failed}: {str(reply)[:120]}")
+            raise NativeProtocolError(f"{self.failed} ({detail}): {str(reply)[:120]}")
         self.ready = reply
         return reply
 
@@ -177,7 +263,8 @@ class NativeFirmwareHost:
             if hook:
                 hook("stderr")
 
-    def _wait_reply(self) -> dict:
+    def _wait_reply(self):
+        """Next reply line, JSON-decoded (any JSON value). Callers validate it (handshake / request)."""
         try:
             line = self._replies.get(timeout=self.timeout_s)
         except queue.Empty:
@@ -198,26 +285,50 @@ class NativeFirmwareHost:
         return self.proc is not None and self.proc.poll() is None
 
     def request(self, line: str) -> dict:
+        """One serialized, correlated request. Returns only a fully validated reply object (see the module docstring)."""
         import time
+        op = line.split(" ", 1)[0]
+        if op not in _OPS:
+            raise ValueError(f"unsupported native host operation {op!r}")
         with self._lock:
             if self.failed:
                 raise NativeHostError(self.failed)
             if not self.alive:
                 self.failed = f"native host not running (code {self.proc.poll() if self.proc else None})"
                 raise NativeHostError(self.failed)
+            self._next_id += 1
+            rid = self._next_id
             t0 = time.perf_counter()
             try:
-                self.proc.stdin.write(line + "\n")
+                self.proc.stdin.write(f"@{rid} {line}\n")
                 self.proc.stdin.flush()
-            except OSError as e:
+            except (OSError, ValueError) as e:
                 self.failed = f"IPC write failed: {e}"
                 raise NativeHostError(self.failed) from e
-            reply = self._wait_reply()
+            reply = self._wait_reply()  # timeout / EOF / malformed JSON already fail the host
             self.ipc_ms.append((time.perf_counter() - t0) * 1000)
             self.requests += 1
-            if not reply.get("ok"):
-                raise NativeHostError(f"native host rejected request: {reply.get('error')}")
-            return reply
+            return self._validate(op, rid, reply)
+
+    def _validate(self, op: str, rid: int, reply) -> dict:
+        where = f"{op} request {rid}"
+        if not isinstance(reply, dict):
+            self._fail(f"IPC protocol violation: {where} got a JSON {type(reply).__name__}, not an object")
+        if "id" not in reply or not _nonneg_int(reply.get("id")):
+            self._fail(f"IPC protocol violation: {where} got a reply without a valid request id")
+        if reply["id"] != rid:
+            self._fail(f"IPC protocol violation: {where} got the reply to request {reply['id']} (stale or foreign)")
+        if reply.get("ok") is False and set(reply) <= set(_ERROR):
+            errs = _shape_errors(reply, _ERROR)
+            if errs:
+                self._fail(f"IPC protocol violation: {where} error reply: {', '.join(errs)}")
+            raise NativeHostError(f"native host rejected request: {reply['error']}")  # correlated: host stays usable
+        if reply.get("cmd") != _OPS[op]:
+            self._fail(f"IPC protocol violation: {where} got a {reply.get('cmd')!r} reply, expected {_OPS[op]!r}")
+        errs = _shape_errors(reply, REPLY_SCHEMAS[_OPS[op]])
+        if errs:
+            self._fail(f"IPC protocol violation: {where} reply: {', '.join(errs[:6])}")
+        return reply
 
     # ------------------------------------------------------------------ commands
     def rx(self, t0_us: int, byte_us: float, data: bytes) -> dict:
@@ -254,10 +365,10 @@ class NativeFirmwareHost:
         return self.proc is None or self.proc.poll() is not None
 
     def reader_state(self) -> dict:
-        return {name: r.state for name, r in self.readers.items()}
+        return {name: r.state for name, r in self._reader_snapshot()}
 
     def alive_readers(self) -> list[str]:
-        return [name for name, r in self.readers.items() if r.alive]
+        return [name for name, r in self._reader_snapshot() if r.alive]
 
     @property
     def released(self) -> bool:
@@ -323,7 +434,7 @@ class NativeFirmwareHost:
         # alive afterwards stays owned (released stays False) and a later close() joins it again.
         if p.poll() is not None:
             me = threading.current_thread()
-            for name, r in self.readers.items():
+            for name, r in self._reader_snapshot():
                 if not r.started or r.thread is me:
                     continue
                 if r.thread.is_alive():
