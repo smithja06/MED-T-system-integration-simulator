@@ -63,11 +63,22 @@ sample in the window).
   ignored (`ignored_events`). When that session is no longer current, `/api/perf/live` reports
   `rolling_session.current = false` with a note, and the workspace labels them **historical (previous session)**.
   Idle series points carry no classification or virtual timing.
-- **Packet encode population (5A.1).** `offered` is the number of encodes in the window (encode-counter delta between
-  the marks). `count` is what was retained. `approximate` is true when the reservoir sampled OR entries left the
-  bounded producer history before the runner read them (`observed < offered`, `history_missed`). The runner reads the
-  history every ~50 ms, so at accepted send rates (≤ 60 Hz) nothing is missed. A retained subset is never labelled
-  exact; `population` says what the statistics describe.
+- **Packet encode population (5A.1, corrected in 5A.2).** The population uses the SAME membership rule as every other
+  observation: an encode is in the window iff its producer timestamp (encode completion) lies in [A, B]. The runner
+  reads the bounded history (every ~50 ms) with sequence numbers. Encodes are recorded in sequence order with
+  non-decreasing timestamps, so an unread sequence range lies between the timestamps of its neighbours:
+  - `offered` = in-window encodes read (`observed`) + unread ranges bracketed inside the window
+    (`history_missed_in_window`). It is never a counter delta (a counter read just after a mark's clock read is not
+    the same interval);
+  - `boundary_excluded` = encodes read but outside [A, B] (not history loss); `history_missed_outside_window` = unread
+    ranges wholly outside;
+  - an unread range straddling a boundary is `history_missed_unattributable`: then `offered_exact` is false, `offered`
+    is a lower bound and `offered_upper_bound` the upper bound; no exact count is invented;
+  - `count` (retained) ≤ `observed` ≤ `offered`. `approximate` is true when the reservoir sampled, an in-window encode
+    was unread, or the population is not exact. `population` says what the statistics describe; JSON and the stages
+    CSV carry the same `offered`/`approximate`/`population`.
+  At accepted send rates (≤ 60 Hz) nothing is unread; the comms counter `encode_count` remains in
+  `counters.comms` as an ordinary mark-to-mark counter delta.
 
 ## 4. Resource measurement and CPU conventions
 
@@ -209,8 +220,13 @@ Event sinks are synchronous, so everything produced before Stop has been deliver
 sample is included; a late warm-up or teardown sample is excluded. `measurement.window_ns` records A and B, and
 `measurement.collection` records the rule, buffered / in-window / excluded counts and `complete`. Counters (rates) are
 deltas between the marks; `frames_in_window_by_membership` is the membership count, and the two agree to within one
-in-flight frame per boundary. Resource samples: `resources.sampling_window` gives the count and first/last sample
-offsets. `cpu_from_cpu_times` covers exactly [A, B].
+in-flight frame per boundary.
+
+**Resource boundaries.** CPU and resource readings are separate clock reads, not the frame marks themselves:
+`cpu_from_cpu_times` uses `cpu_times` read at the end of each mark (after the vision, integrated and comms counter
+reads, typically well under a millisecond after the mark's timestamp), and the periodic samples run on their own
+schedule. Their effective boundaries can therefore differ slightly from [A, B]. `resources.sampling_window` records
+the actual sample count and first/last sample offsets; resource monitoring was not redesigned.
 
 **Trajectory.** `measurement.trajectory` keeps the integrated `complete` contract (whole-session authority: no lost
 receiver-applied history) and splits losses by the phase in which the coordinator detected them: `lost_warmup`,
@@ -218,8 +234,18 @@ receiver-applied history) and splits losses by the phase in which the coordinato
 total). Any loss makes the run `incomplete`; lost applications are never fabricated; the valid performance
 statistics are kept.
 
-**Cancellation.** Each run has its own cancellation event. Cancel sets it and clears the queue; nothing can reset
-it. A Run submitted while an acknowledged cancellation is still being carried out is refused (`409 experiment_busy`).
+**Cancellation (5A.2: synchronized with terminal-result commitment).** Each run has its own cancellation event.
+Cancel always clears the queued successors (`removed_from_queue`). For the ACTIVE run, Cancel and the worker's
+terminal-result commitment (`_commit_locked`) are decided under the same runner lock:
+- if the run's terminal outcome is not yet committed, the cancellation is acknowledged (`cancelled_active`) and the
+  stored outcome is `cancelled` — even if mark B, teardown or restoration had already happened. A run that would
+  otherwise be `completed` or `incomplete` keeps its measurement; `cancellation {acknowledged, phase,
+  status_without_cancellation}` records it. A run that `failed` stays `failed` with the same record;
+- if the outcome is already committed, Cancel does not acknowledge it: `cancelled_active` is `null` and
+  `not_cancelled {id, reason}` says the outcome was already committed (the queue is still cleared).
+The stored status is the one the API, history, JSON, CSV and comparison warnings all show. A Run submitted while an
+acknowledged cancellation is still being carried out is refused (`409 experiment_busy`). The active phase reads
+`committed` between commitment and the end of the run.
 
 **Provenance.** The configuration validation before queueing uses the runtime's own merges (`Engine` deep merge,
 `merge_integration_config`, which is also what `PATCH /api/integrated/config` uses). The record stores what the
