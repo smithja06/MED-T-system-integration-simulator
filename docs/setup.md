@@ -80,6 +80,15 @@ cd frontend
 npm run dev            # http://127.0.0.1:5173, proxies /api and /ws to :8765
 ```
 
+### Integrated pipeline (Phase 4B)
+
+1. Pick a source in the configuration panel (synthetic scene, a video in `media/`, or the webcam). Do not start the Live engine.
+2. Open **Integrated pipeline**. Choose the receiver profile (`Experimental ERM · 6×4` or `Native legacy LED firmware · 4×4`, which needs the native host from §3a), the classifier, mapping and transport faults.
+3. **Start integrated.** Profile, classifier, mapping, UART and motor settings are pinned until **Restart**; normalization and vision settings (except the grid) stay live.
+4. **Stop** before using the Live or Communications controls again: while an integrated session owns the engines they return `409 integrated_session_active`.
+
+All classifiers, mappings and motor parameters are examples. Details: `docs/integrated-runtime.md`.
+
 ## 4a. Security model (summary of ADR-0012)
 
 - The server binds to **loopback only**. `--host` with a non-loopback address is refused.

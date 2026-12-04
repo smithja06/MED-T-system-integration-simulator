@@ -276,7 +276,7 @@ Codex's review of 4A.5 (`5eaa1bd`) confirmed the four `model_construct` routes w
 | | |
 |---|---|
 | **Root cause** | `StrictBool` is pydantic's strict mode for one field, and pydantic lets the caller's `strict=False` override it. String mode parses `"yes"`/`"true"` as booleans. The conversion happened before any tactile code ran, so the motor admission saw a genuine `True` |
-| **Correction** | Semantic types `ActualBool` and `ActualInt` in `tactile/contracts.py`, whose `BeforeValidator` checks the original input in every validation mode. Applied to the six behavioural flags and to the integers that select commands (wire state, intensity level, legacy state). `model_validate_strings` is documented as unsupported for these models: it always rejects (`tactile-components.md` §10) |
+| **Correction** | Semantic types `ActualBool` and `ActualInt` in `tactile/contracts.py`, whose `BeforeValidator` checks the original input in every validation mode. Applied to the six behavioural flags and to the integers that select commands (wire state, intensity level, legacy state). `model_validate_strings` is documented as unsupported for these models: a string value for one of these fields is always rejected (`tactile-components.md` §10). **Phase 4B correction:** input that omits such a field still validates with the default, so "always rejects" holds only for models where the field is required |
 | **Adjacent audit** | Wire state, intensity level, `LegacyMapping.entries` and `PatchResult.legacy_state` accepted `True`, `15.0` and `"15"` even in default mode. They now use `ActualInt`. Pattern timing, command duty and every `ErmParams` field already had raw `before` validators and were already safe under `strict=False` and strings mode (verified, unchanged) |
 
 **Evidence:**
@@ -284,7 +284,7 @@ Codex's review of 4A.5 (`5eaa1bd`) confirmed the four `model_construct` routes w
 - **Tests.** `test_tactile_phase4a6.py` adds 151 tests:
   - the six flags times seven entry points (constructor, `model_validate` default/strict/lax, `model_validate_json` default/strict/lax) with 16 malformed values each, plus valid `True`/`False` and round trips;
   - wire-state and intensity integers in the same seven modes, and legacy states;
-  - `model_validate_strings` always rejected;
+  - `model_validate_strings` rejects a string for these fields (inputs omitting a defaulted field still validate; corrected in Phase 4B);
   - nested flags (mapping entries, unavailable and unmapped fallbacks, result patches, mapping and normalization snapshots) and nested wire states under lax and strict modes;
   - constructed, copied and nested `model_construct` instances;
   - the four routes under three modes, comparing the full state before and after, with the future trajectory compared against an untouched control;

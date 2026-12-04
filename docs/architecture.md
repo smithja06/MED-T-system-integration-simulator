@@ -159,6 +159,8 @@ Unchanged:
 > See `docs/native-firmware-host.md`, `docs/virtual-uart.md` and `docs/phase-03-handoff.md`.
 > §4.4 (ERM) remains a Phase 4 plan.
 
+> **Phase 4B (integrated pipeline).** `backend/medt_sim/integration.py` (`IntegrationCoordinator`, ADR-0014) runs vision → Phase 4A classification → canonical export → V1 → virtual UART → receiver → receiver-authorized output as one session. It coordinates one vision session and one comms session through their accepted lifecycles and refuses standalone control while it owns them. The modeled `ErmArray` (Phase 4A, illustrative parameters) is driven only from the comms runtime's receiver-applied log, at receiver virtual time; the legacy profile shows the native firmware's own LED output. See `docs/integrated-runtime.md`.
+
 > Phase 1.1: Phase 3 must label "native legacy 16-patch firmware (unmodified)" separately from any "experimental 24-patch receiver". The compatibility adapter or derived sketch described below falls under the latter. See ADR-0009.
 
 ### 4.1 Native execution of the real firmware (ADR-0003). **Feasible; demonstrated in Phase 1.**
@@ -303,10 +305,12 @@ Also reported:
 - Performance panel.
 - Configuration panel, validated by the backend.
 
+**Integrated pipeline workspace (Phase 4B, implemented):** session controls, vision views of the integrated session, classification grid, packets linked to results, receiver-authorized tactile output (modeled ERM or firmware LEDs), patch inspector and wall-clock/virtual metrics. See `docs/integrated-runtime.md` §10.
+
 **Deferred workspaces** are listed in the navigation, disabled and labelled with their phase:
 
 - packet inspector: the Communications workspace (Phase 3, implemented);
-- tactile lab (Phase 4);
+- tactile lab: superseded by the Integrated pipeline workspace (Phase 4B);
 - performance lab (Phase 5);
 - experiments (Phase 6).
 

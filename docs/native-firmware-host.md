@@ -425,10 +425,10 @@ This updates the Phase 3.9 matrix above. Rows not listed here are unchanged.
 | `snapshot()` | Adds `transport_events_unacknowledged`, `transport_projection_pending` and `accounting_complete`. `awaiting_receiver` now counts packets |
 | `packet()` | Reachable for the current (including `unreconciled`) and the last retired session. Records gain `frame_provenance` and `frame_sources`; receiver events gain `sources` and `mixed` |
 
-### Phase 4B integration requirements (deferred)
+### Phase 4B integration requirements (status after Phase 4B: see `integrated-runtime.md`)
 
 - **Diagnostics UI.** Presenting outstanding event counts, unresolved totals, receiver-event details, accounting recovery and mixed-frame provenance is deferred to Phase 4B. Phase 3.10 shows only a notice for `unreconciled` and keeps the Stop button available.
-- **Tactile output.** A Phase 4B tactile output fed by comms results must treat `mixed` and `host_inferred` evidence as non-authoritative. It must not act on `receiver_unresolved`, `incomplete` or failed outcomes.
+- **Tactile output.** A Phase 4B tactile output fed by comms results must treat `mixed` and `host_inferred` evidence as non-authoritative. It must not act on `receiver_unresolved`, `incomplete` or failed outcomes. **Implemented in Phase 4B** (ADR-0014): motors are driven only from the receiver-applied log, and mixed or non-receiver evidence is skipped and reported.
 
 ## 13. Operational closure: ledger precedence at Stop and synchronized promotion (Phase 3.11)
 

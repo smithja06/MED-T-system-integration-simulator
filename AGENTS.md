@@ -59,8 +59,16 @@ This guidance applies to every coding agent (Claude Code, Codex, others) working
   - (Phase 4A.4) motor parameters enter only through `_admit_params` (re-validated, owned, frozen) and every command through `_admit_drive`;
   - `ErmChannel` operations are transactions too. `ErmArray` calls only the channels' private `_advance`/`_command` inside its own transaction, never a public channel operation;
   - every successful operation leaves finite state (never clamp a non-finite value);
-  - (Phase 4A.5/4A.6) behaviour-affecting flags are `ActualBool` and command-selecting integers are `ActualInt`: a `BeforeValidator` checks the raw input in every mode, so caller `strict=False` cannot override it; `model_validate_strings` is unsupported for these models; use these types for any new flag or selector, never plain `StrictBool`/`int`;
-  - do not connect any of this to the comms runtime before the Phase 3 gate.
+  - (Phase 4A.5/4A.6) behaviour-affecting flags are `ActualBool` and command-selecting integers are `ActualInt`: a `BeforeValidator` checks the raw input in every mode, so caller `strict=False` cannot override it; `model_validate_strings` is unsupported for these models (a string for such a field is always rejected); use these types for any new flag or selector, never plain `StrictBool`/`int`;
+  - connect it to the comms runtime only through `IntegrationCoordinator` (Phase 4B).
+- Phase 4B integration (`backend/medt_sim/integration.py`, ADR-0014, `docs/integrated-runtime.md`):
+  - one integrated session coordinates one vision and one comms session through their accepted lifecycles; never add a weaker lifecycle or a second engine;
+  - while `owns_resources()` is true, standalone state-changing routes return `409 integrated_session_active`; Stop reports success only when everything is retired;
+  - motors are driven only from the receiver-applied log (`receiver_applied_since`), at `ceil(vt_applied_us)`, in order, with the receiver-decoded states and the pinned mapping. Never from classifier intent, `mixed`, host-inferred, unresolved, incomplete, dropped or rejected evidence. A missing command is never an implied off;
+  - motor time is comms virtual time; label wall-clock and virtual measurements separately;
+  - profile, classifier, mappings, unavailable policy, UART and motor parameters are pinned per session (restart to change); only normalization is live;
+  - the experimental receiver nibble set is pinned to the mapping's wire states for integrated sessions only; never change the V1 frame format, CRC or COBS;
+  - classifiers, mappings and motor parameters are examples and must stay labelled as such.
 - `None`/`null` means unavailable. Never substitute 0.
 - Contracts: `backend/medt_sim/contracts.py` is authoritative. After changing it, run `python scripts/export_schemas.py` and `cd frontend && npm run gen:types`. Never hand-edit `generated.ts`.
 - Runtime (ADR-0011): every Start, Restart and source switch is a new `Session` that owns its source, workers, slot, pipeline and accounting. Lifecycle operations take `Engine._lifecycle`. Workers must never take it and must only touch their own `Session`. Discontinuities use continuity generations, never one-frame markers. Nothing may block the asyncio loop: wrap engine calls in `asyncio.to_thread`.

@@ -430,7 +430,7 @@ The rule is now a semantic type whose `BeforeValidator` examines the **original*
 | `model_validate_json` (default, `strict=True`, `strict=False`) | Supported; JSON `true`/`false` and JSON integers only |
 | `model_copy`, `revalidated()` | Supported; always re-validated in full |
 | Nested models, `model_construct` instances passed to any of the above | Re-validated from the raw stored value (`revalidate_instances="always"`) |
-| `model_validate_strings` (any options) | **Not supported** for models with an `ActualBool` or `ActualInt` field. A string can never be an actual boolean or integer, so every such input is rejected, never converted into a command |
+| `model_validate_strings` (any options) | **Not supported** for models with an `ActualBool` or `ActualInt` field. A string supplied for such a field is always rejected, never converted into a command. Input that omits those fields still validates and the field takes its default (for example `FeatureRange.model_validate_strings({"lo": "0", "hi": "1"})` succeeds with `clip=True`); a model whose `ActualBool`/`ActualInt` field is required (for example `MappingEntry.wire_state`) therefore always rejects. Corrected in Phase 4B: earlier text said every input is rejected |
 
 `PatternSpec` timing, command `duty` and `ErmParams` values already had raw-value `before` validators (Phase 4A.4). These run in every mode as well and were already safe against `strict=False` and strings mode. Their rules are unchanged.
 
