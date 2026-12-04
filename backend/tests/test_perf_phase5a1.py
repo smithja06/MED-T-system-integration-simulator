@@ -235,9 +235,11 @@ def test_2e_encode_drain_counts_every_offered_encode(drain_every, missed):
         with cs.lock:
             cs.record_encode(i, 0.01)
         if drain_every and i % drain_every == 0:
-            out += d.drain()
-    out += d.drain()
+            out += d.drain()[0]
+    new, gaps = d.drain()
+    out += new
     assert cs.encode_count == 5300 and d.missed == missed and len(out) == 5300 - missed
+    assert gaps == ([(1, missed)] if missed else [])  # 5A.2: unread sequence ranges are reported, not guessed
 
 
 def test_2e_packet_statistics_report_offered_and_approximation(rig):
@@ -256,7 +258,9 @@ def test_2e_packet_statistics_report_offered_and_approximation(rig):
     res = rig.run({"name": "packets", "warmup_s": 0.5, "measure_s": 1.5})
     pe = res["measurement"]["stats"]["packet_encode"]
     gen = res["measurement"]["counters"]["comms"]["generated"]
-    assert pe["offered"] == gen + 5300 == res["measurement"]["counters"]["comms"]["encode_count"]
+    # 5A.2: offered = in-window encodes by producer timestamp (read + unread-but-bracketed), not a counter delta
+    assert pe["offered_exact"] is True and pe["offered"] >= 5300 and pe["offered"] >= gen
+    assert pe["offered"] == pe["observed"] + pe["history_missed_in_window"] and pe["history_missed_in_window"] > 0
     assert pe["approximate"] is True and pe["count"] < pe["offered"] and "retained" in pe["population"]
     hdr, *rows = X.export_csv([res], "stages").splitlines()
     cols = hdr.split(",")
