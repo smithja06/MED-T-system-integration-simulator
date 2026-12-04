@@ -46,7 +46,8 @@ from .comms.runtime import (CommsAccountingOutstanding, CommsBusy, CommsEngine, 
                             CommsStopTimeout, CommsUnavailable, CommsWorkerStartFailed)
 from .comms.native_host import NativeHostError
 from .engine import Engine, EngineBusy, StopTimeout
-from .integration import IntegrationBusy, IntegrationCoordinator, IntegrationStopIncomplete
+from .integration import (IntegratedSessionActive, IntegrationBusy, IntegrationCoordinator,
+                          IntegrationStopIncomplete)
 from .sources import SourceError, list_media, media_dir, probe_webcams
 from .vision.geometry import GeometryError
 
@@ -141,12 +142,11 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
     async def _req_validation(_: Request, exc: RequestValidationError):
         return _err(422, "invalid_request", [{"loc": list(e["loc"]), "msg": e["msg"]} for e in exc.errors()])
 
-    def _integrated_owner():
-        """Phase 4B: while an integrated session owns the vision and comms engines, standalone control is refused."""
-        if integration.owns_resources():
-            return _err(409, "integrated_session_active", "the integrated session owns the vision and comms "
-                        "engines; use the Integrated workspace (or Stop it) instead")
-        return None
+    # Phase 4B.1: every standalone state-changing engine operation runs through ``integration.standalone`` (or
+    # ``route_vision_config``): the ownership check and the mutation are one critical section under the
+    # coordinator's operation gate, which integrated Start/Stop/Restart also hold. A standalone operation therefore
+    # completes before integrated ownership is acquired, or is refused (409 integrated_session_active) / routed.
+    # Observational routes and WebSockets never take the gate.
 
     # ------------------------------------------------------------ auth
     @app.get("/api/session-token")
@@ -213,6 +213,8 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
             return None, _err(409, "source_unavailable", str(e))
         except EngineBusy as e:
             return None, _err(409, "engine_busy", str(e))
+        except IntegratedSessionActive as e:
+            return None, _err(409, "integrated_session_active", str(e))
         except IntegrationBusy as e:
             return None, _err(409, "integration_busy", str(e))
         except IntegrationStopIncomplete as e:
@@ -253,18 +255,12 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
         if not isinstance(patch, dict):
             return _err(422, "invalid_request", "body must be a JSON object")
         patch.pop("revision", None)
-        if integration.owns_resources():  # Phase 4B: vision settings go through the integrated session
-            new, err = await _guarded(integration.update_vision, patch)
-            return err or new.model_dump()
-        new, err = await _guarded(engine.update_config, patch)
+        new, err = await _guarded(integration.route_vision_config, patch)  # integrated session or standalone
         return err or new.model_dump()
 
     # ----------------------------------------------------------- control
     async def _control(fn):
-        busy = _integrated_owner()
-        if busy is not None:
-            return busy
-        _, err = await _guarded(fn)
+        _, err = await _guarded(integration.standalone, fn)
         return err or engine.status().model_dump()
 
     @app.post("/api/control/start")
@@ -310,17 +306,11 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
         if not isinstance(patch, dict):
             return _err(422, "invalid_request", "body must be a JSON object")
         patch.pop("revision", None)
-        busy = _integrated_owner()
-        if busy is not None:
-            return busy
-        new, err = await _guarded(comms.update_config, patch)
+        new, err = await _guarded(integration.standalone, comms.update_config, patch)
         return err or new.model_dump()
 
     async def _comms_control(fn, *args):
-        busy = _integrated_owner()
-        if busy is not None:
-            return busy
-        res, err = await _guarded(fn, *args)
+        res, err = await _guarded(integration.standalone, fn, *args)
         return err or comms.snapshot()
 
     @app.post("/api/comms/start")
@@ -337,18 +327,12 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
 
     @app.post("/api/comms/send")
     async def comms_send():
-        busy = _integrated_owner()
-        if busy is not None:
-            return busy
-        rec, err = await _guarded(comms.send_once)
+        rec, err = await _guarded(integration.standalone, comms.send_once)
         return err or rec
 
     @app.post("/api/comms/advance")
     async def comms_advance():
-        busy = _integrated_owner()
-        if busy is not None:
-            return busy
-        res, err = await _guarded(comms.advance_once)
+        res, err = await _guarded(integration.standalone, comms.advance_once)
         return err or res
 
     @app.get("/api/comms/packets/{session_id}/{seq}")

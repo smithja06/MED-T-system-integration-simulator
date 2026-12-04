@@ -155,6 +155,10 @@ class IntegrationBusy(RuntimeError):
     """A standalone session is active, or the integrated session still owns resources."""
 
 
+class IntegratedSessionActive(IntegrationBusy):
+    """A standalone state-changing operation was refused because an integrated session owns the engines."""
+
+
 class IntegrationStopIncomplete(RuntimeError):
     """Stop could not retire every owned resource; the integrated session stays current (retry Stop)."""
 
@@ -207,6 +211,7 @@ class IntegratedSession:
         self.legacy = cfg.leg_mapping() if cfg.profile == "legacy16" else None
         self.mapping_id = self.mapping.config_id() if self.mapping else None
         self.legacy_id = self.legacy.config_id() if self.legacy else None
+        self.clf_id = self.clf.config_id()
         rows, cols = PROFILES[cfg.profile]["rows"], PROFILES[cfg.profile]["cols"]
         self.rows, self.cols = rows, cols
         self.motors = ErmArray(rows * cols, cfg.motor) if cfg.profile == "experimental24" else None
@@ -267,6 +272,13 @@ class IntegrationCoordinator:
         self.engine, self.comms = engine, comms
         self.join_timeout_s = join_timeout_s
         self._lifecycle = threading.Lock()
+        # Phase 4B.1: the OPERATION GATE. Every state-changing operation on the shared vision/comms engines that goes
+        # through the API takes it: integrated lifecycle/configuration AND standalone operations (``standalone``,
+        # ``route_vision_config``). The ownership decision and the mutation therefore happen inside one critical
+        # section: a standalone operation completes entirely before integrated ownership is acquired, or it is
+        # refused/routed afterwards. Lock order: gate -> _lifecycle -> engine/comms locks. Never taken by the
+        # coordinator thread, the publisher, snapshots or WebSockets (observation is never blocked by it).
+        self._gate = threading.RLock()
         self._requested = IntegrationConfig()
         self._session: Optional[IntegratedSession] = None
         self._last: Optional[IntegratedSession] = None
@@ -285,6 +297,32 @@ class IntegrationCoordinator:
         h = self._test_hooks.get(name)
         if h:
             h(*args)
+
+    def _gated(self, op: str):
+        self._hook("before_gate", op)
+        if not self._gate.acquire(timeout=30.0):
+            raise IntegrationBusy(f"another engine operation is in progress ({op}); retry")
+        return _Release(self._gate)
+
+    def standalone(self, fn, *args):
+        """Run a STANDALONE state-changing engine operation (API) only if no integrated session owns the engines;
+        the check and the operation are one critical section under the operation gate."""
+        with self._gated(getattr(fn, "__name__", "standalone")):
+            if self._session is not None:
+                raise IntegratedSessionActive(
+                    f"the integrated session ({self._session.state}) owns the vision and comms engines; use the "
+                    "Integrated workspace (or Stop it) instead")
+            self._hook("standalone_after_check", fn)
+            return fn(*args)
+
+    def route_vision_config(self, patch: dict):
+        """/api/config: routed to the integrated session while it owns the engines (grid pinned), otherwise the
+        standalone vision engine; decided and executed under the operation gate."""
+        with self._gated("vision_config"):
+            if self._session is not None:
+                return self.update_vision(patch)
+            self._hook("standalone_after_check", self.engine.update_config)
+            return self.engine.update_config(patch)
 
     def _locked(self):
         if not self._lifecycle.acquire(timeout=30.0):
@@ -305,7 +343,7 @@ class IntegrationCoordinator:
 
     # ------------------------------------------------------------------ configuration
     def update_config(self, patch: dict) -> IntegrationConfig:
-        with self._locked():
+        with self._gated("integrated_config"), self._locked():
             base = self._requested.model_dump()
             for k, v in patch.items():
                 if isinstance(v, dict) and isinstance(base.get(k), dict):
@@ -330,7 +368,7 @@ class IntegrationCoordinator:
 
     # ------------------------------------------------------------------ lifecycle
     def start(self) -> IntegratedSession:
-        with self._locked():
+        with self._gated("integrated_start"), self._locked():
             if self._session is not None:
                 raise IntegrationBusy(f"integrated session is {self._session.state}; Stop it first")
             self._claim_engines()
@@ -350,7 +388,13 @@ class IntegrationCoordinator:
                     s.vision_sessions.append(s.vision_session_id)
                 self._hook("before_comms_start", s)
                 valid = mapping_wire_states(s.mapping) if s.mapping is not None else None
-                cs = self.comms.start(source_factory=lambda _cs: ClassifierStateSource(self, s), valid_nibbles=valid)
+                prior = self.comms.session
+                try:
+                    cs = self.comms.start(source_factory=lambda _cs: ClassifierStateSource(self, s),
+                                          valid_nibbles=valid)
+                except Exception:
+                    self._adopt_provisional_comms(s, prior)  # Phase 4B.1: a retained start_failed session is ours
+                    raise
                 s.comms, s.comms_session_id = cs, cs.id
                 self._hook("before_worker_start", s)
                 s.thread = threading.Thread(target=self._run, args=(s,), name=f"integration-{s.id[:8]}", daemon=True)
@@ -364,6 +408,16 @@ class IntegrationCoordinator:
             self._last_error = None
         self._publish()
         return s
+
+    def _adopt_provisional_comms(self, s: IntegratedSession, prior) -> None:
+        """Phase 4B.1: CommsEngine.start publishes its provisional session before acquiring anything and keeps it
+        current (start_failed) if rollback leaves resources. Take responsibility for exactly that session: it is new
+        (not ``prior``) and its state source is this integrated session's. Nothing unrelated is ever adopted (the
+        operation gate excludes standalone operations while Start runs)."""
+        cur = self.comms.session
+        src = getattr(cur, "source", None) if cur is not None else None
+        if cur is not None and cur is not prior and isinstance(src, ClassifierStateSource) and src._isession is s:
+            s.comms, s.comms_session_id = cur, cur.id
 
     def _claim_engines(self) -> None:
         """Refuse while a STANDALONE session is active; clear finished standalone sessions (their own Stop)."""
@@ -393,7 +447,7 @@ class IntegrationCoordinator:
         self._last_error = s.error
 
     def stop(self) -> None:
-        with self._locked():
+        with self._gated("integrated_stop"), self._locked():
             s = self._session
             if s is None:
                 return
@@ -416,8 +470,9 @@ class IntegrationCoordinator:
         self._publish()
 
     def restart(self) -> IntegratedSession:
-        self.stop()
-        return self.start()
+        with self._gated("integrated_restart"):  # re-entrant: no standalone operation between Stop and Start
+            self.stop()
+            return self.start()
 
     def _release(self, s: IntegratedSession) -> list[str]:
         """Stop everything this session started, each through its accepted lifecycle; returns what remains."""
@@ -427,17 +482,21 @@ class IntegrationCoordinator:
             s.thread.join(self.join_timeout_s)
             if s.thread.is_alive():
                 errors.append("coordinator thread did not exit")
-        if s.comms is not None and self.comms.session is s.comms:
+        cs = s.comms
+        if cs is not None and self.comms.session is cs:
+            if cs.continuous:
+                try:
+                    self.comms.set_continuous(False)
+                except Exception as e:
+                    errors.append(f"comms worker: {e}")
             try:
-                self.comms.set_continuous(False)
-            except Exception as e:
-                errors.append(f"comms worker: {e}")
-            try:
-                self.comms.stop()
+                self.comms.stop()  # also retries a retained start_failed / retiring session (accepted contract)
             except (CommsAccountingOutstanding, CommsStopTimeout) as e:
                 errors.append(f"comms: {e}")
             except Exception as e:
                 errors.append(f"comms: {type(e).__name__}: {e}")
+            if self.comms.session is cs and not any(x.startswith("comms") for x in errors):
+                errors.append(f"comms: session {cs.id[:8]} is still {cs.state} and owns unreleased resources")
         if s.comms is not None and not errors:
             try:
                 self._apply_receiver_events(s)  # final: what the receiver applied before it stopped
@@ -454,19 +513,25 @@ class IntegrationCoordinator:
         return errors
 
     def pause(self) -> None:
-        self._require_running()
-        self.engine.pause()
+        with self._gated("integrated_pause"):
+            self._require_running()
+            self.engine.pause()
         self._publish()
 
     def resume(self) -> None:
-        self._require_running()
-        self.engine.resume()
+        with self._gated("integrated_resume"):
+            self._require_running()
+            self.engine.resume()
         self._publish()
 
     def update_vision(self, patch: dict) -> Any:
         """Vision configuration through the accepted Engine.update_config (source switches are transactional and
         start a new vision session, recorded in this integrated session's provenance). The grid is pinned by the
         receiver profile."""
+        with self._gated("integrated_vision"):
+            return self._update_vision_gated(patch)
+
+    def _update_vision_gated(self, patch: dict) -> Any:
         s = self._require_running()
         grid = (patch.get("grid") or {}).get("mode") if isinstance(patch.get("grid"), dict) else None
         if grid is not None and grid != PROFILES[s.profile]["grid"]:
@@ -623,15 +688,7 @@ class IntegrationCoordinator:
                  "vt_applied_us": ev["vt_applied_us"], "states": ev["states"], "result_seq": src.get("result_seq"),
                  "frame_id": src.get("frame_id"), "vision_session_id": src.get("vision_session_id"),
                  "basis": ev["basis"], "frame_provenance": ev["frame_provenance"]}
-        why = None
-        if s.motors is None:
-            why = None  # legacy profile: the firmware's own output is the tactile output (no motor model)
-        elif ev["basis"] != "receiver":
-            why = f"evidence basis {ev['basis']!r} is not a receiver observation"
-        elif ev["frame_provenance"] == "mixed":
-            why = "mixed-packet frame provenance: not an independent decode of one packet"
-        elif src.get("mapping_id") not in (None, s.mapping_id):
-            why = "packet was produced under a different mapping (never reinterpreted)"
+        why = self._admission_refusal(s, ev, src)
         with s.lock:
             if why is None and s.motors is not None:
                 t = int(math.ceil(ev["vt_applied_us"]))  # first integer us at which the receiver has applied it
@@ -647,6 +704,28 @@ class IntegrationCoordinator:
                 return
             s.counts["motor_applications"] += 1
             s.applications.append(entry)
+
+    @staticmethod
+    def _admission_refusal(s: IntegratedSession, ev: dict, src: dict) -> Optional[str]:
+        """Phase 4B.1 final admission: a receiver-applied event becomes an integrated application only with
+        confirmed receiver evidence AND this integrated session's classification provenance under the pinned
+        mapping. The applied states are always the receiver-decoded ones (never classifier intent)."""
+        expected_basis = "receiver" if s.motors is not None else "firmware_observed"
+        if ev["basis"] != expected_basis:
+            return f"evidence basis {ev['basis']!r} is not a receiver observation"
+        if ev["frame_provenance"] == "mixed":
+            return "mixed-packet frame provenance: not an independent decode of one packet"
+        if not src or src.get("integrated_session_id") != s.id:
+            return "packet carries no integrated classification provenance for this session (standalone or foreign)"
+        if not isinstance(src.get("result_seq"), int) or src.get("vision_session_id") not in s.vision_sessions:
+            return "packet provenance does not name a classification result of this integrated session"
+        if src.get("classifier_id") != s.clf_id:
+            return "packet was produced by a different classifier configuration"
+        want, got = (s.mapping_id, src.get("mapping_id")) if s.mapping is not None else \
+            (s.legacy_id, src.get("legacy_mapping_id"))
+        if got != want:
+            return "packet was produced under a different mapping (never reinterpreted)"
+        return None
 
     @staticmethod
     def _sample_motors_locked(s: IntegratedSession) -> None:
@@ -719,6 +798,10 @@ class IntegrationCoordinator:
                 "applications": list(s.applications)[-history:][::-1],
                 "skipped_applications": list(s.skipped)[::-1],
                 "counts": dict(s.counts),
+                "trajectory": {"complete": s.counts["rx_events_lost"] == 0, "lost_events": s.counts["rx_events_lost"],
+                               "note": None if s.counts["rx_events_lost"] == 0 else
+                               "receiver-event history was lost between polls: the motor trajectory is incomplete "
+                               "(missing commands are not applied and nothing is fabricated)"},
                 "metrics": {"classification_hz": round((len(win) - 1) / (win[-1] - win[0]), 2) if len(win) > 1 and win[-1] > win[0] else None,
                             "classify_ms_mean": round(sum(s.classify_ms) / len(s.classify_ms), 3) if s.classify_ms else None,
                             "motor_t_us": s.motor_t_us},
