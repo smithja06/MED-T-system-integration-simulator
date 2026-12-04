@@ -142,6 +142,10 @@ class ExperimentSpec(BaseModel):
         return vis.model_dump(), integ.model_dump()
 
 
+def _cfg(model) -> dict:
+    return {k: v for k, v in model.model_dump().items() if k != "revision"}
+
+
 def _h(obj) -> str:
     return hashlib.sha256(json.dumps(obj, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
@@ -463,13 +467,16 @@ class ExperimentRunner:
         status, reason = "completed", None
         a = b = None
         samples: list[dict] = []
-        cleanup = {"stopped": False, "error": None}
+        cleanup = {"stopped": False, "error": None, "config_restored": None}
+        prev_vis, prev_int = _cfg(self.engine.config), _cfg(self.ic.config)
+        attempted = False
         try:
             if self._cancel.is_set():
                 return self._failure_record(eid, spec, batch, "cancelled before start", status="cancelled")
             if not detailed and self.live is not None:
                 self.live.set_enabled(False)  # reduced: live sampling paused for the run
             self.bus.add(col)
+            attempted = True
             try:
                 s = self.ic.configure_and_start(spec.vision_patch(), spec.integration_patch(), owner=eid)
             except Exception as e:
@@ -539,10 +546,25 @@ class ExperimentRunner:
                     cleanup["error"] = f"{type(e).__name__}: {e}"
                     status = "failed"
                     reason = (reason + "; " if reason else "") + f"cleanup incomplete: {cleanup['error']}"
+            if attempted and not cleanup["error"]:
+                cleanup["config_restored"] = self._restore(prev_vis, prev_int)
             if live_was is not None:
                 self.live.set_enabled(live_was)
         return self._build(eid, spec, batch, started, status, reason, s, a, b, col, samples, vis_cfg, int_cfg,
                            ident, cleanup, notes)
+
+    def _restore(self, vis: dict, integ: dict):
+        """Put back the user's vision and integration configuration (gated coordinator paths). An experiment's
+        settings never persist as the workstation configuration."""
+        try:
+            if _cfg(self.engine.config) != vis:
+                self.ic.route_vision_config(vis)
+            if _cfg(self.ic.config) != integ:
+                self.ic.update_config(integ)
+            return True
+        except Exception as e:
+            log.error("could not restore the configuration after an experiment: %s", e)
+            return f"{type(e).__name__}: {e}"
 
     # ------------------------------------------------------------------ result assembly
     def _base(self, eid, spec, batch, started, vis_cfg=None, int_cfg=None, ident=None) -> dict:

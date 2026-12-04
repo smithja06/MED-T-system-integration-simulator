@@ -316,3 +316,13 @@ def test_c_native_legacy_experiment_measures_the_native_child_separately(lab):
     assert m["stats"]["virtual_receiver"]["count"] > 0
     assert m["resources"]["sampled"]["native_rss_mb_peak"] is not None
     assert m["resources"]["cpu_from_cpu_times"]["native_cpu_pct_one_cpu"] is not None
+
+
+def test_e_experiment_settings_do_not_persist_as_the_workstation_configuration(lab):
+    cl, runner, e, c, ic = lab
+    cl.patch("/api/config", headers=HDR, json={"preprocessing": {"process_width": 288}})
+    cl.patch("/api/integrated/config", headers=HDR, json={"send_hz": 12})
+    (r,) = run_and_wait(cl, runner, [{"name": "restore", "process_width": 160, "send_hz": 25, **FAST}])
+    assert r["status"] == "completed" and r["cleanup"]["config_restored"] is True
+    assert r["resolved"]["vision"]["preprocessing"]["process_width"] == 160
+    assert e.config.preprocessing.process_width == 288 and ic.config.send_hz == 12
