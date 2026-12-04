@@ -128,6 +128,7 @@ HISTORY = 200
 MAX_RX_EVENTS = 16  # receiver events kept per packet record (a 19-byte frame yields at most 10 delimiters)
 RATE_WINDOW_S = 2.0
 INTENSITY = {0: 25, 1: 60, 2: 100}
+RX_APPLIED_LOG = 4096  # Phase 4B: receiver-applied events retained for the integration coordinator
 
 
 class CommsStopTimeout(RuntimeError):
@@ -242,7 +243,7 @@ def _raise_stage(rec: dict, stage: str) -> None:
 def _new_counts() -> dict:
     return {"generated": 0, "enqueued": 0, "dropped": 0, "overflow": 0, "bytes_enqueued": 0,
             "delivered": 0, "bytes_delivered": 0, "accepted": 0, "rejected": 0, "incomplete": 0, "applied": 0,
-            "not_observed": 0, "failed": 0, "abandoned": 0, "unresolved": 0}
+            "not_observed": 0, "failed": 0, "abandoned": 0, "unresolved": 0, "no_command": 0}
 
 
 class CommsSession:
@@ -283,6 +284,14 @@ class CommsSession:
         self.last_applied_seq: Optional[int] = None
         self.last_output: Optional[dict] = None
         self.started_ns = time.perf_counter_ns()
+        # Phase 4B (integration; inert for the standalone workspace):
+        self.valid_nibbles: tuple = v1.LEGACY_VALID_STATES  # what the encoder accepts (receiver contract)
+        self.no_command_reason: Optional[str] = None  # why the last tick produced no packet (source had none)
+        # receiver-APPLIED events in commit order: {"index", "packet_seq", "wire_frame_id", "vt_applied_us", "states",
+        # "basis", "frame_provenance", "source_frame"}. Bounded; ``rx_applied_total`` numbers them for consumers.
+        self.rx_applied: deque[dict] = deque(maxlen=RX_APPLIED_LOG)
+        self.rx_applied_total = 0
+        self.rx_settled_us = 0  # every receiver outcome up to this virtual time is committed (end of a tick)
 
     @property
     def accounted(self) -> int:
@@ -336,7 +345,7 @@ class CommsEngine:
             raise CommsBusy("comms engine busy")
         return _Release(self._lifecycle)
 
-    def start(self) -> CommsSession:
+    def start(self, source_factory=None, valid_nibbles=None) -> CommsSession:
         """Transactional start (Phase 3.4). The provisional session becomes the engine's current session BEFORE any
         resource is acquired, so every acquired resource always has a reachable owner. On failure the SAME cleanup
         contract as Stop is applied (host.close() + host.released); if anything stays unreleased the session stays
@@ -355,7 +364,14 @@ class CommsEngine:
                                            "resources; Stop to retry its cleanup")
                 raise RuntimeError("comms session already running")
             cfg = self._requested
+            if valid_nibbles is not None and cfg.profile != "experimental24":
+                raise ValueError("a receiver nibble set can only be pinned for the experimental receiver; the legacy "
+                                 "firmware accepts exactly its nine states")
             s = CommsSession(cfg)
+            if source_factory is not None:  # Phase 4B: the integration coordinator's classifier-backed source
+                s.source = source_factory(s)
+            if valid_nibbles is not None:
+                s.valid_nibbles = tuple(sorted(set(valid_nibbles)))
             self._session = s  # provisional ownership: reachable by Stop/shutdown from here on
             self._invalidate()
             try:
@@ -371,7 +387,7 @@ class CommsEngine:
                     s.host.handshake()
                     s.receiver = NativeLegacyReceiver(s.host)
                 else:
-                    s.receiver = Experimental24Receiver()
+                    s.receiver = Experimental24Receiver(s.valid_nibbles)
                 self._hook("comms_before_promotion", s)
                 # Phase 3.10/3.11: the promotion transaction. session.lock (the EOF callback takes it too) and then
                 # the host's health_lock (under which the reader records its failure): the checks and the state
@@ -832,6 +848,7 @@ class CommsEngine:
                         self._maybe_release(s, r)
                 self._update_in_flight(s, horizon)
                 s.ticks += 1
+                s.rx_settled_us = horizon  # Phase 4B: every receiver outcome up to here is committed
                 snap = s.receiver.snapshot() if s.receiver is not None else None
                 if snap is not None:  # an owned copy: never aliases receiver or IPC reply objects
                     s.last_output = copy.deepcopy({"vt_us": horizon, "last_applied_seq": s.last_applied_seq, **snap})
@@ -946,11 +963,16 @@ class CommsEngine:
         source_cp = copy.deepcopy(s.source)
         try:
             cmd = s.source.next()
+            if cmd is None:  # Phase 4B: the source has no new command (e.g. no new actionable classification)
+                with s.lock:
+                    s.counts["no_command"] += 1
+                    s.no_command_reason = getattr(s.source, "last_reason", None)
+                return None
             with s.lock:
                 self._hook("enq_before_alloc")
                 seq, wire_id = s.packet_seq, s.wire_id  # allocated; published only at the commit below
                 self._hook("enq_after_alloc")
-                raw = v1.raw_frame(wire_id, list(cmd.states))
+                raw = v1.raw_frame(wire_id, list(cmd.states), valid=s.valid_nibbles)
                 wire = v1.cobs_frame(raw)
                 uart_cp = s.uart.checkpoint()
                 try:
@@ -1078,6 +1100,14 @@ class CommsEngine:
                 rec.update(upd)
                 if stage is not None:
                     _raise_stage(rec, stage)  # never regresses (Phase 3.10)
+            if upd is not None and upd.get("applied") is True and rec.get("decoded_states") is not None:
+                # Phase 4B: a receiver-applied command, in commit (= receiver application) order
+                s.rx_applied.append({"index": s.rx_applied_total, "packet_seq": rec["packet_seq"],
+                                     "wire_frame_id": rec["wire_frame_id"], "vt_applied_us": rec["vt_applied_us"],
+                                     "states": list(rec["decoded_states"]), "basis": rec.get("reason_basis"),
+                                     "frame_provenance": rec.get("frame_provenance"),
+                                     "source_frame": copy.deepcopy(rec.get("source_frame"))})
+                s.rx_applied_total += 1
             if event is None:  # a transport-incomplete marker carries no decoder event
                 continue
             if len(rec["receiver_events"]) < MAX_RX_EVENTS:
@@ -1265,6 +1295,14 @@ class CommsEngine:
                 "output": copy.deepcopy(s.last_output) if current and s.state == "running" else None,
                 "packets": [_summary(r) for r in list(s.history)[-history:]][::-1],
             }
+
+    def receiver_applied_since(self, s: CommsSession, index: int) -> tuple[list[dict], int, int, str]:
+        """Phase 4B: receiver-applied events with index >= ``index`` (copies, commit order), the settled virtual
+        horizon, the total number of applied events and the session state, read in ONE session-lock section. Events
+        older than the bounded log are reported through the index gap (never fabricated)."""
+        with s.lock:
+            evs = [copy.deepcopy(e) for e in s.rx_applied if e["index"] >= index]
+            return evs, s.rx_settled_us, s.rx_applied_total, s.state
 
     def packet(self, session_id: str, seq: int) -> Optional[dict]:
         for s in (self._session, self._last):

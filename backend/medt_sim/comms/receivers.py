@@ -42,11 +42,14 @@ class Experimental24Receiver:
     patches = 24
     rows, cols = 6, 4
 
-    def __init__(self):
+    def __init__(self, valid_nibbles=v1.FIRMWARE_ACCEPTED_NIBBLES):
         raw_size = 5 + self.patches // 2  # 17
         self.deframer = v1.StreamDeframer(max_encoded=raw_size + 1)
         self.states: list[int] = [0] * self.patches  # last valid (initial 0 like the sketch)
         self.applied_frames = 0
+        # Phase 4B: the nibble set this receiver accepts. Default: the nine legacy nibbles (Phase 3 behaviour). An
+        # integrated session pins it to the wire states of its experimental mapping (the receiver-side contract).
+        self.valid_nibbles = tuple(valid_nibbles)
 
     def feed(self, arrivals: list[Arrival], baud: int) -> list[tuple[Arrival, FrameVerdict]]:
         """Phase 3.1: byte-level delivery. Called only with bytes that have ARRIVED (VirtualUart.advance). A frame is
@@ -59,7 +62,7 @@ class Experimental24Receiver:
                 if overflow:
                     out.append((a, FrameVerdict(False, overflow, "receiver", None, t)))
                     continue
-                d = v1.decode_frame(enc, expected_patches=self.patches)
+                d = v1.decode_frame(enc, expected_patches=self.patches, valid=self.valid_nibbles)
                 if d.accepted:
                     self.states = list(d.states)
                     self.applied_frames += 1
@@ -73,7 +76,7 @@ class Experimental24Receiver:
             if overflow:
                 out.append(FrameVerdict(False, overflow, "receiver", None, complete_at_us))
                 continue
-            d = v1.decode_frame(enc, expected_patches=self.patches)
+            d = v1.decode_frame(enc, expected_patches=self.patches, valid=self.valid_nibbles)
             if d.accepted:
                 self.states = list(d.states)
                 self.applied_frames += 1
@@ -81,9 +84,11 @@ class Experimental24Receiver:
         return out
 
     def snapshot(self) -> dict:
+        legacy = set(v1.LEGACY_VALID_STATES)  # legacy LED semantics exist only for the nine legacy nibbles (Phase 4B:
+        # a pinned experimental nibble set may contain others, whose meaning comes from the mapping, not from here)
         return {"states": list(self.states), "rows": self.rows, "cols": self.cols, "applied_frames": self.applied_frames,
-                "intensity_percent": [INTENSITY[s & 3] for s in self.states],
-                "blink_level": [s >> 2 for s in self.states],
+                "intensity_percent": [INTENSITY[s & 3] if s in legacy else None for s in self.states],
+                "blink_level": [s >> 2 if s in legacy else None for s in self.states],
                 "output_note": "No physical output model (ERM simulation is Phase 4)."}
 
 

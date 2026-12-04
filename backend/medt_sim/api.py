@@ -46,6 +46,7 @@ from .comms.runtime import (CommsAccountingOutstanding, CommsBusy, CommsEngine, 
                             CommsStopTimeout, CommsUnavailable, CommsWorkerStartFailed)
 from .comms.native_host import NativeHostError
 from .engine import Engine, EngineBusy, StopTimeout
+from .integration import IntegrationBusy, IntegrationCoordinator, IntegrationStopIncomplete
 from .sources import SourceError, list_media, media_dir, probe_webcams
 from .vision.geometry import GeometryError
 
@@ -55,7 +56,7 @@ FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 ALLOWED_HOSTS = ["127.0.0.1", "localhost", "[::1]", "testserver"]
 TOKEN_HEADER = "x-medt-token"
 MAX_BODY_BYTES = 64 * 1024
-DEFAULT_MAX_SUBSCRIBERS = 4
+DEFAULT_MAX_SUBSCRIBERS = 6  # Phase 4B: one dashboard tab uses three streams (live, comms, integrated)
 UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 
@@ -90,11 +91,14 @@ def default_origins(port: int) -> list[str]:
 
 def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, port: int = 8765,
                dev_origins: Iterable[str] = (), token: Optional[str] = None,
-               max_subscribers: int = DEFAULT_MAX_SUBSCRIBERS, comms: Optional[CommsEngine] = None) -> FastAPI:
+               max_subscribers: int = DEFAULT_MAX_SUBSCRIBERS, comms: Optional[CommsEngine] = None,
+               integration: Optional[IntegrationCoordinator] = None) -> FastAPI:
     owned = engine is None
     engine = engine or Engine()
     comms_owned = comms is None
     comms = comms or CommsEngine()
+    integration_owned = integration is None
+    integration = integration or IntegrationCoordinator(engine, comms)
     env_dev = [o.strip() for o in os.environ.get("MEDT_SIM_DEV_ORIGINS", "").split(",") if o.strip()]
     allowed_origins = set(default_origins(port)) | set(dev_origins) | set(env_dev)
     control_token = token or os.environ.get("MEDT_SIM_TOKEN") or secrets.token_urlsafe(32)
@@ -104,6 +108,8 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
         yield
+        if integration_owned:  # first: it stops the vision and comms sessions it owns through their lifecycles
+            await asyncio.to_thread(integration.shutdown)
         if owned:
             await asyncio.to_thread(engine.shutdown)
         if comms_owned:
@@ -112,6 +118,7 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
     app = FastAPI(title="MED-T System Integration Simulator", version=__version__, lifespan=lifespan)
     app.state.engine = engine
     app.state.comms = comms
+    app.state.integration = integration
     app.state.allowed_origins = allowed_origins
     app.state.control_token = control_token  # in memory only; never logged
 
@@ -133,6 +140,13 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
     @app.exception_handler(RequestValidationError)
     async def _req_validation(_: Request, exc: RequestValidationError):
         return _err(422, "invalid_request", [{"loc": list(e["loc"]), "msg": e["msg"]} for e in exc.errors()])
+
+    def _integrated_owner():
+        """Phase 4B: while an integrated session owns the vision and comms engines, standalone control is refused."""
+        if integration.owns_resources():
+            return _err(409, "integrated_session_active", "the integrated session owns the vision and comms "
+                        "engines; use the Integrated workspace (or Stop it) instead")
+        return None
 
     # ------------------------------------------------------------ auth
     @app.get("/api/session-token")
@@ -199,6 +213,10 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
             return None, _err(409, "source_unavailable", str(e))
         except EngineBusy as e:
             return None, _err(409, "engine_busy", str(e))
+        except IntegrationBusy as e:
+            return None, _err(409, "integration_busy", str(e))
+        except IntegrationStopIncomplete as e:
+            return None, _err(500, "stop_incomplete", str(e))
         except CommsAccountingOutstanding as e:  # Phase 3.10: released, but delivery events not yet accounted
             return None, _err(409, "accounting_outstanding", str(e))
         except CommsStartRollbackIncomplete as e:
@@ -235,11 +253,17 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
         if not isinstance(patch, dict):
             return _err(422, "invalid_request", "body must be a JSON object")
         patch.pop("revision", None)
+        if integration.owns_resources():  # Phase 4B: vision settings go through the integrated session
+            new, err = await _guarded(integration.update_vision, patch)
+            return err or new.model_dump()
         new, err = await _guarded(engine.update_config, patch)
         return err or new.model_dump()
 
     # ----------------------------------------------------------- control
     async def _control(fn):
+        busy = _integrated_owner()
+        if busy is not None:
+            return busy
         _, err = await _guarded(fn)
         return err or engine.status().model_dump()
 
@@ -286,10 +310,16 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
         if not isinstance(patch, dict):
             return _err(422, "invalid_request", "body must be a JSON object")
         patch.pop("revision", None)
+        busy = _integrated_owner()
+        if busy is not None:
+            return busy
         new, err = await _guarded(comms.update_config, patch)
         return err or new.model_dump()
 
     async def _comms_control(fn, *args):
+        busy = _integrated_owner()
+        if busy is not None:
+            return busy
         res, err = await _guarded(fn, *args)
         return err or comms.snapshot()
 
@@ -307,11 +337,17 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
 
     @app.post("/api/comms/send")
     async def comms_send():
+        busy = _integrated_owner()
+        if busy is not None:
+            return busy
         rec, err = await _guarded(comms.send_once)
         return err or rec
 
     @app.post("/api/comms/advance")
     async def comms_advance():
+        busy = _integrated_owner()
+        if busy is not None:
+            return busy
         res, err = await _guarded(comms.advance_once)
         return err or res
 
@@ -367,6 +403,60 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
     @app.websocket("/ws/comms")
     async def comms_ws(ws: WebSocket):
         await _subscribe(ws, comms.latest_message)
+
+    # ------------------------------------------------------------ integrated (Phase 4B)
+    @app.get("/api/integrated/status")
+    def integrated_status():
+        return integration.snapshot()
+
+    @app.get("/api/integrated/config")
+    def integrated_config():
+        return integration.config.model_dump()
+
+    @app.patch("/api/integrated/config")
+    async def integrated_patch(request: Request):
+        try:
+            body = await read_body_bounded(request)
+        except BodyTooLarge:
+            return _err(413, "request_too_large", f"maximum request body is {MAX_BODY_BYTES} bytes")
+        try:
+            import json as _json
+            patch = _json.loads(body)
+        except Exception:
+            return _err(422, "invalid_request", "body must be a JSON object")
+        if not isinstance(patch, dict):
+            return _err(422, "invalid_request", "body must be a JSON object")
+        patch.pop("revision", None)
+        new, err = await _guarded(integration.update_config, patch)
+        return err or new.model_dump()
+
+    async def _integrated_control(fn):
+        _, err = await _guarded(fn)
+        return err or integration.snapshot()
+
+    @app.post("/api/integrated/start")
+    async def integrated_start():
+        return await _integrated_control(integration.start)
+
+    @app.post("/api/integrated/stop")
+    async def integrated_stop():
+        return await _integrated_control(integration.stop)
+
+    @app.post("/api/integrated/restart")
+    async def integrated_restart():
+        return await _integrated_control(integration.restart)
+
+    @app.post("/api/integrated/pause")
+    async def integrated_pause():
+        return await _integrated_control(integration.pause)
+
+    @app.post("/api/integrated/resume")
+    async def integrated_resume():
+        return await _integrated_control(integration.resume)
+
+    @app.websocket("/ws/integrated")
+    async def integrated_ws(ws: WebSocket):
+        await _subscribe(ws, integration.latest_message)
 
     # --------------------------------------------------------- websocket
     @app.websocket("/ws/live")
