@@ -81,9 +81,13 @@ Sustained truncation is a separate workload (§9).
 
 ## 7. Measurements (matrix `matrix-20261204-150522`, 2026-12-04 14:57–15:05, 34 runs, all `completed`, all container limits verified)
 
-Workload unless stated: Mode B, synthetic `translating_object`, process width 320, experimental24, `full`
-instrumentation, OpenCV default threads (24: the VM's CPU count, NOT the quota; TD-26), amd64 native. Throughput
-runs: 300 warm-up-excluded frames. FPS = completed / elapsed (acquisition included).
+Workload unless stated: Mode B, synthetic `global_translation` (the `EmbeddedSpec` default; corrected in Phase
+5B.1 from the matrix records), process width 320, experimental24, `full` instrumentation, amd64 native. OpenCV
+threads were left at the default, which FOLLOWS the container's CPU quota (corrected in 5B.1; recorded per run as
+`opencv_threads_effective`): 24 for the local process and the unlimited `desktop` container, 4 for `cm4_ceiling` /
+`cm4_budget`, 2 for `reduced`, 1 for `severe` and the custom 1-CPU probe. Throughput runs measured 300 to 1,500
+warm-up-excluded frames (A and E: 1,500; B: 1,500, the custom probe 300; C and D: 1,000; G: 600). FPS = completed /
+elapsed (acquisition included).
 
 **A. Environment (throughput, 2 repeats, means):** local Windows process 143.1 FPS; container `desktop` 145.4;
 `cm4_ceiling` 150.5; `cm4_budget` 150.5. Total p50 6.4–6.6 ms. Container CPU 1.70–1.72 CPU equivalents under the
@@ -150,7 +154,7 @@ authoritative, recovered, one terminal outcome per packet (50 005 / 20 005), led
 |---|---|
 | Host full backend (Windows, once, final checkpoint) | 1531 passed, 12 skipped, 0 failed (247.6 s) |
 | Linux container full backend (`medt-sim:test`, amd64) | 1532 passed, 11 skipped, 0 failed (216.2 s). Includes the native firmware host and both receivers on Linux |
-| ARM64 emulated subset (5B, TD-13, comms units, comms 3.10, tactile classify) | 198 passed, 1 skipped, 8 failed: the `test_comms_phase310` physical-pipe framing tests hit their fixed 1.0 s IPC timeout under QEMU (TD-27); they pass natively. Phase 5B suite alone: all passed |
+| ARM64 emulated subset (5B, TD-13, comms units, comms 3.10, tactile classify) | 198 passed, 1 skipped, 8 failed: the `test_comms_phase310` physical-pipe framing tests hit their fixed 1.0 s IPC timeout under QEMU (TD-27); they pass natively. Phase 5B suite alone: all passed. The independent review re-ran the timing-sensitive tests on ARM64 with review-only timing allowances and reported them passing (production IPC timeouts unchanged; no review artifact with counts was retained in this repository) |
 | Frontend | `tsc -b` clean; Vitest 78/78 (7 files); `vite build` OK; Playwright (Chromium) `performance.spec.ts` + `integrated.spec.ts` 7/7 |
 | Compose security checks | `docker compose up`: port published only as `127.0.0.1:8765` (LAN address refused); uid 10001; read-only rootfs; not privileged; `cap_drop ALL`; `no-new-privileges`; no Docker socket; media mounted read-only; POST without token 403 (import and experiments); foreign Origin 403; foreign Host 400; dashboard served; 41 constrained records listed |
 | Leftover containers after all runs | 0 |
@@ -162,7 +166,8 @@ authoritative, recovered, one terminal outcome per packet (50 005 / 20 005), led
 - **Live split-process integration not built** (TD-25); Mode B packets are verified offline against the runtime and
   both receivers.
 - **ARM64 only emulated**; 8 timing-bound tests fail under emulation (TD-27).
-- **OpenCV threads left at default** for comparability with Phase 5A; recorded per run (TD-26).
+- **OpenCV threads left at default** for comparability with Phase 5A; recorded per run (TD-26). The default follows the CPU quota (24 / 4 / 2 / 1 threads by profile; corrected in 5B.1).
+- **External monitoring is not free** (corrected in 5B.1): external monitoring adds no instrumentation to the measured workload process, but it is not free: Docker daemon stats requests (1 Hz), `docker exec` cgroup probes (once at start; Mode A also once before Stop), `docker logs` reads and, in Mode A, the launcher's HTTP polling of the lab (10 Hz) all run on the same host and Docker VM, and `docker exec` probes run inside the container's cgroup.
 - **Laboratory 0.2 truncation cap kept** (accepted 5A test); sustained truncation uses the endurance workload.
 - **Webcam not available in containers** (Docker Desktop has no USB passthrough).
 

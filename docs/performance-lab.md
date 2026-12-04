@@ -428,6 +428,10 @@ Containers and constrained experiments are launched OUTSIDE the simulator by `sc
   `GET /api/constrained/compare?ids=`, `GET /api/constrained/export.csv?ids=`, and `POST /api/constrained/import`.
   Import is token-protected like every POST; it alone accepts up to 16 MiB, every other POST keeps 64 KiB. There is
   no launch, stop or Docker route.
+- **Limits shown (Phase 5B.1).** Each run shows the requested limits, Docker's configured limits and the
+  kernel-observed limits separately, with the verification state (`verified`, `MISMATCH`, `NOT verified`). Kernel
+  values are labelled "effective" only when verified. Runs that are not valid constrained trials (not completed,
+  mismatched or unverified limits) are marked "diagnostic only" in the table and in comparisons.
 - **Workspace ("Constrained runs" panel).**
   - Each row shows: workload boundary (embedded workload, complete simulator, limit check, truncation endurance),
     execution (container or local desktop), benchmark mode, profile, verification status, architecture (and
@@ -440,9 +444,17 @@ Containers and constrained experiments are launched OUTSIDE the simulator by `sc
 - **Rates.**
   - Embedded `throughput`: `fps` = completed / elapsed (acquisition included); `processing_only_fps` = completed /
     sum of per-frame processing times.
-  - Embedded `realtime`: `fps` = frames completed in the window / window. It is source-limited.
+  - Embedded `realtime`: `fps` = frames completed in the window / the ACTUAL window. The window starts at
+    start + `warmup_s` and ends at the earlier of start + `warmup_s` + `measure_s` and the actual (monotonic) end
+    of the run: cancellation, input exhaustion and the cap shorten it (Phase 5B.1). `requested_measure_s` and
+    `elapsed_s` are both recorded, plus `end` (`window_end`, `cancelled`, `input_ended`, `max_duration`, `error`).
+    Process CPU uses the interval between its own two CPU readings. It is source-limited.
+  - `max_duration_s` (both modes) bounds warm-up + measurement from the moment the input is open; start-up and
+    result writing are outside it. Reaching it before the target is `incomplete` with the partial window kept.
   - Complete simulator: the Laboratory's own `processing_fps`.
   - Latency: embedded = per-frame total (pipeline + classify + export + V1 encode); simulator = the vision pipeline
     total only. They are not the same work: compare stage rows (Canny, DIS) instead.
-- **TD-20.** The external container monitor measures the whole cgroup from outside, so it adds nothing to the
-  measured process; the embedded workload has no HTTP server, publisher or live sampler.
+- **TD-20.** The external container monitor measures the whole cgroup from outside and adds no instrumentation to
+  the measured workload process (the embedded workload has no HTTP server, publisher or live sampler). It still
+  costs the host and Docker VM something: daemon stats requests, `docker exec` cgroup probes (inside the
+  container's cgroup), log reads and, in Mode A, HTTP polling of the lab.

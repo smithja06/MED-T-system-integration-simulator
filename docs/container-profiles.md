@@ -26,7 +26,9 @@ No Phase 5B result is physical CM4 performance.
 - **CPU quota is not affinity.** `--cpus 4` limits CPU *time* (CFS quota 400 000 µs per 100 000 µs period); threads
   may still run on any of the 24 VM CPUs. Optional affinity (`--cpuset 0-3`) is separate and recorded separately
   (`cpuset.cpus.effective`). `os.cpu_count()` inside a container reports the VM's 24 CPUs and is NEVER used as a
-  limit. OpenCV keeps its default thread count (24 here) unless a spec sets `cv_threads` explicitly; the setting is
+  limit. OpenCV keeps its default thread count unless a spec sets `cv_threads` explicitly. That default FOLLOWS the
+  container's CPU quota (OpenCV reads the cgroup `cpu.max`): 24 with no quota, 4 for `cm4_*`, 2 for `reduced`, 1 for
+  `severe` (observed in the Phase 5B matrix, `opencv_threads_effective`). The setting is
   recorded in every result. Phase 5B never tunes threading implicitly between comparable runs.
 - **Profiles never change classifier, mapping or vision settings.** They only add container limits.
 
@@ -41,8 +43,20 @@ and is never labelled as running under the profile.
 | Docker-configured | `docker inspect` HostConfig | `NanoCpus` 4e9, `Memory` 805306368, `MemorySwap` 805306368 |
 | Kernel-observed | container cgroup v2 files, read with `docker exec cat` at start and by the workload itself at start and end | `cpu.max` = `400000 100000`, `memory.max` = 805306368, `memory.swap.max` = 0 |
 
-A missing kernel reading is "unverified", never "valid". The workload's own `cgroup_start` is used only when the
-container exited before the controller could read it.
+**One policy for every reading (Phase 5B.1).** Every kernel reading is checked against the request and Docker's
+configuration at that time: the controller's start read; the workload's own `cgroup_start` / `cgroup_end` (embedded
+workload, limit check, endurance); and the controller's read before Stop (Mode A). Docker's configuration is
+inspected again at the end (`docker_configured_end`), so a limit changed during the run is caught. The result is
+`verification.state`:
+
+| State | Meaning | Outcome |
+|---|---|---|
+| `verified` | at least one usable reading, and every usable reading matches | the workload's own outcome |
+| `mismatch` | any usable reading (or Docker's configuration) disagrees | `resource_limits_not_applied`, whatever the workload reported (kept as `workload_status` for diagnosis) |
+| `unavailable` | no usable reading anywhere (a reading whose `cpu.max`/`memory.max` cannot be read is not usable) | a workload that completed becomes `incomplete` ("limits could not be verified"); never presented as verified |
+
+An unusable controller start read does not refuse the run: verification is decided from every reading at the end.
+`verification.observations` lists each reading and its result; `decisive_source` names the one that decided.
 
 **Enforcement evidence** (`python scripts/medt_container.py verify --profile severe`): see `phase-05b-handoff.md` §6.
 The CPU check runs 2 busy processes under a 1-CPU quota: CPU equivalents settle at the quota and periods are
@@ -86,20 +100,31 @@ libraries. So RSS can EXCEED container `memory.current`: observed in Mode A, ~11
 `memory.current`. Docker's CLI `docker stats` subtracts `inactive_file`; the records keep the raw value and the
 breakdown.
 
-**Monitoring overhead.** Stats requests are served by the engine and cost the container nothing. Each run has one
-`docker exec cat` (a few ms) at start, before the measurement window, and Mode A has one more before Stop.
+**Monitoring overhead.** The external monitoring adds no instrumentation to the measured workload process, but it is not free: Docker daemon stats requests (1 Hz), `docker exec` cgroup probes (once at start; Mode A also once before Stop), `docker logs` reads and, in Mode A, the launcher's HTTP polling of the lab (10 Hz) all run on the same host and Docker VM, and `docker exec` probes run inside the container's cgroup. The start probe precedes the measurement window; Mode A's end
+probe and HTTP polling overlap it. These costs are small but system-wide; they are not zero.
 
 ## 4. Outcomes
 
 | Outcome | Rule |
 |---|---|
-| `completed` | The workload wrote a completed result and exited 0. A process inside the container may have been OOM-killed (for example the limit check's child); the reason says so and the flag `oom_kill` is set |
-| `cancelled` | The controller was asked to cancel (Ctrl+C → `docker stop`, SIGTERM): the workload writes a `cancelled` result, or no result was written before it stopped |
-| `failed` | The workload reported a failure (its own diagnostic is kept) |
-| `incomplete` | The workload reported incomplete collection (for example input exhausted), or the controller deadline was reached |
+| `completed` | The workload wrote a completed result (exit 0 for Mode B) AND the limits are verified. A process inside the container may have been OOM-killed (for example the limit check's child); the reason says so and the flag `oom_kill` is set |
+| `cancelled` | The controller was asked to cancel (Ctrl+C → `docker stop`, SIGTERM) and the workload's saved result acknowledged it, or no result exists after checking every result location |
+| `failed` | The workload saved a failure, including one saved before or during a launcher cancellation (its own diagnostic is kept) |
+| `incomplete` | The workload reported incomplete collection (input exhausted, max-duration cap), the controller deadline was reached, or the workload completed but its limits could not be verified |
 | `oom_killed` | No workload result, exit 137 (SIGKILL), AND corroborated OOM evidence (Docker `OOMKilled` or an `oom` event) |
 | `unexpected_exit` | No workload result otherwise. Exit 137 without OOM evidence is "killed without OOM evidence", never OOM |
 | `resource_limits_not_applied` | Verification failed; the run was refused |
+
+**The saved workload result is authoritative (Phase 5B.1).** The launcher retrieves it before classifying:
+- Mode B, limit check and endurance read `result.json` from the run directory;
+- Mode A: after a launcher cancel or deadline, the launcher posts the lab's Cancel and waits (bounded, 30 s) for the
+  lab to save its result, then reads it over HTTP; if that fails, it reads the lab's own result file
+  (`sim/<experiment id>.json` on the mounted results directory) after the container stops.
+
+A cancel request never turns a saved outcome into a cancellation: the Phase 5A rule applies (an observed operational
+failure stays `failed`, with `failure_preserved` and the native diagnostic). The record keeps both sides:
+`workload_status` (inner) and `status` (outer), plus `launcher` (`requested_stop`, `cancel_requested`) and
+`workload_result_retrieval` (what was checked and how the result was found, or an explicit note that none was).
 
 Never inferred: OOM from an exit code alone; `completed` for a failed or partial workload. Resource flags
 (`cpu_throttled`, `memory_pressure`, `oom_kill`, `limits_unverified`) annotate any outcome. The Phase 5A
