@@ -60,6 +60,19 @@ Phase 3.8 (exact invariants):
     bounded chunks and reported as oversized; any decoding failure (malformed JSON, RecursionError, numeric limits,
     undecodable text) fails the host closed, like every later validation stage.
   * confirmed state is held in immutable tuples; replies returned to callers never alias it.
+
+Phase 3.9 (complete framing and EOF):
+  * a reply is a FRAME only once its terminator has been read. stdout is a text stream with universal newlines, so
+    LF and CRLF both terminate a line (the terminator is normalised to "\n" before the reader sees it). A line that
+    ends WITHOUT a terminator can only be the tail of the stream (readline stops early only at EOF): it is published
+    as a TRUNCATED marker and fails the host closed, however valid its JSON content is. EOF never completes a frame.
+  * MAX_REPLY_CHARS bounds the frame CONTENT (terminator excluded). When an open line exceeds it, the OVERSIZE marker
+    is published immediately (the pending request fails at once, not at its timeout); the rest of that line is then
+    discarded in bounded chunks by the reader, which still owns the stream until EOF.
+  * EOF: (1) a complete reply followed by EOF is a genuinely completed operation and is accepted; (2) an incomplete
+    reply followed by EOF is TRUNCATED (failure); (3) EOF while idle and (4) EOF during cleanup are distinguished by
+    ``_closing``: an unexpected EOF (not during close()) marks the host FAILED at once (no further reply is possible)
+    and calls ``on_unexpected_eof(why)`` so the owner stops advertising a healthy host; EOF during close() is normal.
 """
 from __future__ import annotations
 
@@ -79,6 +92,7 @@ MAX_REPLY_QUEUE = 64
 MAX_REPLY_CHARS = 16384  # largest valid reply is < 3 KB (16-element arrays, at most 32 trace entries); 5x headroom
 _OVERSIZE = object()  # reader markers (never valid replies)
 _UNDECODABLE = object()
+_TRUNCATED = object()  # Phase 3.9: EOF before the frame terminator
 
 
 class NativeHostError(RuntimeError):
@@ -269,6 +283,7 @@ class NativeFirmwareHost:
         self._model: Optional[_FwModel] = None  # Phase 3.7: known firmware state, set by the handshake
         self._closing = threading.Event()  # readers stop blocking on the reply queue once cleanup begins
         self.test_hooks: dict = {}  # tests only: "reader_before_exit"(stream) runs in the reader just before it ends
+        self.on_unexpected_eof = None  # Phase 3.9: owner callback(why), from the reader thread, never under its locks
 
     # ------------------------------------------------------------------ lifecycle
     # Phase 3.4: two-stage, transactional startup. Neither stage ever releases what it acquired: on failure the
@@ -354,19 +369,25 @@ class NativeFirmwareHost:
 
     def _read_stdout(self):
         rec = self.readers["stdout"]
+        end = "native host output ended unexpectedly (EOF)"  # the most specific reason the stream ended
         try:
             f = self.proc.stdout
             while True:  # bounded: never accumulates more than MAX_REPLY_CHARS + 1 characters of one line
                 chunk = f.readline(MAX_REPLY_CHARS + 1)
                 if not chunk:
-                    break
-                if chunk.endswith("\n") or len(chunk) <= MAX_REPLY_CHARS:
-                    self._publish(chunk)
+                    break  # EOF at a frame boundary
+                if chunk.endswith("\n"):
+                    self._publish(chunk)  # a complete frame (content <= MAX_REPLY_CHARS)
                     continue
-                while chunk and not chunk.endswith("\n"):  # oversized: drain the rest of the line in bounded chunks
+                if len(chunk) <= MAX_REPLY_CHARS:  # readline stopped short without a terminator: only at EOF
+                    end = "malformed native reply (truncated: EOF before the message terminator)"
+                    self._publish(_TRUNCATED)
+                    continue  # the next readline returns "" (EOF)
+                self._publish(_OVERSIZE)  # over the bound with no terminator yet: report now, then discard the
+                while chunk and not chunk.endswith("\n"):  # rest of this line in bounded chunks
                     chunk = f.readline(MAX_REPLY_CHARS + 1)
-                self._publish(_OVERSIZE)
         except UnicodeDecodeError:
+            end = "malformed native reply (not valid UTF-8)"
             self._publish(_UNDECODABLE)  # the stream can no longer be decoded: the host will fail closed
         except (ValueError, OSError):  # the pipe was closed by close() after the child exited
             pass
@@ -374,7 +395,16 @@ class NativeFirmwareHost:
             rec.error = f"{type(e).__name__}: {e}"
         finally:
             rec.body_done = True
-            self._publish(None)  # EOF marker
+            unexpected = not self._closing.is_set()
+            if unexpected and self.failed is None:  # no further reply can ever arrive: fail closed now
+                self.failed = end
+            self._publish(None)  # EOF marker (wakes a pending request; earlier complete replies stay ahead of it)
+            cb = self.on_unexpected_eof
+            if unexpected and cb is not None:
+                try:
+                    cb(self.failed)
+                except Exception as e:  # the owner's callback must never break reader termination
+                    rec.error = rec.error or f"EOF callback failed: {type(e).__name__}: {e}"
             hook = self.test_hooks.get("reader_before_exit")
             if hook:
                 hook("stdout")
@@ -405,6 +435,8 @@ class NativeFirmwareHost:
             code = self.proc.poll()
             self.failed = f"native host exited unexpectedly (code {code})"
             raise NativeHostError(self.failed)
+        if line is _TRUNCATED:  # Phase 3.9: EOF inside a frame; never decoded, whatever its content
+            self._fail("malformed native reply (truncated: EOF before the message terminator)")
         if line is _OVERSIZE:
             self._fail(f"malformed native reply (exceeds {MAX_REPLY_CHARS} characters)")
         if line is _UNDECODABLE:

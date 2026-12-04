@@ -46,9 +46,34 @@ join of started threads only, each isolated in try/except; (3) reap confirmed-te
 (4) only if no owned worker is alive AND the tick lock (held by every IPC) is acquired, close the native host, so
 it is never closed underneath an active IPC; (5) the final state comes from the resources actually remaining:
 anything still alive -> ``retiring`` + ``CommsStopTimeout`` (Stop can be retried), otherwise ``stopped``.
+
+Phase 3.9 (recoverable transport accounting, unique packet outcomes, coherent snapshots):
+  * Identities. Transmitted packet: (session id, packet_seq). Delivery event: (session id, UART event seq), one per
+    delivered byte, never the 16-bit wire frame id. Receiver (decoder) event: one per delimiter or overflow the
+    receiver processes, attributed to the packet that delivered that byte. Packet outcome: ONE terminal summary per
+    packet (``result``), distinct from its receiver events.
+  * Transport transaction. Under the session lock: the UART advances (every event is retained in the UART's journal
+    until acknowledged), ``vt_us`` becomes the horizon, and ``_account_transport`` commits the journal from the
+    session's cursor ``accounted`` (next uncommitted event seq), one event at a time (each event's plain assignments,
+    then the cursor), and acknowledges the committed prefix. A failure therefore leaves a consistent prefix and the
+    rest still owned by the journal; reconciliation resumes from the cursor (no loss, no duplicate).
+  * Accounting failure policy: the retained batch is reconciled exactly once immediately; the session then enters
+    ``error`` (no further Send/Advance), delivered packets without a receiver outcome become ``receiver_unresolved``
+    (the receiver was never given those bytes) and ``CommsAccountingError`` is raised. If reconciliation also fails,
+    the events stay outstanding (``transport_events_outstanding``) and Stop retries reconciliation before classifying
+    packets; a packet whose delivery is known (accounted, or a journaled last byte) is never ``not_delivered``.
+  * Receiver outcomes (both profiles): every decoder verdict is kept in the packet's ``receiver_events`` (bounded);
+    the packet-level outcome is planned per packet and committed once: the FIRST outcome is terminal, except that an
+    acceptance supersedes an earlier rejection of the same packet (the rejection stays in ``receiver_events`` and
+    the rejected counter is corrected, so each packet is in at most one terminal counter). The primary ``reason`` is
+    the first rejection's. A transport ``incomplete`` frame is a terminal outcome only if no receiver outcome exists;
+    otherwise ``frame_incomplete`` records it.
+  * Snapshots: every UART mutation happens under the session lock, so a status snapshot sees whole transactions
+    only (no FIFO/accounting state of a half-done step). Returned data are deep copies (packets, output, records).
 """
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import threading
@@ -68,6 +93,7 @@ from .uart import UartConfig, VirtualUart
 
 log = logging.getLogger(__name__)
 HISTORY = 200
+MAX_RX_EVENTS = 16  # receiver events kept per packet record (a 19-byte frame yields at most 10 delimiters)
 RATE_WINDOW_S = 2.0
 INTENSITY = {0: 25, 1: 60, 2: 100}
 
@@ -91,6 +117,10 @@ class CommsWorkerStartFailed(RuntimeError):
 class CommsStartRollbackIncomplete(CommsStopTimeout):
     """Startup failed AND its rollback could not release every acquired resource. The provisional session keeps
     owning them (state ``start_failed``); Stop retries the cleanup and Start is refused until it succeeds."""
+
+
+class CommsAccountingError(RuntimeError):
+    """Phase 3.9: committing genuine UART delivery events to the session's accounting failed (see the docstring)."""
 
 
 class CommsCancelled(RuntimeError):
@@ -154,7 +184,7 @@ class TxWorker:
 def _new_counts() -> dict:
     return {"generated": 0, "enqueued": 0, "dropped": 0, "overflow": 0, "bytes_enqueued": 0,
             "delivered": 0, "bytes_delivered": 0, "accepted": 0, "rejected": 0, "incomplete": 0, "applied": 0,
-            "not_observed": 0, "failed": 0, "abandoned": 0}
+            "not_observed": 0, "failed": 0, "abandoned": 0, "unresolved": 0}
 
 
 class CommsSession:
@@ -183,9 +213,10 @@ class CommsSession:
         self.wire_id = 0
         self.history: deque[dict] = deque(maxlen=HISTORY)
         self.in_flight: dict[int, dict] = {}  # packet_seq -> record not yet delivered (queued / transmitting)
-        self.awaiting: list[tuple[int, int, Any]] = []  # native: (delimiter byte index, packet_seq, host verdict)
+        self.awaiting: list[tuple[int, Any, Any]] = []  # native: (delimiter byte index, its Arrival, host verdict)
         self.records: dict[int, dict] = {}  # packet_seq -> record still referenced by in_flight / awaiting
         self.counts = _new_counts()
+        self.accounted = 0  # Phase 3.9: next UART delivery-event seq to commit (all earlier ones are committed)
         self.tx_host_ns: deque[int] = deque(maxlen=4096)
         self.last_accepted_seq: Optional[int] = None
         self.last_applied_seq: Optional[int] = None
@@ -262,6 +293,7 @@ class CommsEngine:
                         raise CommsUnavailable(why)
                     s.host = NativeFirmwareHost(exe, owner=s.id, timeout_s=self.ipc_timeout_s,
                                                 close_grace_s=self.close_grace_s)
+                    s.host.on_unexpected_eof = lambda why, s=s: self._host_eof(s, why)
                     s.host.launch()
                     s.host.handshake()
                     s.receiver = NativeLegacyReceiver(s.host)
@@ -275,6 +307,14 @@ class CommsEngine:
             self._last_error = None
             self._invalidate()
             return s
+
+    @staticmethod
+    def _host_eof(s: CommsSession, why: str) -> None:
+        """Phase 3.9 (reader thread): the native host's output ended outside cleanup. Completed operations stay
+        committed; the session simply stops advertising a healthy host (no further Send/Advance; Stop releases it)."""
+        with s.lock:
+            if s.state == "running":
+                s.state, s.error = "error", f"native firmware host failed: {why}"
 
     def _rollback_start(self, s: CommsSession, cause: Exception) -> None:
         """Release a failed startup with the verified Phase 3.3 contract. Always raises."""
@@ -367,6 +407,13 @@ class CommsEngine:
                             errors.append(f"native host close failed: {e}")
                         errors.extend(f"native host: {x}" for x in s.host.cleanup_errors[n0:])
                     with s.lock:
+                        n_out = len(s.uart.unacknowledged())
+                        if n_out:  # Phase 3.9: retained delivery obligations are committed before classification
+                            try:
+                                self._account_transport(s)
+                            except Exception as e:
+                                errors.append(f"transport accounting reconciliation failed ({type(e).__name__}: {e}); "
+                                              f"{len(s.uart.unacknowledged())} delivery event(s) remain outstanding")
                         self._abandon_pending(s, "session stopped before delivery")
                     cleaned = True
                 finally:
@@ -604,12 +651,10 @@ class CommsEngine:
             horizon = t0 + period_us
             host_ns = time.perf_counter_ns()
             rec = self._generate(s, cfg, t0, host_ns) if generate else None
-            arrivals = s.uart.advance(horizon)
-            # Phase 3.8: THE single transport commit. The UART has delivered these bytes (a virtual-transport fact);
-            # they are accounted exactly once here, before and independently of any receiver processing, and no
-            # failure path ever accounts them again.
-            with s.lock:
-                self._on_arrivals(s, arrivals)
+            # Phase 3.9: the transport transaction (UART advance + vt_us + exactly-once accounting), or an explicit
+            # CommsAccountingError with the session in error and the delivery events still owned.
+            arrivals = self._advance_transport(s, horizon)
+            self._hook("comms_after_transport")
             try:
                 if s.host is not None:
                     self._hook("comms_before_ipc")
@@ -619,7 +664,7 @@ class CommsEngine:
                     ipc_ms = round((time.perf_counter() - ipc0) * 1000, 3)
                     with s.lock:
                         for idx, a, v in verdicts:
-                            s.awaiting.append((idx, a.packet_seq, v))
+                            s.awaiting.append((idx, a, v))
                         self._resolve_native(s, out, horizon)
                         if rec is not None:
                             rec["ipc_ms"] = ipc_ms
@@ -653,12 +698,47 @@ class CommsEngine:
                     if r["result"] is not None:
                         self._maybe_release(s, r)
                 self._update_in_flight(s, horizon)
-                s.vt_us = horizon
                 s.ticks += 1
                 snap = s.receiver.snapshot() if s.receiver is not None else None
-                if snap is not None:
-                    s.last_output = {"vt_us": horizon, "last_applied_seq": s.last_applied_seq, **snap}
-                return dict(rec) if rec is not None else None
+                if snap is not None:  # an owned copy: never aliases receiver or IPC reply objects
+                    s.last_output = copy.deepcopy({"vt_us": horizon, "last_applied_seq": s.last_applied_seq, **snap})
+                return copy.deepcopy(rec) if rec is not None else None
+
+    def _advance_transport(self, s: CommsSession, horizon: int) -> list:
+        """Phase 3.9 transport transaction, entirely under the session lock (snapshots never see half of it)."""
+        with s.lock:
+            arrivals = s.uart.advance(horizon)  # every event stays in the UART journal until acknowledged
+            s.vt_us = horizon  # virtual transport time has genuinely advanced, whatever happens next
+            try:
+                self._account_transport(s)
+                return arrivals
+            except Exception as e:
+                first = e
+            try:  # reconcile the retained batch exactly once (committed events are skipped by the cursor)
+                self._account_transport(s)
+                reconcile = "the retained delivery events were reconciled exactly once"
+            except Exception as e2:
+                reconcile = (f"reconciliation failed ({type(e2).__name__}: {e2}); {len(s.uart.unacknowledged())} "
+                             "delivery event(s) remain outstanding and owned (Stop retries)")
+            s.counts["failed"] += 1
+            why = f"transport accounting failed ({type(first).__name__}: {first})"
+            for r in s.records.values():
+                if r["result"] is None and r["vt_delivered_us"] is not None:  # delivered, never given to a receiver
+                    r["result"], r["applied"] = "receiver_unresolved", None
+                    r["reason"] = f"{why}; the receiver was not given these bytes"
+                    s.counts["unresolved"] += 1
+            s.state, s.error = "error", f"{why}; {reconcile}; session halted"
+            err = s.error
+        raise CommsAccountingError(err) from first
+
+    def _account_transport(self, s: CommsSession) -> int:
+        """Commit every journaled delivery event not yet committed (cursor ``s.accounted``), then acknowledge the
+        committed prefix. Idempotent. Called under s.lock."""
+        pending = [a for a in s.uart.unacknowledged() if a.seq >= s.accounted]
+        if pending:
+            self._on_arrivals(s, pending)
+        s.uart.acknowledge(s.accounted)
+        return len(pending)
 
     def _generate(self, s: CommsSession, cfg: CommsConfig, t_enq: int, host_ns: int) -> dict:
         cmd = s.source.next()
@@ -667,7 +747,8 @@ class CommsEngine:
         s.wire_id = (s.wire_id + 1) & 0xFFFF
         raw = v1.raw_frame(wire_id, list(cmd.states))
         wire = v1.cobs_frame(raw)
-        tx = s.uart.enqueue(seq, wire, t_enq)
+        with s.lock:  # Phase 3.9: UART state changes only under the session lock (coherent snapshots)
+            tx = s.uart.enqueue(seq, wire, t_enq)
         rec = {
             "session_id": s.id, "config_revision": cfg.revision, "command_id": cmd.command_id, "packet_seq": seq,
             "source_type": cmd.source_type, "source_frame": cmd.source_frame, "receiver_profile": cfg.profile,
@@ -681,6 +762,7 @@ class CommsEngine:
             "host_enqueue_ns": host_ns - s.started_ns, "fault": tx.fault, "fault_detail": tx.fault_detail,
             "stage": "queued", "result": None, "reason": None, "reason_basis": None, "applied": None,
             "decoded_frame_id": None, "decoded_states": None, "ipc_ms": None,
+            "receiver_events": [], "receiver_events_dropped": 0, "frame_incomplete": False,
         }
         with s.lock:
             c = s.counts
@@ -699,43 +781,88 @@ class CommsEngine:
 
     # --------------------------------------------------------------- event resolution (called under s.lock)
     def _on_arrivals(self, s: CommsSession, arrivals: list) -> None:
-        s.counts["bytes_delivered"] += len(arrivals)
-        for a in arrivals:
-            rec = s.records.get(a.packet_seq)
-            if rec is None:
-                continue
-            if rec["stage"] == "queued":
-                rec["stage"] = "transmitting"
-            if a.last:
-                rec["stage"] = "delivered"
-                rec["vt_delivered_us"] = a.at_us
-                s.in_flight.pop(a.packet_seq, None)
-                s.counts["delivered"] += 1
-                if a.value != 0:  # frame ends without its delimiter (truncated / corrupted delimiter)
+        """Commit delivery events to the session's transport accounting (under s.lock). Validated first (stable,
+        contiguous event identity from the cursor); then committed ONE EVENT AT A TIME, the cursor advancing after
+        each, so any failure leaves a consistent committed prefix and the rest is resumed later, never duplicated."""
+        todo = [a for a in arrivals if a.seq >= s.accounted]  # already-committed events are skipped (idempotent)
+        for k, a in enumerate(todo):
+            if a.seq != s.accounted + k:
+                raise ValueError(f"delivery event {a.seq} out of order (expected {s.accounted + k})")
+        for a in todo:
+            self._account_event(s, a)
+            s.accounted = a.seq + 1
+
+    def _account_event(self, s: CommsSession, a) -> None:
+        s.counts["bytes_delivered"] += 1
+        rec = s.records.get(a.packet_seq)
+        if rec is None:
+            return
+        if rec["stage"] == "queued":
+            rec["stage"] = "transmitting"
+        if a.last:
+            rec["stage"] = "delivered"
+            rec["vt_delivered_us"] = a.at_us
+            s.in_flight.pop(a.packet_seq, None)
+            s.counts["delivered"] += 1
+            if a.value != 0:  # frame ends without its delimiter (truncated / corrupted delimiter)
+                rec["frame_incomplete"] = True
+                if rec["result"] is None:  # a terminal outcome only if the receiver has not produced one
                     rec["result"], rec["reason"] = "incomplete", "frame ended without a 0x00 delimiter; its bytes merge into the next frame"
                     rec["reason_basis"] = "host_inferred" if s.host is not None else "receiver"
                     s.counts["incomplete"] += 1
 
     def _maybe_release(self, s: CommsSession, rec: dict) -> None:
         seq = rec["packet_seq"]
-        if seq in s.in_flight or any(p == seq for _, p, _ in s.awaiting):
+        if seq in s.in_flight or any(a.packet_seq == seq for _, a, _ in s.awaiting):
             return
         s.records.pop(seq, None)
 
-    def _apply_verdict_fields(self, rec: dict, v) -> None:
-        rec["reason_basis"] = v.reason_basis
-        if v.decoded is not None and v.decoded.frame_id is not None:
-            rec["decoded_frame_id"] = v.decoded.frame_id
-        if v.accepted:
-            rec["decoded_states"] = list(v.decoded.states)
+    @staticmethod
+    def _rx_event(a, v, at_us) -> dict:
+        """One receiver (decoder) event: the verdict for one delimiter / overflow byte, attributed to its packet."""
+        return {"delivery_event": a.seq, "byte_index": a.index, "accepted": v.accepted, "reason": v.reason,
+                "basis": v.reason_basis, "at_us": at_us,
+                "decoded_frame_id": v.decoded.frame_id if v.decoded is not None else None}
+
+    def _plan_outcomes(self, s: CommsSession, proposals: list):
+        """Phase 3.9: merge per-verdict proposals into ONE packet-level outcome per packet (see the module docstring).
+        proposals: [(rec, upd, kind, counts, accepted_seq, applied_seq, event)] in delivery order. No mutation."""
+        shadow: dict[int, Optional[str]] = {}
+        commits, deltas = [], {}
+        last_acc, last_app = s.last_accepted_seq, s.last_applied_seq
+        for rec, upd, kind, counts, acc, app, event in proposals:
+            seq = rec["packet_seq"]
+            cur = shadow.get(seq, rec["result"])
+            take = cur is None or (cur == "rejected" and kind == "accepted")
+            if take:
+                if cur == "rejected":  # an acceptance supersedes this packet's earlier rejection: one terminal count
+                    deltas["rejected"] = deltas.get("rejected", 0) - 1
+                for k, n in counts.items():
+                    deltas[k] = deltas.get(k, 0) + n
+                shadow[seq] = upd["result"]
+                last_acc = seq if acc else last_acc
+                last_app = seq if app else last_app
+            commits.append((rec, upd if take else None, event))
+        return commits, deltas, last_acc, last_app
+
+    def _commit_outcomes(self, s: CommsSession, commits, deltas, last_acc, last_app) -> None:
+        for rec, upd, event in commits:  # plain assignments only
+            if upd is not None:
+                rec.update(upd)
+            if len(rec["receiver_events"]) < MAX_RX_EVENTS:
+                rec["receiver_events"].append(event)
+            else:
+                rec["receiver_events_dropped"] += 1
+        for k, n in deltas.items():
+            s.counts[k] += n
+        s.last_accepted_seq, s.last_applied_seq = last_acc, last_app
 
     def _resolve_experimental_batch(self, s: CommsSession, verdicts) -> None:
-        """Phase 3.8: plan every experimental-receiver outcome first, then commit them together."""
-        plan, deltas = [], {}
-        last_acc, last_app = s.last_accepted_seq, s.last_applied_seq
+        """Plan every experimental-receiver outcome first (one per packet), then commit them together."""
+        proposals = []
         for a, v in verdicts:
             rec = s.records.get(a.packet_seq)
-            if rec is None or rec["result"] == "incomplete":
+            if rec is None:
                 continue
             upd = {"reason_basis": v.reason_basis, "vt_receiver_us": v.complete_at_us,
                    "receiver_time_basis": "exact_delimiter_arrival"}
@@ -744,92 +871,62 @@ class CommsEngine:
             if v.accepted:
                 upd.update(decoded_states=list(v.decoded.states), result="accepted", reason=None, stage="applied",
                            applied=True, vt_applied_us=v.complete_at_us)
-                deltas["accepted"] = deltas.get("accepted", 0) + 1
-                deltas["applied"] = deltas.get("applied", 0) + 1
-                last_acc = last_app = a.packet_seq
+                proposals.append((rec, upd, "accepted", {"accepted": 1, "applied": 1}, True, True,
+                                  self._rx_event(a, v, v.complete_at_us)))
             else:
                 upd.update(result="rejected", reason=v.reason, stage="decoded", applied=False)
-                deltas["rejected"] = deltas.get("rejected", 0) + 1
-            plan.append((rec, upd))
-        for rec, upd in plan:  # commit: plain assignments only
-            rec.update(upd)
+                proposals.append((rec, upd, "rejected", {"rejected": 1}, False, False,
+                                  self._rx_event(a, v, v.complete_at_us)))
+        commits, deltas, last_acc, last_app = self._plan_outcomes(s, proposals)
+        self._commit_outcomes(s, commits, deltas, last_acc, last_app)
+        for rec, _, _ in commits:
             self._maybe_release(s, rec)
-        for k, n in deltas.items():
-            s.counts[k] += n
-        s.last_accepted_seq, s.last_applied_seq = last_acc, last_app
-
-    def _resolve_experimental(self, s: CommsSession, seq: int, v) -> None:
-        rec = s.records.get(seq)
-        if rec is None or rec["result"] == "incomplete":
-            return
-        self._apply_verdict_fields(rec, v)
-        rec["vt_receiver_us"], rec["receiver_time_basis"] = v.complete_at_us, "exact_delimiter_arrival"
-        if v.accepted:
-            rec["result"], rec["reason"], rec["stage"], rec["applied"] = "accepted", None, "applied", True
-            rec["vt_applied_us"] = v.complete_at_us
-            s.counts["accepted"] += 1
-            s.counts["applied"] += 1
-            s.last_accepted_seq = s.last_applied_seq = seq
-        else:
-            rec["result"], rec["reason"], rec["stage"], rec["applied"] = "rejected", v.reason, "decoded", False
-            s.counts["rejected"] += 1
-        self._maybe_release(s, rec)
 
     def _resolve_native(self, s: CommsSession, out: dict, horizon: int) -> None:
         # The firmware's clock ends the window at out["now_us"] >= horizon (RUN finishes the loop() in progress).
         # Consumption and application are only known to have happened BY that firmware time. ``out`` has passed
-        # the host's structural and semantic validation. Phase 3.7: every outcome is PLANNED first and committed
-        # afterwards, so a failure while planning leaves no partial counters, records or output behind.
+        # the host's structural and semantic validation. Every outcome is PLANNED first (one per packet, Phase 3.9)
+        # and committed afterwards. Verdicts are host-inferred; only "applied" is a firmware observation.
         fw_now = out["now_us"]
         consumed = s.receiver.consumed
         ready = [x for x in s.awaiting if x[0] < consumed]
         last_acc = max((i for i, (_, _, v) in enumerate(ready) if v.accepted), default=None)
-        plan, deltas, last_accepted, last_applied = [], {}, s.last_accepted_seq, s.last_applied_seq
-        for i, (_, seq, v) in enumerate(ready):
-            rec = s.records.get(seq)
-            if rec is None or rec["result"] == "incomplete":
-                plan.append((rec, None))
+        proposals = []
+        for i, (_, a, v) in enumerate(ready):
+            rec = s.records.get(a.packet_seq)
+            if rec is None:
                 continue
             upd = {"vt_receiver_us": fw_now, "receiver_time_basis": "firmware_consumed_by_window_end",
                    "reason_basis": v.reason_basis}
             if v.decoded is not None and v.decoded.frame_id is not None:
                 upd["decoded_frame_id"] = v.decoded.frame_id
-            if v.accepted:
-                upd["decoded_states"] = list(v.decoded.states)
+            event = self._rx_event(a, v, fw_now)
             if not v.accepted:
                 upd.update(result="rejected", reason=v.reason, stage="decoded", applied=False)
-                deltas["rejected"] = deltas.get("rejected", 0) + 1
-            elif i == last_acc:
+                proposals.append((rec, upd, "rejected", {"rejected": 1}, False, False, event))
+                continue
+            upd["decoded_states"] = list(v.decoded.states)
+            if i == last_acc:
                 states = v.decoded.states
                 holds = (out["depth"] == [INTENSITY[x & 3] for x in states] and out["blink"] == [x >> 2 for x in states])
-                deltas["accepted"] = deltas.get("accepted", 0) + 1
-                last_accepted = seq
                 if holds:
                     upd.update(result="accepted", reason=None, stage="applied", applied=True,
                                reason_basis="firmware_observed", vt_applied_us=fw_now)
-                    deltas["applied"] = deltas.get("applied", 0) + 1
-                    last_applied = seq
+                    proposals.append((rec, upd, "accepted", {"accepted": 1, "applied": 1}, True, True, event))
                 else:
                     upd.update(result="accepted_not_observed", stage="decoded", applied=False,
                                reason="host decoder accepted, firmware state does not match")
-                    deltas["not_observed"] = deltas.get("not_observed", 0) + 1
+                    proposals.append((rec, upd, "accepted", {"accepted": 1, "not_observed": 1}, True, False, event))
             else:
                 upd.update(result="accepted", stage="decoded", applied=None,
                            reason="overwritten by a later accepted frame in the same firmware window (not observable)")
-                deltas["accepted"] = deltas.get("accepted", 0) + 1
-                deltas["not_observed"] = deltas.get("not_observed", 0) + 1
-                last_accepted = seq
-            plan.append((rec, upd))
+                proposals.append((rec, upd, "accepted", {"accepted": 1, "not_observed": 1}, True, False, event))
+        commits, deltas, last_accepted, last_applied = self._plan_outcomes(s, proposals)
         # ---- commit (plain assignments only)
         s.awaiting = [x for x in s.awaiting if x[0] >= consumed]
-        for rec, upd in plan:
-            if rec is not None and upd is not None:
-                rec.update(upd)
-            if rec is not None:
-                self._maybe_release(s, rec)
-        for k, n in deltas.items():
-            s.counts[k] += n
-        s.last_accepted_seq, s.last_applied_seq = last_accepted, last_applied
+        self._commit_outcomes(s, commits, deltas, last_accepted, last_applied)
+        for rec, _, _ in commits:
+            self._maybe_release(s, rec)
 
     def _update_in_flight(self, s: CommsSession, horizon: int) -> None:
         for r in s.uart.pending():
@@ -838,8 +935,19 @@ class CommsEngine:
                 rec["stage"] = "transmitting"
 
     def _abandon_pending(self, s: CommsSession, why: str) -> None:
+        """Classify packets left without an outcome at Stop. A packet whose delivery is KNOWN (accounted, or its last
+        byte is an outstanding journaled event) is never called not_delivered (Phase 3.9)."""
+        journaled_last = {a.packet_seq for a in s.uart.unacknowledged() if a.last and a.seq >= s.accounted}
         for seq, rec in list(s.records.items()):
-            if rec["result"] is None:
+            if rec["result"] is not None:
+                continue
+            if rec["vt_delivered_us"] is not None or seq in journaled_last:
+                rec["result"], rec["applied"] = "receiver_unresolved", None
+                rec["reason"] = ("delivered; the session ended before a receiver outcome was established"
+                                 + ("" if rec["vt_delivered_us"] is not None
+                                    else " (delivery event retained but not accounted)"))
+                s.counts["unresolved"] += 1
+            else:
                 rec["result"], rec["stage"], rec["reason"] = "not_delivered", "abandoned", why
                 s.counts["abandoned"] += 1
         s.in_flight.clear()
@@ -862,10 +970,11 @@ class CommsEngine:
             current = s is self._session
             workers = [{"id": w.id, "state": w.state, "alive": w.alive, "started": w.started,
                         "body_done": w.body_done, "error": w.error} for w in s.workers]
+            outstanding_events = len(s.uart.unacknowledged())
             return {
                 **base,
                 "session": {"id": s.id, "config": s.cfg.model_dump(), "continuous": s.continuous,
-                            "workers": workers, "worker_log": list(s.worker_log)[-8:],
+                            "workers": workers, "worker_log": [dict(x) for x in list(s.worker_log)[-8:]],
                             "cleanup_errors": list(s.cleanup_errors)[-8:], "vt_us": s.vt_us, "ticks": s.ticks,
                             "packet_seq_next": s.packet_seq, "wire_id_next": s.wire_id,
                             "rows": PROFILES[s.cfg.profile][0], "cols": PROFILES[s.cfg.profile][1],
@@ -875,6 +984,7 @@ class CommsEngine:
                 "start_permitted": not current,
                 "counts": dict(s.counts),
                 "in_flight": len(s.in_flight), "awaiting_receiver": len(s.awaiting),
+                "transport_events_accounted": s.accounted, "transport_events_outstanding": outstanding_events,
                 "uart_faults": dict(s.uart.counts),
                 "fifo_bytes": s.uart.fifo_occupancy(s.vt_us), "fifo_capacity": s.uart.cfg.fifo_bytes,
                 "tx_rate_hz_host": round((len(win) - 1) / ((win[-1] - win[0]) / 1e9), 3) if len(win) > 1 and win[-1] > win[0] else None,
@@ -887,7 +997,7 @@ class CommsEngine:
                 "last_accepted_seq": s.last_accepted_seq,
                 "last_applied_seq": s.last_applied_seq,
                 # never present an old session's output, or the output of a failed receiver, as current
-                "output": s.last_output if current and s.state == "running" else None,
+                "output": copy.deepcopy(s.last_output) if current and s.state == "running" else None,
                 "packets": [_summary(r) for r in list(s.history)[-history:]][::-1],
             }
 
@@ -897,7 +1007,7 @@ class CommsEngine:
                 with s.lock:
                     for r in s.history:
                         if r["packet_seq"] == seq:
-                            return dict(r)
+                            return copy.deepcopy(r)  # never an alias of the stored historical record
         return None
 
     def _invalidate(self):

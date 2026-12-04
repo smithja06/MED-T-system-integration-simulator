@@ -278,7 +278,8 @@ def test_g_child_exit_eof_path(env):
     h.proc.kill()
     h.proc.wait(5)
     join_reader(h, "stdout")  # EOF reached: the reader ends on its own
-    with pytest.raises(NativeHostError, match="exited unexpectedly|not running"):
+    assert h.failed and s.state == "error"  # Phase 3.9: unexpected EOF fails the host and halts the session at once
+    with pytest.raises((NativeHostError, RuntimeError), match="exited unexpectedly|not running|no running"):
         e.send_once()
     e.stop()
     assert fully_released(h) and e.session is None

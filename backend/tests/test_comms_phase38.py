@@ -299,7 +299,10 @@ def test_reader_decoding_faults_fail_closed(monkeypatch, fault, match):
     h = NativeFirmwareHost(exe(), owner="t38-reader", timeout_s=1.0, close_grace_s=0.5)
     try:
         h.start()
-        rejected_closed(h, h.state, match)
+        h.readers["stdout"].thread.join(5)  # Phase 3.9: the reader itself fails the host when the stream breaks
+        assert h.failed and match in h.failed
+        with pytest.raises(NativeHostError, match=match):  # refused before any IPC: the host is already failed
+            h.state()
     finally:
         h.close()
     assert released(h)

@@ -122,10 +122,13 @@ def test_unexpected_native_exit_is_reported_not_hidden(ce):
     ce.send_once()
     s.host.proc.kill()
     s.host.proc.wait(5)
-    with pytest.raises(native_host.NativeHostError):
+    s.host.readers["stdout"].thread.join(5)  # the reader sees EOF
+    # Phase 3.9: an unexpected EOF fails the host and halts the session AT ONCE (it is never advertised as healthy
+    # until a later request happens to notice); the earlier, genuinely completed packet keeps its outcome
+    assert s.state == "error" and "native firmware host failed" in s.error and s.host.failed
+    with pytest.raises(RuntimeError, match="no running comms session"):
         ce.send_once()
-    assert s.state == "error" and "native firmware host failed" in s.error
-    assert s.history[-1]["result"] == "native_host_failed"
+    assert s.history[-1]["result"] == "accepted" and len(s.history) == 1
     ce.stop()
     assert ce.session is None
 

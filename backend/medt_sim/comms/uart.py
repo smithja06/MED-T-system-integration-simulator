@@ -22,6 +22,13 @@ Delivery delay: extra latency before a frame's first bit; the frame waits in the
 Delivery (Phase 3.1, B-02): ``enqueue`` only SCHEDULES a frame. Bytes reach a receiver exclusively through
 ``advance(horizon_us)``, which returns, in wire order, the bytes whose arrival time is <= the horizon and that have
 not been returned before. A receiver can therefore never see a byte before its scheduled arrival.
+
+Delivery-event ownership (Phase 3.9): every delivered byte is a delivery EVENT with a stable identity ``seq`` (0, 1,
+2, ... per UART, i.e. per comms session; independent of the 16-bit wire frame id). ``advance`` also retains each
+event in an unacknowledged JOURNAL; the event stays owned there until the consumer calls ``acknowledge(upto)`` after
+committing it to its own accounting. A consumer failure between ``advance`` and its accounting therefore cannot lose
+a delivery: ``unacknowledged()`` still returns it. The journal holds at most the bytes delivered since the last
+acknowledgement (bounded by the FIFO capacity per advance). The timing arithmetic is unchanged.
 """
 from __future__ import annotations
 
@@ -102,6 +109,7 @@ class Arrival:
     value: int
     at_q: int  # exact arrival (quanta)
     at_us: int  # first integer microsecond at which the byte is readable (ceil)
+    seq: int = -1  # Phase 3.9: stable delivery-event identity (per UART); -1 only for hand-built test arrivals
 
 
 @dataclass
@@ -115,6 +123,8 @@ class VirtualUart:
     bytes_delivered: int = 0
     frames_delivered: int = 0
     counts: dict = field(default_factory=lambda: {"dropped": 0, "corrupted": 0, "truncated": 0, "overflow": 0})
+    events_issued: int = 0  # Phase 3.9: delivery events created so far (the next event's seq)
+    _journal: deque = field(default_factory=deque)  # delivered, not yet acknowledged by the consumer
 
     def __post_init__(self):
         self._rng = random.Random(self.cfg.seed)
@@ -184,11 +194,27 @@ class VirtualUart:
             n = len(r.wire)
             for i in range(r.delivered, upto):
                 at_q = r.start_q + (i + 1) * bq
-                out.append(Arrival(r.packet_seq, i, i == n - 1, r.wire[i], at_q, ceil_div(at_q, baud)))
+                out.append(Arrival(r.packet_seq, i, i == n - 1, r.wire[i], at_q, ceil_div(at_q, baud),
+                                   self.events_issued))
+                self.events_issued += 1
             self.bytes_delivered += upto - r.delivered
             r.delivered = upto
             if upto < n:
                 break  # later frames start after this one ends (back-to-back ordering)
             self._fifo.popleft()
             self.frames_delivered += 1
+        self._journal.extend(out)  # owned until acknowledged (Phase 3.9)
         return out
+
+    # ----------------------------------------------------------------- delivery-event journal (Phase 3.9)
+    def unacknowledged(self) -> tuple:
+        """Delivery events not yet acknowledged by the consumer, in event order (immutable copy)."""
+        return tuple(self._journal)
+
+    def acknowledge(self, upto_seq: int) -> int:
+        """Release every journaled event with seq < ``upto_seq`` (the consumer has committed them). Idempotent."""
+        n = 0
+        while self._journal and self._journal[0].seq < upto_seq:
+            self._journal.popleft()
+            n += 1
+        return n
