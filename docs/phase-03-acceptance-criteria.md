@@ -159,3 +159,16 @@ Codex's review of `715f58d` raised three blockers: B-03G.7 (unterminated IPC fra
 | 13 | Packet history and counters accurate | **Pass**: delivery events are owned until acknowledged and accounted exactly once; one terminal outcome per packet, with decoder events retained; history is immutable to callers |
 | 14 | Fault injection produces testable outcomes | **Pass**: accounting failures are explicit (`CommsAccountingError`, error state, `receiver_unresolved`) |
 | 20 | Automated validation | **Pass**: IPC/accounting suites 510 passed / 2 skipped, 5/5 runs; full backend 1066 passed / 2 skipped |
+
+## Phase 3.10 update (2026-12-04)
+
+Codex's review of `19924cf` raised five P1 blockers: (A) a partial CRLF, (B) startup promotion, (C) a replayed delivery event, (D) lost accounting obligations and (E) partial enqueue publication. It also raised two P2 findings: stage regression and mixed-frame attribution. All are resolved (`native-firmware-host.md` §12; Phase 3.10 closure in `phase-03.4-handoff.md`). **Phase 3 is not declared approved until Codex verifies this.**
+
+| # | Criterion | Phase 3.10 result |
+|---|---|---|
+| 2 | No application before complete scheduled delivery | **Pass**: only LF or a complete CRLF completes a native reply |
+| 6 | Native output traces observable and truthful | **Pass**: a session with a failed or exited host is never promoted or published as running |
+| 13 | Packet history and counters accurate | **Pass**: one ledger commit per accounting batch (exactly once); the stage only moves forward; mixed-frame provenance is recorded; obligations stay owned until reconciled |
+| 14 | Fault injection produces testable outcomes | **Pass**: a 13-point accounting matrix and 6-point enqueue matrix, both against untouched controls |
+| 18 | Clean lifecycle | **Pass**: physical release, reconciliation and retirement are distinct; Start is refused while unreconciled |
+| 20 | Automated validation | **Pass**: targeted suite 609 passed / 2 skipped on 5/5 runs; full backend 1252 passed / 2 skipped; Chromium comms 8 passed |

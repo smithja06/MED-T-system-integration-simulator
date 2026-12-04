@@ -307,3 +307,125 @@ The runtime's `on_unexpected_eof` handler moves a running session to `error` at 
 | `shutdown()` | `stop()` + publisher join | – | – | as Stop | as Stop | as Stop | – | `released: False` + outstanding | retry |
 | Native `launch`/`handshake` | host owns the child, pipes and readers | – | – | – | – | – | – | `NativeHostError`; a truncated, oversized or undecodable READY gives "malformed startup handshake" | `close()` |
 | Native `request` (RX/RXV/RUN/STATE) | host `_lock` (one request in flight) | correlated `@id` line | RUN: exact clock | – | firmware model committed only after framing, decoding, shape, correlation and semantics pass | – | replies never alias the confirmed state | any violation: host failed closed; an unexpected EOF fails it at once | owner Stop / `close()` |
+
+## 12. Transaction integrity and lifecycle consistency (Phase 3.10)
+
+Phase 3.10 replaces several per-assignment fixes with one transaction model. Every shared state update has exactly one owner and one commit point (inventory below).
+
+### Actual IPC terminators
+
+Phase 3.9 read stdout through Python's universal-newline translation, which turns a lone CR into a line end. A RUN reply ending in CR, followed by EOF, was therefore committed. The stdout text wrapper is now reconfigured with `newline="\n"` before the reader starts. Lines then end **only** at LF and keep their actual terminator. Strict UTF-8 decoding, stdin and stderr are unchanged.
+
+| Received | Outcome |
+|---|---|
+| `content\n` or `content\r\n` (a CRLF may arrive split across writes) | A complete frame; the content is published without its terminator |
+| `content\r` then EOF (a partial CRLF), or any content then EOF | TRUNCATED: fails closed, nothing is committed |
+| A CR not immediately followed by LF (`\rX…`, or a lone CR inside the line) | BARE_CR: fails closed ("CR not followed by LF inside the message") |
+| Content of exactly `MAX_REPLY_CHARS` with LF or CRLF | Accepted (each read is bounded at `MAX_REPLY_CHARS + 2`) |
+| One character more | OVERSIZE, reported immediately; an open line is discarded in bounded chunks |
+| Invalid UTF-8 | UNDECODABLE: the reader ends and the host fails closed |
+| A complete reply, then EOF | The completed operation stays committed; the host then fails and the session halts |
+| EOF during `close()` | Normal |
+
+The authentic Windows native host emits CRLF, so complete CRLF is the production path.
+
+### Startup promotion
+
+- **Failures are recorded, whatever the state.** The reader's EOF callback stores `host_failure` under the session lock in any session state, not only `running`.
+- **Promotion is one lock section.** Start moves `starting` to `running` in a single session-lock section that re-checks every startup condition: no recorded host failure, `host.failed` unset, the process alive, and the stdout reader alive.
+- **Before that point:** a failure makes Start roll back, with the Phase 3.4 contract: `close()` + `released`, and `start_failed` if anything is still owned. No invalid running state is published.
+- **After that point:** the callback moves the running session to `error`.
+- **Locks.** The callback takes only the session lock and the promotion holds no IPC, so there is no lock-order inversion. The lifecycle lock is held only across the bounded handshake, as before.
+
+### Delivery-event accounting
+
+The authoritative state is one immutable `TransportLedger`: the cursor `accounted`, `bytes_delivered`, `packets_delivered`, and `unprojected` per-packet transport facts. `_account_transport` runs in four steps, all under the session lock:
+
+1. **Prepare** (`_prepare_transport`). Pure: it validates that the journal events are contiguous from the cursor and builds the next ledger. A failure here commits nothing.
+2. **Commit.** `s.ledger = new` is a single reference assignment and the only commit point. The cursor, the counters and the facts therefore change together, so an event is either uncommitted or committed exactly once.
+3. **Project** (`_project_transport`). Idempotent. It writes the facts onto packet records (forward-only stage, `vt_delivered_us`, `frame_incomplete`, in-flight release) and sets the counters from the ledger. It never counts anything itself.
+4. **Acknowledge.** The UART journal is acknowledged up to the ledger cursor, only after the commit.
+
+Recovery repeats the same call:
+- Committed events are skipped by the cursor, so a failure after the commit (Codex's reproduction) cannot replay an event.
+- Projection and acknowledgement are re-applied harmlessly. An acknowledgement that fails, even part-way, leaves only committed events in the journal, and these are recognised as committed.
+- The guarantee covers recoverable in-process exceptions. Interpreter or process destruction is out of scope.
+
+### Physical release, accounting and retirement
+
+| | Physical release | Accounting reconciliation | Retirement |
+|---|---|---|---|
+| **Meaning** | No live worker, process, pipe or reader | Every delivery event committed and every fact projected | The session is no longer current |
+| **Achieved by** | Stop / Shutdown (unchanged contract) | `_account_transport` on every Stop attempt | Both of the previous columns |
+
+- **Unreconciled sessions stay current.** If events remain after physical release, the session stays **current** in `unreconciled` and owns its journal. That is at most one advancement's events, because the session halted at the first failure.
+  - Start is refused with `CommsAccountingOutstanding` (HTTP 409 `accounting_outstanding`).
+  - Send, Advance and Continuous are refused (the session is not running).
+  - `packet()` and the snapshots keep working. The snapshots report `transport_events_outstanding`, `transport_projection_pending` and `accounting_complete`.
+- **Stop is never a no-op while anything is outstanding.** Each Stop retries reconciliation, also when nothing physical remains, then classifies packets. A packet with known delivery is never `not_delivered`. Records stay reachable through the history, so later reconciliation still projects onto them. The session becomes `stopped` (retired) only when nothing is outstanding.
+- **Shutdown** reports three things separately:
+  - `released`: physical release;
+  - `accounting_outstanding`: outstanding events;
+  - `retired`: whether the session was retired.
+
+  Physical resources are never held just because accounting cannot complete.
+
+### Enqueue publication
+
+Sequence allocation, the UART enqueue and the commit of the packet record and counters run in **one** session-lock section. Allocation stays in local variables until the commit.
+
+A failure before the commit rolls back:
+- the UART (`VirtualUart.checkpoint()`/`rollback()`: FIFO, wire schedule, fault RNG and counters);
+- the state source.
+
+The send then fails. Nothing is orphaned, no sequence number is consumed, and the session stays running, so the next send is identical to an untouched control. Snapshots therefore see the whole enqueue or none of it. Snapshots taken outside the transaction (between transport and receiver, or during native IPC) never wait and show the last committed boundary.
+
+### Packet stage and receiver evidence
+
+- **Stage only moves forward.** `stage` is the furthest point reached: queued < transmitting < delivered < decoded < applied. The terminal stages are `dropped`, `overflow` and `abandoned`. A later transport fragment can no longer regress `decoded` to `delivered`.
+- **Two dimensions:** transport is `vt_delivered_us` and `frame_incomplete`; the receiver is `receiver_events` and `result`.
+- **Incomplete frames.** A transport-incomplete frame becomes a terminal `incomplete` through the same outcome planner as decoder verdicts, in delivery-event order. For legacy16 it is resolved once the firmware has consumed that byte.
+
+### Mixed-frame attribution
+
+Both receivers end a frame exactly at a 0x00 byte, so transport byte provenance identifies every packet whose bytes formed a frame.
+
+- **Decoder events** record `sources` (packet seqs) and `mixed`.
+- **Packet outcomes.** An outcome taken from a mixed frame keeps the terminating packet's identity, with `frame_provenance: "mixed"`, `frame_sources` and a reason saying it is not an independent decode of that packet. The decoder evidence itself is unchanged.
+- **Legacy16** events stay `host_inferred`. No firmware decoder telemetry is invented.
+
+### Transaction-boundary inventory
+
+| # | Transaction | Owner | Validation / prepared state | Commit point | Failure | Outstanding obligation | Snapshot visibility | Locks | Idempotency | Adjacent |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | Session acquisition and promotion | Engine (lifecycle lock); provisional session owns host and receiver | Handshake validated; `_startup_failure` re-checks health | `s.state = "running"` under `s.lock` | Rollback (`close()` + `released`), or `start_failed` | Unreleased resources (Stop retries) | `starting` → `running`, or cleared / `start_failed` | lifecycle → `s.lock`; EOF callback takes `s.lock` only | Start refused while a session is current | → 3 |
+| 2 | Native IPC reply → confirmed state | Host (`_lock`, one request) | Framing, decoding, shape, correlation, semantics (§§ 8–11) | `_model` replaced after validation | Host failed closed | none | Committed state only | Host `_lock`; never `s.lock` | Per request id | → 8 |
+| 3 | Packet generation and enqueue | Session (tick lock) | Record and counter deltas prepared; UART checkpoint | Record, counters and sequence numbers committed under `s.lock` | UART and source rolled back; send fails | none | Whole enqueue or none | `op_lock` → `s.lock` | n/a (fails cleanly) | → 4 |
+| 4 | UART advancement | UART (under `s.lock`) | Exact quanta schedule | Events appended to the journal | n/a | Journal events | With 5 and 6 (same section) | `s.lock` | Events are issued once | → 5 |
+| 5 | Delivery-event accounting | Session ledger | `_prepare_transport` (pure, contiguous) | `s.ledger = new` | Nothing committed; reconciled once; session `error` | Events with seq ≥ cursor | Ledger totals | `s.lock` | Cursor skips committed events; projection is idempotent | → 6 |
+| 6 | Journal acknowledgement | UART journal | Only seq < ledger cursor | `acknowledge(cursor)` | Committed events stay journaled (harmless) | none | `transport_events_unacknowledged` | `s.lock` | Yes | after 5 |
+| 7 | Receiver outcome planning | Session (tick) | Verdicts, incomplete markers, frame sources; one outcome per packet | none (pure) | Receiver-failure path: session `error`, transport facts kept | none | n/a | outside `s.lock` for IPC; plan under `s.lock` | Pure | → 8 |
+| 8 | Receiver outcome commit | Session | Planned commits and deltas | `_commit_outcomes` under `s.lock` | n/a (plain assignments) | none | Whole tick's outcomes | `s.lock` | First outcome is terminal | after 7 |
+| 9 | Status publication | Engine publisher | Snapshot under `s.lock` (deep copies) | Message replaced under `_pub_lock` with a generation guard | Obsolete snapshot dropped | none | Committed boundaries only | `_pub_lock` → `s.lock` | Yes | reads 1–8, 10–12 |
+| 10 | Resource cleanup | Stop (lifecycle lock) | Workers joined; tick lock held | `host.close()` + `released` | `retiring` + `CommsStopTimeout` | Live resources | `stopping` / `retiring` | lifecycle → `op_lock` → `s.lock` | Retries only what is owned | → 11 |
+| 11 | Accounting reconciliation | Session ledger | Same as 5 | Same as 5 | Recorded in `cleanup_errors` | Events with seq ≥ cursor | `unreconciled` | `op_lock` → `s.lock` | Yes | → 12 |
+| 12 | Session retirement | Engine | Physically released AND nothing outstanding | `stopped`, `_session = None` | `unreconciled` + `CommsAccountingOutstanding` | Journal (current session) | `unreconciled` / `stopped` | lifecycle | Stop retries | — |
+
+### Public operation matrix (Phase 3.10 changes)
+
+This updates the Phase 3.9 matrix above. Rows not listed here are unchanged.
+
+| Operation | Change |
+|---|---|
+| `start()` | Refused with `CommsAccountingOutstanding` while the current session is `unreconciled`. Promotion re-checks host health atomically (see above) |
+| `send_once()` | The enqueue is one transaction; a failure before its commit leaves the session and UART exactly as before |
+| `send_once()` / `advance_once()` | Accounting is a ledger commit; the counters come from the ledger |
+| `stop()` | Reconciles on every attempt. With nothing physical left but events outstanding: `unreconciled` + `CommsAccountingOutstanding`, retryable |
+| `shutdown()` | Returns `{released, retired, accounting_outstanding, error, outstanding}` |
+| `snapshot()` | Adds `transport_events_unacknowledged`, `transport_projection_pending` and `accounting_complete`. `awaiting_receiver` now counts packets |
+| `packet()` | Reachable for the current (including `unreconciled`) and the last retired session. Records gain `frame_provenance` and `frame_sources`; receiver events gain `sources` and `mixed` |
+
+### Phase 4B integration requirements (deferred)
+
+- **Diagnostics UI.** Presenting outstanding event counts, unresolved totals, receiver-event details, accounting recovery and mixed-frame provenance is deferred to Phase 4B. Phase 3.10 shows only a notice for `unreconciled` and keeps the Stop button available.
+- **Tactile output.** A Phase 4B tactile output fed by comms results must treat `mixed` and `host_inferred` evidence as non-authoritative. It must not act on `receiver_unresolved`, `incomplete` or failed outcomes.

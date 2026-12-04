@@ -120,6 +120,47 @@ PASS  Scenario B: start=CommsStartRollbackIncomplete; failed child still owned b
 - **Frontend types.** The frontend TypeScript union does not list the new `start_failed` state. The UI shows the state verbatim and offers Stop (its existing behaviour for non-idle states), so the UI can retry cleanup, but no dedicated failed-startup view was added (frontend out of scope).
 - **Truthful, not forced.** A resource that never releases (for example a child that survives kill) keeps the subsystem in `start_failed`/`retiring` indefinitely. This is intended.
 
+## Phase 3.10 closure: communications transaction integrity and lifecycle consistency (2026-12-04)
+
+Codex's review of `19924cf` confirmed the Phase 3.9 guarantees and raised five P1 blockers plus two P2 findings. Phase 3.10 resolves them with one transaction model (`native-firmware-host.md` §12, including the transaction-boundary inventory).
+
+| Finding | Root cause | Correction |
+|---|---|---|
+| **A**: CR + EOF committed a RUN at 52000 µs | Universal-newline translation turned a lone CR into a line end | stdout is reconfigured with `newline="\n"`: a frame ends only at LF or a complete CRLF; a lone CR is TRUNCATED at EOF and BARE_CR otherwise |
+| **B**: EOF after READY, before promotion, gave a `running` session with a dead host | The EOF callback ignored non-running states, and promotion did not re-check health | The callback records `host_failure` in any state; promotion re-checks every condition in one session-lock section; failures before promotion roll back |
+| **C**: a failure after an event was recorded but before the cursor advanced replayed it (61/5 and 77/5 instead of 60/4 and 76/4) | Counters and cursor were separate assignments | One immutable `TransportLedger`, committed by a single assignment; idempotent projection; acknowledgement only after the commit |
+| **D**: obligations were lost through Stop, Shutdown and replacement Start (TD-09) | Physical release retired the session | The session stays current in `unreconciled` until reconciled. Start is refused (`accounting_outstanding`); every Stop retries; Shutdown reports `released`, `retired` and `accounting_outstanding` separately |
+| **E**: a snapshot showed FIFO 15 B with 0 generated packets | Enqueue, sequence allocation and record insertion were separate lock sections | One enqueue transaction; UART and source rollback on failure |
+| P2: the stage regressed from decoded to delivered | Transport set the stage unconditionally | The stage only moves forward; transport and receiver evidence kept separately |
+| P2: a mixed-frame verdict was attributed to a clean packet as if independent | No frame provenance | Decoder events record `sources`/`mixed`; packet outcomes record `frame_provenance`/`frame_sources` |
+
+**Evidence:**
+- **Reproductions.** `scripts/repro_phase310.py` has 9 cases: A through the physical-pipe proxy; B; C and D for both profiles; E; and the two P2 findings. All 9 FAIL at `19924cf` with Codex's figures and PASS now. The 3.1–3.9 and 4A.1–4A.5 reproductions all pass.
+- **New tests.** `test_comms_phase310.py` has 97 tests:
+  - a 14-case framing matrix over real OS pipes, the delayed-LF and open-oversize pipe cases, and RUN and READY framing through the proxy (6 + 2 modes);
+  - startup barriers 1–7;
+  - the 13-point accounting fault matrix for both profiles against an untouched control, the four-packet reproduction, continuous-mode faults and ledger purity;
+  - the lifecycle sequences 1–12 for both profiles;
+  - enqueue barriers inside and outside the transaction, and enqueue failures at 6 points against a control;
+  - the P2 stage and mixed-frame cases for both profiles;
+  - seeded invariant sequences with wire-id wraparound.
+
+  The shared `invariants()` covers event conservation, ledger = counters, unique outcomes, forward-only stage and frame provenance.
+- **Repeated runs.** Targeted suite (comms, native, API): 609 passed, 2 skipped on each of 5 runs.
+- **Full backend:** 1252 passed, 2 skipped.
+- **Chromium comms end-to-end:** 8 passed.
+- **Cleanup.** No `medt_fw_host` processes and no `fw-*` or `comms-tx-*` threads remain.
+
+**Intentional test changes:**
+- The three shutdown-dict assertions (phase 3.4 and 3.5) now include `retired` and `accounting_outstanding`.
+- `test_comms_phase35::test_g_reader_exception…`: a reader that dies right after READY now refuses Start. A hook makes this deterministic.
+- `test_comms_phase38`: the oversize read bound is now `MAX_REPLY_CHARS + 2`.
+- `test_comms_phase39`:
+  - the reader framing helper uses the `newline="\n"` stream, and published frames exclude the terminator;
+  - the open-oversize stub uses the new bound;
+  - the permanent-failure test asserts the new `unreconciled` policy (TD-09 resolved);
+  - the partial-failure test injects at the new preparation boundary.
+
 ## Phase 3.9 closure: complete IPC framing and recoverable packet accounting (2026-12-03)
 
 Codex's review of `715f58d` confirmed the Phase 3.8 fixes and raised three P1 blockers, plus three related findings:

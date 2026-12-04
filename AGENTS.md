@@ -95,6 +95,11 @@ This guidance applies to every coding agent (Claude Code, Codex, others) working
     - delivery events stay in the UART journal until the runtime commits them (cursor `accounted`) and acknowledges them. An accounting failure is reconciled once, then the session errors, and a known delivery is never `not_delivered`;
     - one terminal outcome per packet, with decoder events kept in `receiver_events`;
     - UART mutations happen only under the session lock, and returned records and output are deep copies;
+    - (Phase 3.10) stdout keeps its actual terminators (`newline="\n"`): only LF or a complete CRLF ends a frame, and a lone CR is never a terminator. Never reintroduce universal-newline reads;
+    - a session is promoted to `running` only in one session-lock section that re-checks host health. The EOF callback records `host_failure` in every state;
+    - transport accounting is the immutable `TransportLedger`: prepare (pure), commit (one assignment), project (idempotent), acknowledge. Never add a separate progress flag or increment delivery counters elsewhere;
+    - physical release is not retirement: a session with outstanding events stays current in `unreconciled` (Start refused, Stop retries);
+    - enqueue = sequence allocation + UART enqueue + record/counters in one `s.lock` section, rolled back on failure. The stage only moves forward (`_raise_stage`), and decoder events carry frame `sources`;
     - (Phase 3.4) `CommsEngine.start()` publishes the provisional session (`starting`) before acquiring anything, and native startup is `launch()` + `handshake()`, which never clean up themselves;
     - a failed start is rolled back with `close()` + `released`, and anything unreleased stays owned in `start_failed` (Start refused, Stop retries). Never drop a session whose host is not `released`;
     - the packet inspector renders a record only when its `(session_id, packet_seq)` matches, with dimensions taken from the packet.
