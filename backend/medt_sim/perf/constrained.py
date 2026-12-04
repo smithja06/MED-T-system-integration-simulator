@@ -53,14 +53,14 @@ def summarize(rec: dict) -> dict:
            "status": rec.get("status"), "reason": rec.get("reason"), "imported": bool(rec.get("_imported")),
            "workload": kind, "workload_label": WORKLOAD_LABELS.get(kind, kind),
            "execution": rec.get("execution", "container"),
-           "profile": prof.get("name"), "profile_label": prof.get("label"), "cpus": prof.get("cpus"),
-           "memory_mib": prof.get("memory_mib"), "cpuset": prof.get("cpuset"),
-           "limits_verified": _g(rec, "verification", "valid"),
+           "profile": prof.get("name"), "profile_label": prof.get("label"),
+           **_limits(rec),
            "architecture": _g(rec, "container", "image_architecture"),
            "emulated": _emulated(rec),
            "platform": _g(rec, "environment", "docker", "os"), "software_commit": rec.get("software_commit"),
            "image_id": (_g(rec, "container", "image_id") or "")[:19] or None,
            "flags": rec.get("resource_flags") or [],
+           "workload_status": rec.get("workload_status", w.get("status") if w else None),
            "cpu_equivalents": win.get("cpu_equivalents"), "cpu_fraction_of_quota": win.get("cpu_fraction_of_quota"),
            "throttled_fraction": win.get("throttled_fraction"), "throttled_time_s": win.get("throttled_time_s"),
            "memory_current_max_mib": win.get("memory_current_max_mib"), "anon_max_mib": win.get("anon_max_mib"),
@@ -109,7 +109,53 @@ def summarize(rec: dict) -> dict:
                    check=w.get("check"), check_result={k: w.get(k) for k in (
                        "cpu_equivalents", "nr_throttled", "throttled_s", "child_killed_by_sigkill",
                        "last_reported_mib", "memory_events_delta") if k in w})
+    row["valid_constrained_trial"] = row["status"] == "completed" and row["verification_state"] in (
+        "verified", "not_applicable")
     return row
+
+
+MiB = 1024 * 1024
+
+
+def verification_state(rec: dict) -> str:
+    """verified | mismatch | unavailable | not_applicable (local desktop). Records written before Phase 5B.1 have no
+    ``state``: derived from their checks (a kernel value that disagrees = mismatch; no kernel value = unavailable)."""
+    if rec.get("execution") == "local_desktop":
+        return "not_applicable"
+    v = rec.get("verification") or {}
+    if v.get("state") in ("verified", "mismatch", "unavailable"):
+        return v["state"]
+    if v.get("valid") is True:
+        return "verified"
+    checks = v.get("checks") or []
+    if any(not c.get("ok") and c.get("limit") != "kernel" and c.get("kernel_observed") is not None for c in checks):
+        return "mismatch"
+    return "unavailable"
+
+
+def _limits(rec: dict) -> dict:
+    """Requested, Docker-configured and kernel-observed limits, kept apart. ``None`` = no limit (with the matching
+    ``*_known`` flag True) or unknown (``*_known`` False). Kernel values are only *effective* when verified."""
+    prof = rec.get("requested_profile") or {}
+    state = verification_state(rec)
+    out = {"requested_cpus": prof.get("cpus"), "requested_memory_mib": prof.get("memory_mib"),
+           "cpuset": prof.get("cpuset"), "verification_state": state,
+           "limits_verified": None if state == "not_applicable" else state == "verified",
+           "docker_limits_known": False, "docker_cpus": None, "docker_memory_mib": None,
+           "kernel_limits_known": False, "kernel_cpus": None, "kernel_memory_mib": None,
+           "verification_source": _g(rec, "verification", "decisive_source")}
+    dc = rec.get("docker_configured_end") or rec.get("docker_configured")
+    if isinstance(dc, dict) and state != "not_applicable":
+        out["docker_limits_known"] = True
+        out["docker_cpus"] = (dc.get("NanoCpus") or 0) / 1e9 or None
+        out["docker_memory_mib"] = round(dc["Memory"] / MiB, 2) if dc.get("Memory") else None
+    checks = {c.get("limit"): c for c in (_g(rec, "verification", "checks") or [])}
+    if state in ("verified", "mismatch") and ("cpu" in checks or "memory" in checks):
+        out["kernel_limits_known"] = True
+        out["kernel_cpus"] = _g(checks, "cpu", "kernel_observed")
+        km = _g(checks, "memory", "kernel_observed")
+        out["kernel_memory_mib"] = round(km / MiB, 2) if isinstance(km, (int, float)) else None
+    return out
 
 
 _ARCH = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}
@@ -139,7 +185,7 @@ COMPARE_KEYS = [("workload", "workload boundary"), ("execution", "execution envi
                 ("architecture", "platform architecture"), ("emulated", "emulation"), ("input", "input"),
                 ("instrumentation", "instrumentation mode"), ("receiver_profile", "receiver profile"),
                 ("process_width", "processing width"), ("compensation", "motion compensation"),
-                ("cv_threads", "OpenCV thread setting"), ("limits_verified", "limit verification")]
+                ("cv_threads", "OpenCV thread setting"), ("verification_state", "limit verification")]
 
 
 def compare(recs: list[dict]) -> dict:
@@ -156,18 +202,26 @@ def compare(recs: list[dict]) -> dict:
                         "pipeline. Total CPU and FPS are not the same work; compare stage measurements instead.")
     if len({r.get("benchmark_mode") for r in rows}) > 1:
         warnings.append("Real-time results are source-limited; throughput results are not a camera input rate.")
-    if any(r.get("limits_verified") is False for r in rows):
-        warnings.append("At least one run did not have its resource limits verified: it is not a run under its "
-                        "requested profile.")
+    mism = [r["name"] for r in rows if r.get("verification_state") == "mismatch"]
+    unver = [r["name"] for r in rows if r.get("verification_state") == "unavailable"]
+    if mism:
+        warnings.append("Resource limits MISMATCHED (kernel/Docker differ from the request): " + ", ".join(mism)
+                        + ". Not valid constrained trials: their figures are diagnostic only.")
+    if unver:
+        warnings.append("Resource limits could not be verified: " + ", ".join(unver)
+                        + ". Not verified constrained trials: their figures are diagnostic only.")
     if any(r.get("status") != "completed" for r in rows):
         warnings.append("At least one run did not complete; its figures are partial evidence.")
     if any(r.get("emulated") for r in rows):
         warnings.append("Emulated-architecture timing is not native performance (and never CM4 performance).")
     warnings.append("Desktop/container measurements only: no figure here is physical Raspberry Pi CM4 performance.")
-    return {"rows": rows, "differences": diffs, "warnings": warnings}
+    return {"rows": rows, "differences": diffs, "warnings": warnings,
+            "diagnostic_only": [r["id"] for r in rows if not r.get("valid_constrained_trial")]}
 
 
-CSV_FIELDS = ["id", "name", "status", "workload", "execution", "benchmark_mode", "profile", "cpus", "memory_mib", "limits_verified",
+CSV_FIELDS = ["id", "name", "status", "workload_status", "valid_constrained_trial", "workload", "execution",
+              "benchmark_mode", "profile", "requested_cpus", "requested_memory_mib", "docker_cpus", "docker_memory_mib",
+              "kernel_cpus", "kernel_memory_mib", "verification_state", "verification_source", "limits_verified",
               "architecture", "emulated", "input", "instrumentation", "receiver_profile", "process_width",
               "compensation", "cv_threads", "opencv_threads", "fps", "processing_only_fps", "input_fps",
               "superseded_fraction", "latency_p50_ms", "latency_p95_ms", "frames", "packets", "cpu_equivalents",

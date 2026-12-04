@@ -41,6 +41,8 @@ from . import cgroup
 
 RECORD_SCHEMA = "medt-sim/container-experiment/1"
 IMAGE = os.environ.get("MEDT_SIM_IMAGE_TAG", "medt-sim:local")
+PIPE_OPEN_ATTEMPTS = 8  # bounded retry of a busy Docker named pipe (~0.7 s in total)
+RESULT_WAIT_S = 30.0  # bounded wait for the lab's saved result after a launcher cancel / deadline (Mode A)
 MAX_SAMPLES = 21_600  # 6 h at 1 Hz
 MiB = 1024 * 1024
 
@@ -102,20 +104,39 @@ class DockerAPI:
             endpoint = r.stdout.strip() or ("npipe:////./pipe/docker_engine" if os.name == "nt"
                                             else "unix:///var/run/docker.sock")
         self.endpoint = endpoint
+        # A Windows named pipe serves one client per instance: concurrent opens from this process (the monitor
+        # thread and the controller) fail with EINVAL / "pipe busy". Serialize our requests and retry the open
+        # (bounded) when another process (the Docker CLI) holds the instance. GET requests are idempotent.
+        self._lock = threading.Lock()
+
+    def _open_pipe(self, path: str):
+        for attempt in range(PIPE_OPEN_ATTEMPTS):
+            try:
+                return open(path, "r+b", buffering=0)
+            except OSError:
+                if attempt == PIPE_OPEN_ATTEMPTS - 1:
+                    raise
+                time.sleep(0.02 * (attempt + 1))
 
     def _raw(self, req: bytes) -> bytes:
         ep = self.endpoint
         if ep.startswith("npipe://"):
-            f = open("//" + ep[len("npipe:////"):] if ep.startswith("npipe:////") else ep[len("npipe:"):],
-                     "r+b", buffering=0)
-            try:
-                f.write(req)
-                buf = b""
-                while (c := f.read(65536)):
-                    buf += c
-                return buf
-            finally:
-                f.close()
+            with self._lock:
+                return self._raw_pipe(ep, req)
+        return self._raw_other(ep, req)
+
+    def _raw_pipe(self, ep: str, req: bytes) -> bytes:
+        f = self._open_pipe("//" + ep[len("npipe:////"):] if ep.startswith("npipe:////") else ep[len("npipe:"):])
+        try:
+            f.write(req)
+            buf = b""
+            while (c := f.read(65536)):
+                buf += c
+            return buf
+        finally:
+            f.close()
+
+    def _raw_other(self, ep: str, req: bytes) -> bytes:
         if ep.startswith("unix://"):
             s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             s.settimeout(30)
@@ -213,6 +234,42 @@ def verify(p: dict, inspect: dict, kernel: Optional[dict]) -> dict:
             check("cpuset", p["cpuset"], h.get("CpusetCpus"), lim.get("cpuset_effective"),
                   lim.get("cpuset_effective") == p["cpuset"] and h.get("CpusetCpus") == p["cpuset"])
     return {"valid": all(c["ok"] for c in checks), "checks": checks,
+            "cpu_affinity_note": "a CPU quota limits CPU time, not which or how many cores run threads; "
+                                 "cpuset (affinity) is only applied when requested"}
+
+
+def _observed(kernel: Optional[dict]) -> bool:
+    """A usable kernel reading: taken inside a cgroup, with the CPU and memory limit files actually readable."""
+    if not kernel or kernel.get("source") is None or not kernel.get("limits"):
+        return False
+    missing = set(kernel["limits"].get("unavailable") or [])
+    return not ({"cpu.max", "memory.max"} & missing)
+
+
+def verify_observations(p: dict, observations: list[tuple[str, dict, Optional[dict]]]) -> dict:
+    """One verification policy for EVERY piece of kernel evidence (controller reads and the workload's own reads).
+
+    ``observations``: (source, Docker HostConfig at that time, cgroup reading or None). State:
+    * ``mismatch``: at least one available reading disagrees with the request (or Docker's configuration);
+    * ``verified``: at least one reading is available and every available reading matches;
+    * ``unavailable``: no reading at all (never presented as verified).
+    """
+    per = []
+    for source, host_config, kernel in observations:
+        if not _observed(kernel):
+            per.append({"source": source, "available": False})
+            continue
+        v = verify(p, {"HostConfig": host_config or {}}, kernel)
+        per.append({"source": source, "available": True, "valid": v["valid"], "checks": v["checks"]})
+    avail = [o for o in per if o["available"]]
+    bad = [o for o in avail if not o["valid"]]
+    state = "unavailable" if not avail else "mismatch" if bad else "verified"
+    decisive = bad[0] if bad else (avail[0] if avail else None)
+    checks = decisive["checks"] if decisive else [
+        {"limit": "kernel", "requested": None, "docker_configured": None, "kernel_observed": None, "ok": False,
+         "note": "no kernel cgroup reading was available: limits not verified"}]
+    return {"valid": state == "verified", "state": state, "decisive_source": decisive and decisive["source"],
+            "checks": checks, "observations": per,
             "cpu_affinity_note": "a CPU quota limits CPU time, not which or how many cores run threads; "
                                  "cpuset (affinity) is only applied when requested"}
 
@@ -350,7 +407,8 @@ def oom_events(api: DockerAPI, cid: str, since: float, until: float) -> int:
 
 # ------------------------------------------------------------------------------------------------ outcome
 def classify(*, state: dict, result: Optional[dict], requested_stop: Optional[str], kernel_end: Optional[dict],
-             oom_event_count: int) -> tuple[str, Optional[str], dict]:
+             oom_event_count: int, exit_code_applies: bool = True,
+             no_result_note: Optional[str] = None) -> tuple[str, Optional[str], dict]:
     """Outcome from corroborated evidence.
 
     * The workload's own result decides first: a workload that wrote a completed result and exited 0 is
@@ -358,8 +416,12 @@ def classify(*, state: dict, result: Optional[dict], requested_stop: Optional[st
       container-level flag in cgroup v2); the kill is kept as evidence and a resource flag.
     * ``oom_killed`` only when the workload did NOT produce a result AND the exit is SIGKILL (137) AND an OOM kill is
       corroborated (Docker OOMKilled or an ``oom`` event). An exit code alone is never called OOM.
-    * Controller-requested stops are ``cancelled`` (user) or ``incomplete`` (deadline); a failed workload is never
-      ``completed``.
+    * A saved result wins over the launcher's own stop request: a failure saved before or during cancellation stays
+      ``failed`` (with its diagnostic); only a result that acknowledged the cancel is ``cancelled``. A deadline stop
+      that the workload recorded as cancelled is ``incomplete``.
+    * Without a result: controller-requested stops are ``cancelled`` (user) or ``incomplete`` (deadline); a failed
+      workload is never ``completed``.
+    * ``exit_code_applies`` is False for the complete simulator, which the controller always stops itself.
     """
     ev = (kernel_end or {}).get("counters", {}).get("memory_events") or {}
     code = state.get("ExitCode")
@@ -368,18 +430,25 @@ def classify(*, state: dict, result: Optional[dict], requested_stop: Optional[st
                 "docker_oom_events": oom_event_count, "memory_events_end": ev or None, "error": state.get("Error") or None,
                 "requested_stop": requested_stop, "oom_corroborated": oom_corroborated}
     if result is not None:
+        # Phase 5B.1: the saved workload result is AUTHORITATIVE. A launcher cancel never turns a committed
+        # outcome (completed, or an operational failure) into a cancellation; the workload itself decides whether
+        # it acknowledged the cancel (Phase 5A policy, unchanged).
         st = result.get("status")
-        if requested_stop == "cancel":
-            return ("cancelled" if st in ("cancelled", "completed") else st or "failed"),                 result.get("reason") or "cancelled by the controller", evidence
-        if requested_stop == "timeout":
-            return "incomplete", "controller deadline reached; workload stopped", evidence
-        if st == "completed" and code == 0:
+        rr = result.get("reason")
+        if requested_stop == "timeout" and st in (None, "cancelled"):
+            return "incomplete", "controller deadline reached; workload stopped" + (f" ({rr})" if rr else ""), evidence
+        if st == "completed":
+            if exit_code_applies and code not in (0, None):
+                return "failed", f"workload reported completed but exited {code}", evidence
             note = ("completed; a process inside the container was OOM-killed (see evidence)"
                     if oom_corroborated or ev.get("oom_kill") else None)
             return "completed", note, evidence
-        return (st if st in ("failed", "incomplete", "cancelled") else "failed"), result.get("reason") or             f"workload exit {code}", evidence
+        if st in ("failed", "incomplete", "cancelled"):
+            return st, rr or f"workload {st}", evidence
+        return "failed", rr or f"workload exit {code} with unrecognised status {st!r}", evidence
     if requested_stop == "cancel":
-        return "cancelled", "cancelled by the controller before the workload wrote a result", evidence
+        return "cancelled", ("cancelled by the controller; no workload result was found"
+                             + (f" ({no_result_note})" if no_result_note else "")), evidence
     if code == 137 and oom_corroborated:
         return "oom_killed", (f"workload OOM-killed before writing a result (exit 137, Docker OOMKilled="
                               f"{state.get('OOMKilled')}, oom events={oom_event_count})"), evidence
@@ -406,6 +475,8 @@ class ContainerRun:
         self.dir = Path(out_root) / self.id
         self.cancel_evt = threading.Event()
         self.cid: Optional[str] = None
+        self.eid: Optional[str] = None
+        self.retrieval: dict = {"checked": [], "method": None}
 
     def _base_flags(self) -> list[str]:
         f = ["--name", f"medt-exp-{self.id}", "--label", f"medt-sim.experiment={self.id}",
@@ -461,6 +532,7 @@ class ContainerRun:
         else:
             raise TimeoutError("simulator did not become healthy")
         eid = self._http("POST", "/api/experiments/run", {"runs": [self.spec["run"]]})["queued"][0]
+        self.eid = eid
         while time.monotonic() < t_end and not self.cancel_evt.is_set():
             a = self._http("GET", "/api/experiments")["active"]
             ph = a["phase"] if a else None
@@ -477,12 +549,52 @@ class ContainerRun:
                 except urllib.error.HTTPError:
                     pass
             time.sleep(0.1)
-        if self.cancel_evt.is_set():
+        # Cancelled or out of time: ask the lab to stop, then WAIT (bounded) for the result it saves. The lab decides
+        # the outcome (an observed operational failure is preserved as failed; Phase 5A policy).
+        why = "launcher cancel" if self.cancel_evt.is_set() else "launcher deadline"
+        try:
+            self._http("POST", "/api/experiments/cancel")
+            self.retrieval["cancel_posted"] = why
+        except Exception as e:
+            self.retrieval["cancel_error"] = f"{type(e).__name__}: {str(e)[:200]}"
+        wait_end = time.monotonic() + RESULT_WAIT_S
+        self.retrieval["checked"].append(f"GET /api/experiments/{eid} (bounded {RESULT_WAIT_S:.0f} s after {why})")
+        while time.monotonic() < wait_end:
             try:
-                self._http("POST", "/api/experiments/cancel")
-            except Exception:
+                a = self._http("GET", "/api/experiments")["active"]
+                if a is None or a.get("id") != eid:
+                    res = self._http("GET", f"/api/experiments/{eid}")
+                    if res.get("status"):
+                        self.retrieval["method"] = "http_after_stop_request"
+                        return res, win
+            except (urllib.error.URLError, ConnectionError, OSError, ValueError):
                 pass
+            time.sleep(0.2)
         return None, win
+
+    def _result_file(self) -> Optional[dict]:
+        """Fallback after the container stopped: the lab's own saved result on the mounted results directory."""
+        sim = self.dir / "sim"
+        eid = getattr(self, "eid", None)
+        if eid:
+            cands = [sim / f"{eid}.json"]
+        else:
+            cands = sorted(sim.glob("exp-*.json"))
+            if len(cands) > 1:
+                self.retrieval["checked"].append(f"{len(cands)} result files without a known experiment id: ambiguous")
+                return None
+        for f in cands:
+            self.retrieval["checked"].append(f"results file sim/{f.name}")
+            if f.is_file():
+                try:
+                    res = json.loads(f.read_text(encoding="utf-8"))
+                except ValueError as e:
+                    self.retrieval["file_error"] = f"unreadable: {e}"
+                    return None
+                if res.get("status"):
+                    self.retrieval["method"] = "results_file"
+                    return res
+        return None
 
     # ------------------------------------------------------------------ main
     def run(self) -> dict:
@@ -522,7 +634,7 @@ class ContainerRun:
                                                                "PidsLimit", "OomKillDisable")}
             rec["kernel_observed_start"] = kernel
             ver = verify(self.profile, insp, kernel)
-            if kernel is None:  # exited before exec: fall back to the workload's own reading after exit
+            if not _observed(kernel):  # exited before exec, or unreadable: decided later from every reading
                 ver["deferred"] = True
             rec["verification"] = ver
             if not ver["valid"] and not ver.get("deferred"):
@@ -533,7 +645,9 @@ class ContainerRun:
                 if self.workload == "complete_simulator":
                     try:
                         result, sim_window = self._drive_simulator(t_end)
-                        if result is None:
+                        if result is not None and self.retrieval["method"] is None:
+                            self.retrieval["method"] = "http"
+                        if self.retrieval.get("cancel_posted") or result is None:
                             requested_stop = "cancel" if self.cancel_evt.is_set() else "timeout"
                         rec["kernel_observed_end"] = read_kernel(self.cid)  # memory.peak / events before Stop
                     finally:
@@ -560,6 +674,10 @@ class ContainerRun:
                 try:
                     docker("stop", "-t", "20", self.cid, timeout=90, check=False)
                     insp = api.get(f"/containers/{self.cid}/json")
+                    h_end = insp.get("HostConfig") or {}
+                    rec["docker_configured_end"] = {k: h_end.get(k) for k in (
+                        "NanoCpus", "CpuQuota", "CpuPeriod", "CpusetCpus", "Memory", "MemorySwap",
+                        "MemoryReservation", "PidsLimit", "OomKillDisable")}
                     rec["termination"] = {k: insp["State"].get(k) for k in ("Status", "ExitCode", "OOMKilled",
                                                                             "Error", "StartedAt", "FinishedAt")}
                     rec["phases_daemon_t"] = phase_times(self.cid)
@@ -569,22 +687,39 @@ class ContainerRun:
                     rm = docker("rm", "-f", self.cid, timeout=60, check=False)
                     gone = docker("ps", "-a", "-q", "--filter", f"id={self.cid}", check=False).stdout.strip() == ""
                     rec["cleanup"] = {"removed": rm.returncode == 0 and gone}
-        # workload result (written by the container, if it got that far)
+        # workload result (written by the container, if it got that far); never claim "no result" without looking
         if self.workload == "complete_simulator":
-            result_path = None
+            if result is None and rec.get("docker_configured") is not None:
+                result = self._result_file()
         else:
             result_path = self.dir / "result.json"
-        if result_path is not None and result_path.is_file():
-            try:
-                result = json.loads(result_path.read_text(encoding="utf-8"))
-            except ValueError as e:
-                rec["result_error"] = f"unreadable workload result: {e}"
+            self.retrieval["checked"].append("results file result.json")
+            if result_path.is_file():
+                try:
+                    result = json.loads(result_path.read_text(encoding="utf-8"))
+                    self.retrieval["method"] = "results_file"
+                except ValueError as e:
+                    rec["result_error"] = f"unreadable workload result: {e}"
+        self.retrieval["found"] = result is not None
+        if result is None:
+            self.retrieval["note"] = ("no authoritative workload result was available; the outcome is the launcher's "
+                                      "own classification from container evidence (samples, exit state, logs kept)")
         rec["workload_result"] = result
+        rec["workload_status"] = (result or {}).get("status")
+        rec["workload_result_retrieval"] = self.retrieval
+        rec["launcher"] = {"requested_stop": requested_stop, "cancel_requested": self.cancel_evt.is_set()}
         kernel_end = rec.get("kernel_observed_end") if self.workload == "complete_simulator" else             ((result or {}).get("cgroup_end") if result else None)
-        if rec.get("verification", {}).get("deferred") and result:
-            rec["verification"] = verify(self.profile, {"HostConfig": rec["docker_configured"] or {}},
-                                         result.get("cgroup_start"))
-            rec["verification"]["source"] = "workload's own cgroup reading at its start (container exited first)"
+        if "verification" in rec:  # the SAME policy for every reading: controller start/end and the workload's own
+            hc0, hc1 = rec.get("docker_configured") or {}, rec.get("docker_configured_end") or rec.get(
+                "docker_configured") or {}
+            obs = [("controller_start", hc0, rec.get("kernel_observed_start"))]
+            if result is not None and "cgroup_start" in result:
+                obs.append(("workload_start", hc0, result.get("cgroup_start")))
+            if result is not None and "cgroup_end" in result:
+                obs.append(("workload_end", hc1, result.get("cgroup_end")))
+            if self.workload == "complete_simulator":
+                obs.append(("controller_end", hc1, rec.get("kernel_observed_end")))
+            rec["verification"] = verify_observations(self.profile, obs)
         samples = list(mon.samples) if mon else []
         cpus = self.profile.get("cpus")
         ph = rec.get("phases_daemon_t") or {}
@@ -606,19 +741,26 @@ class ContainerRun:
             if kernel_end and kernel_end["counters"].get("memory_peak_bytes") else None,
             "samples": samples[-MAX_SAMPLES:],
         }
-        if requested_stop == "limits_not_applied":
-            status, reason, evidence = "resource_limits_not_applied", "requested limits not enforced: " + "; ".join(
-                f"{c['limit']}: requested {c['requested']}, kernel {c['kernel_observed']}"
-                for c in rec["verification"]["checks"] if not c["ok"]), {}
+        vstate = (rec.get("verification") or {}).get("state", "unavailable")
+        if requested_stop == "limits_not_applied" or vstate == "mismatch":
+            v = rec["verification"]
+            status, reason, evidence = "resource_limits_not_applied", (
+                f"requested limits not enforced ({v.get('decisive_source')}): " + "; ".join(
+                    f"{c['limit']}: requested {c['requested']}, docker {c['docker_configured']}, "
+                    f"kernel {c['kernel_observed']}" for c in v["checks"] if not c["ok"])
+                + (f"; workload outcome kept for diagnosis: {rec['workload_status']}" if rec.get("workload_status")
+                   else "")), {}
         elif rec.get("controller_error") and result is None and not rec.get("termination"):
             status, reason, evidence = "failed", rec["controller_error"], {}
         else:
-            status, reason, evidence = classify(state=rec.get("termination") or {}, result=result,
-                                                requested_stop=requested_stop, kernel_end=kernel_end,
-                                                oom_event_count=rec.get("oom_events", 0))
-            if self.workload == "complete_simulator" and result is not None and requested_stop is None:
-                status = result.get("status", "failed")  # lab status; the container is stopped by the controller
-                reason = result.get("reason")
+            status, reason, evidence = classify(
+                state=rec.get("termination") or {}, result=result, requested_stop=requested_stop,
+                kernel_end=kernel_end, oom_event_count=rec.get("oom_events", 0),
+                exit_code_applies=self.workload != "complete_simulator",
+                no_result_note="checked: " + ", ".join(self.retrieval["checked"]) if self.retrieval["checked"] else None)
+            if status == "completed" and vstate != "verified":
+                status, reason = "incomplete", ("workload completed but its resource limits could not be verified "
+                                                "(no kernel cgroup reading): not a valid constrained trial")
         w = rec["resources"]["measurement_window"] or {}
         flags = []
         if w.get("throttled_periods"):
@@ -628,7 +770,9 @@ class ContainerRun:
             flags.append("memory_pressure")
         if mev.get("oom_kill") or status == "oom_killed":
             flags.append("oom_kill")
-        if not rec.get("verification", {}).get("valid"):
+        if vstate == "mismatch":
+            flags.append("limits_mismatch")
+        elif vstate != "verified":
             flags.append("limits_unverified")
         rec.update(status=status, reason=reason, termination_evidence=evidence, resource_flags=flags,
                    finished_wall=time.time())
