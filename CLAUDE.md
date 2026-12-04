@@ -16,4 +16,4 @@ Follow `AGENTS.md`. It is the shared guidance for all agents in this repository.
   - the 24-patch receiver is experimental.
 - Phase 4A tactile components live in `backend/medt_sim/tactile/` (see `docs/tactile-components.md`). They reach the comms runtime only through the Phase 4B coordinator, and all presets are examples.
 - Phase 4B integration lives in `backend/medt_sim/integration.py` (ADR-0014, `docs/integrated-runtime.md`). Motors are driven only by receiver-applied commands; standalone control is refused while an integrated session owns the engines.
-- Start with the latest handoff (currently `docs/phase-04b-handoff.md`, then `docs/phase-04a-handoff.md` and `docs/phase-03.4-handoff.md`, then the 3.3, 3.2, 3.1 and 3.0 handoffs), then `docs/setup.md`. Known debt: `docs/technical-debt.md`.
+- Start with the latest handoff (currently `docs/phase-04b1-handoff.md` and `docs/phase-04b-handoff.md`, then `docs/phase-04a-handoff.md` and `docs/phase-03.4-handoff.md`, then the 3.3, 3.2, 3.1 and 3.0 handoffs), then `docs/setup.md`. Known debt: `docs/technical-debt.md`.

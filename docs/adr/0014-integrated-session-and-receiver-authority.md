@@ -24,3 +24,8 @@
 - The default unavailable-patch policy is no new command for the entire batch.
 - Classifiers, mappings and motor parameters remain configurable examples until the team supplies its actual algorithms and hardware parameters.
 - Exclusion stays at the API (TD-16) unless a supported integrated workflow is found to bypass ownership.
+
+**Amendment (Phase 4B.1).** The independent review found two ways around ownership in the first implementation. Both are closed without moving enforcement into the engines:
+- **Overlapping API requests.** The route checked ownership and then awaited the mutation on a worker thread; integrated Start could acquire the engines in between. The check and the mutation now form one critical section under the coordinator's operation gate, which the integrated lifecycle also holds (`integrated-runtime.md` §3).
+- **Failed Start.** A provisional comms session retained in `start_failed` was not recorded by the integrated session. The coordinator now adopts exactly that session, keeps ownership and retries it through the accepted comms Stop.
+- **Final motor admission.** Applications additionally require this session's classification provenance (session, result, classifier and mapping ids).

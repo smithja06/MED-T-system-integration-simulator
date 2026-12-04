@@ -64,6 +64,9 @@ This guidance applies to every coding agent (Claude Code, Codex, others) working
 - Phase 4B integration (`backend/medt_sim/integration.py`, ADR-0014, `docs/integrated-runtime.md`):
   - one integrated session coordinates one vision and one comms session through their accepted lifecycles; never add a weaker lifecycle or a second engine;
   - while `owns_resources()` is true, standalone state-changing routes return `409 integrated_session_active`; Stop reports success only when everything is retired;
+  - (Phase 4B.1) every standalone state-changing API route runs through `integration.standalone(fn, ...)` / `route_vision_config`, so the ownership check and the mutation share the coordinator's operation gate with the integrated lifecycle. Never check ownership and then await a mutation outside the gate. Lock order: gate → coordinator lifecycle → engine/comms locks; observers never take the gate;
+  - (Phase 4B.1) a failed integrated Start adopts the comms session it left in `start_failed` and retries it through comms Stop; never clear the integrated session while it owns anything;
+  - (Phase 4B.1) motor admission also requires this session's provenance (`integrated_session_id`, `result_seq`, classifier and mapping ids) on the received packet;
   - motors are driven only from the receiver-applied log (`receiver_applied_since`), at `ceil(vt_applied_us)`, in order, with the receiver-decoded states and the pinned mapping. Never from classifier intent, `mixed`, host-inferred, unresolved, incomplete, dropped or rejected evidence. A missing command is never an implied off;
   - motor time is comms virtual time; label wall-clock and virtual measurements separately;
   - profile, classifier, mappings, unavailable policy, UART and motor parameters are pinned per session (restart to change); only normalization is live;

@@ -39,13 +39,13 @@ The profile fixes the vision grid. While an integrated session runs, a grid chan
 
 | Operation | Behaviour |
 |---|---|
-| Start | Refused if a standalone vision or comms session is running (`integration_busy`); ended/idle standalone sessions are stopped first. Then: vision grid set from the profile → comms configured (profile, send rate, UART, pinned nibble set) → vision start → comms start with the classifier state source → coordinator thread → continuous transmission. Any failure rolls back everything acquired (`start_failed` if rollback is itself incomplete). |
-| Stop | Joins the coordinator thread, stops continuous transmission, stops the comms session (physical release **and** accounting), applies the final receiver events, stops the vision session. Reports success only when everything is retired; otherwise the session stays current as `retiring` and Stop can be retried. |
+| Start | Refused if a standalone vision or comms session is running (`integration_busy`); ended/idle standalone sessions are stopped first. Then: vision grid set from the profile → comms configured (profile, send rate, UART, pinned nibble set) → vision start → comms start with the classifier state source → coordinator thread → continuous transmission. Any failure rolls back everything acquired. If `CommsEngine.start` fails and leaves its provisional session retained in `start_failed` (for example a native EOF with the stdout reader still alive), the integrated session adopts exactly that session (identified as new and carrying this session's classifier source) and stays current as `start_failed` (Phase 4B.1). |
+| Stop | Joins the coordinator thread, stops continuous transmission, stops the comms session (physical release **and** accounting; a retained `start_failed` comms session is retried through the accepted comms Stop), applies the final receiver events, stops the vision session. Reports success only when everything is retired and the comms session is no longer current; otherwise the session stays current (`retiring` / `start_failed`), Stop returns `500 stop_incomplete` and can be retried. No standalone cleanup is ever needed. |
 | Restart | Stop, then Start with the requested configuration. This is how pinned settings change. |
 | Pause / Resume | Pause/resume the vision source. No new frames → no new results → no packets; the receiver timeline (and motor expiry) keeps advancing. |
 | Source change | `PATCH /api/config` (source, preprocessing, edge, flow; not grid) is routed to `IntegrationCoordinator.update_vision`. A source change starts a new vision session inside the same integrated session; both vision session ids are recorded. |
 
-**Exclusion.** While an integrated session exists, including `start_failed` or `retiring`, the standalone vision and comms state-changing routes return `409 integrated_session_active`. Read-only routes and WebSockets stay available.
+**Exclusion (operation gate, Phase 4B.1).** While an integrated session exists, including `start_failed` or `retiring`, the standalone vision and comms state-changing routes return `409 integrated_session_active`. The ownership check and the mutation are one critical section: every standalone state-changing route runs through `IntegrationCoordinator.standalone(fn, ...)` (or `route_vision_config` for `/api/config`), which holds the coordinator's operation gate, and integrated Start, Stop, Restart, Pause, Resume, configuration and vision updates hold the same gate. A standalone operation therefore either completes entirely before integrated ownership is acquired (Start then configures the engines itself, or refuses if a standalone session now exists) or is refused/routed afterwards. Lock order: gate → coordinator lifecycle → engine/comms locks. The coordinator thread, the publisher, status routes and WebSockets never take the gate. A gate wait longer than 30 s returns `409 integration_busy`.
 
 **Health.** The coordinator marks the integrated session `error` (and stops showing current output) if the comms session leaves `running`, the comms worker exits, the native host fails or the vision session errors. Stop is still required to release resources.
 
@@ -100,6 +100,15 @@ A receiver-applied command is applied to the motors at `ceil(vt_applied_us)`: th
 
 The applied states are the **receiver-decoded** states, never the transmitted or intended ones.
 
+**Final admission (Phase 4B.1).** A receiver-applied event becomes an integrated application only if all of these hold; otherwise it is recorded as a skipped application with the reason:
+
+- confirmed receiver evidence: basis `receiver` (experimental) or `firmware_observed` (legacy), single-packet frame provenance;
+- the packet's `source_frame` names this integrated session;
+- it names a classification result (`result_seq`) of one of this session's vision sessions;
+- the classifier id and the pinned mapping id (experimental) or legacy mapping id match the session.
+
+A packet from a standalone source (no integrated provenance) can therefore never drive the integrated motors, even with valid wire states.
+
 ## 8. Provenance links
 
 Every link is carried on records rather than reconstructed:
@@ -151,7 +160,9 @@ The legacy virtual latency reflects the native host's observation window (`firmw
 
 ## 12. Limitations
 
-- The coordinator polls at 10 ms. A receiver-applied event log larger than 4 096 entries between two polls would be lost and counted (`rx_events_lost`); at the supported send rates this does not happen.
+- The coordinator polls at 10 ms. A receiver-applied event log larger than 4 096 entries between two polls would be lost and counted (`rx_events_lost`); at the supported send rates this does not happen. If it does, the snapshot reports `trajectory.complete = false` with the number of lost events, and the workspace shows an **Incomplete trajectory** banner (TD-15). Lost commands are never applied or substituted.
+- **Status publication (accepted, deferred).** Delayed background publication can briefly republish an old `running` snapshot after Stop has published `idle` (TD-18). The next publication is correct; control decisions never use published snapshots.
+- **Native EOF status (Phase 3.11, accepted, deferred).** After a valid Start, a delayed EOF callback can briefly leave the comms status `running` while native health already shows the failure (TD-17). Send fails closed and earlier confirmed history is intact.
 - The first frame of every vision session or continuity generation has no flow history. With `no_command` it produces no packet.
 - TD-13 (unbounded open-frame source provenance under sustained truncation) still applies to integrated sessions. See `technical-debt.md`.
 - Webcam sources are supported through the vision engine but are not covered by automated tests (no camera in CI).
