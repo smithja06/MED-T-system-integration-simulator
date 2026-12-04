@@ -35,7 +35,7 @@ from typing import Any, Iterable, Optional
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -46,7 +46,10 @@ from .comms.runtime import (CommsAccountingOutstanding, CommsBusy, CommsEngine, 
                             CommsStopTimeout, CommsUnavailable, CommsWorkerStartFailed)
 from .comms.native_host import NativeHostError
 from .engine import Engine, EngineBusy, StopTimeout
-from .integration import (IntegratedSessionActive, IntegrationBusy, IntegrationCoordinator,
+from .perf.experiments import ExperimentBusy, ExperimentRunner, ResultStore, compare as compare_experiments, export_csv
+from .perf.live import EventBus, LiveMetrics
+from .perf.resources import ResourceMonitor
+from .integration import (ExperimentActive, IntegratedSessionActive, IntegrationBusy, IntegrationCoordinator,
                           IntegrationStopIncomplete)
 from .sources import SourceError, list_media, media_dir, probe_webcams
 from .vision.geometry import GeometryError
@@ -93,7 +96,8 @@ def default_origins(port: int) -> list[str]:
 def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, port: int = 8765,
                dev_origins: Iterable[str] = (), token: Optional[str] = None,
                max_subscribers: int = DEFAULT_MAX_SUBSCRIBERS, comms: Optional[CommsEngine] = None,
-               integration: Optional[IntegrationCoordinator] = None) -> FastAPI:
+               integration: Optional[IntegrationCoordinator] = None,
+               results_dir: Optional[Path] = None) -> FastAPI:
     owned = engine is None
     engine = engine or Engine()
     comms_owned = comms is None
@@ -105,10 +109,26 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
     control_token = token or os.environ.get("MEDT_SIM_TOKEN") or secrets.token_urlsafe(32)
     probe_lock = asyncio.Lock()
     subscribers = {"n": 0}
+    # Phase 5A: performance instrumentation. One event bus fans engine and coordinator events out to the live
+    # metrics and to a running experiment (an engine sink installed by the caller keeps receiving events).
+    bus = engine.event_sink if isinstance(engine.event_sink, EventBus) else EventBus()
+    if engine.event_sink is not None and engine.event_sink is not bus:
+        bus.add(engine.event_sink)
+    engine.event_sink = bus
+    integration.event_sink = bus
+    monitor = ResourceMonitor()
+    runner_box: dict = {}
+    live_metrics = LiveMetrics(engine, comms, integration, bus, ResourceMonitor(),
+                       runner_ref=lambda: runner_box["r"].active_id if "r" in runner_box else None)
+    runner = ExperimentRunner(engine, comms, integration, bus, ResultStore(results_dir), monitor, live_metrics)
+    runner_box["r"] = runner
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
+        live_metrics.start()
         yield
+        await asyncio.to_thread(runner.shutdown)  # first: an experiment stops the integrated session it owns
+        live_metrics.stop()
         if integration_owned:  # first: it stops the vision and comms sessions it owns through their lifecycles
             await asyncio.to_thread(integration.shutdown)
         if owned:
@@ -120,6 +140,8 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
     app.state.engine = engine
     app.state.comms = comms
     app.state.integration = integration
+    app.state.experiments = runner
+    app.state.live_metrics = live_metrics
     app.state.allowed_origins = allowed_origins
     app.state.control_token = control_token  # in memory only; never logged
 
@@ -213,6 +235,10 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
             return None, _err(409, "source_unavailable", str(e))
         except EngineBusy as e:
             return None, _err(409, "engine_busy", str(e))
+        except ExperimentActive as e:
+            return None, _err(409, "experiment_active", str(e))
+        except ExperimentBusy as e:
+            return None, _err(409, "experiment_busy", str(e))
         except IntegratedSessionActive as e:
             return None, _err(409, "integrated_session_active", str(e))
         except IntegrationBusy as e:
@@ -441,6 +467,79 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
     @app.websocket("/ws/integrated")
     async def integrated_ws(ws: WebSocket):
         await _subscribe(ws, integration.latest_message)
+
+    # ------------------------------------------------------------ performance laboratory (Phase 5A)
+    # Observation routes never take the operation gate. Experiment runs start/stop the integrated session through
+    # the coordinator (gated, experiment-owned); these routes only queue or cancel them.
+    @app.get("/api/perf/live")
+    async def perf_live():
+        return await asyncio.to_thread(live_metrics.snapshot)
+
+    @app.get("/api/experiments")
+    def experiments_status():
+        return {**runner.status(), "history": runner.store.summaries()}
+
+    @app.post("/api/experiments/run")
+    async def experiments_run(request: Request):
+        try:
+            body = await read_body_bounded(request)
+        except BodyTooLarge:
+            return _err(413, "request_too_large", f"maximum request body is {MAX_BODY_BYTES} bytes")
+        try:
+            import json as _json
+            data = _json.loads(body)
+        except Exception:
+            return _err(422, "invalid_request", "body must be JSON")
+        runs = data.get("runs") if isinstance(data, dict) else None
+        if not isinstance(runs, list) or not all(isinstance(x, dict) for x in runs):
+            return _err(422, "invalid_request", "body must be {\"runs\": [experiment spec, ...]}")
+        ids, err = await _guarded(runner.enqueue, runs)
+        return err or {"queued": ids, **runner.status()}
+
+    @app.post("/api/experiments/cancel")
+    async def experiments_cancel():
+        res, err = await _guarded(runner.cancel)
+        return err or res
+
+    @app.get("/api/experiments/compare")
+    def experiments_compare(ids: str):
+        rs = [runner.store.get(i) for i in ids.split(",") if i]
+        if any(r is None for r in rs):
+            return _err(404, "not_found", "unknown experiment id")
+        try:
+            return compare_experiments(rs)
+        except ValueError as e:
+            return _err(422, "invalid_request", str(e))
+
+    @app.get("/api/experiments/export.csv")
+    def experiments_csv(ids: str, table: str = "summary"):
+        rs = [runner.store.get(i) for i in ids.split(",") if i]
+        if not rs or any(r is None for r in rs):
+            return _err(404, "not_found", "unknown experiment id")
+        try:
+            text = export_csv(rs, table)
+        except ValueError as e:
+            return _err(422, "invalid_request", str(e))
+        return Response(text, media_type="text/csv",
+                        headers={"Content-Disposition": f'attachment; filename="experiments-{table}.csv"'})
+
+    @app.get("/api/experiments/{exp_id}")
+    def experiment_get(exp_id: str):
+        r = runner.store.get(exp_id)
+        return r if r is not None else _err(404, "not_found", "unknown experiment id")
+
+    @app.get("/api/experiments/{exp_id}/export.json")
+    def experiment_json(exp_id: str):
+        r = runner.store.get(exp_id)
+        if r is None:
+            return _err(404, "not_found", "unknown experiment id")
+        return JSONResponse(r, headers={"Content-Disposition": f'attachment; filename="{exp_id}.json"'})
+
+    @app.delete("/api/experiments/{exp_id}")
+    def experiment_delete(exp_id: str):
+        if runner.active_id == exp_id:
+            return _err(409, "experiment_active", "cancel the running experiment first")
+        return {"deleted": runner.store.delete(exp_id)}
 
     # --------------------------------------------------------- websocket
     @app.websocket("/ws/live")
