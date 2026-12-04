@@ -1,5 +1,6 @@
 import type { CommsConfig, EngineStatus, SimulatorConfig } from "../contracts/generated";
 import type { PacketRecord } from "../contracts/comms";
+import type { IntegratedMessage, IntegrationConfig } from "../contracts/integrated";
 
 export interface SourcesInfo {
   synthetic_scenes: string[];
@@ -100,4 +101,9 @@ export const api = {
   commsSend: () => request<PacketRecord>("POST", "/api/comms/send"),
   commsAdvance: () => request<{ session_id: string; vt_us: number }>("POST", "/api/comms/advance"),
   commsPacket: (sessionId: string, seq: number) => request<PacketRecord>("GET", `/api/comms/packets/${encodeURIComponent(sessionId)}/${seq}`),
+  // Phase 4B integrated vision-to-tactile session
+  integratedConfig: () => request<IntegrationConfig>("GET", "/api/integrated/config"),
+  patchIntegrated: (patch: DeepPartial<IntegrationConfig>) => request<IntegrationConfig>("PATCH", "/api/integrated/config", patch),
+  integratedControl: (action: "start" | "stop" | "restart" | "pause" | "resume") =>
+    request<IntegratedMessage>("POST", `/api/integrated/${action}`),
 };

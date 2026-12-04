@@ -151,3 +151,14 @@ tr.dim td { color: var(--muted); opacity: .6; }
 .res-accepted { color: var(--ok); }
 .res-rejected, .res-native_host_failed, .res-accepted_not_observed { color: var(--err); }
 .res-dropped, .res-overflow, .res-incomplete { color: var(--warn); }
+
+/* Phase 4B integrated workspace */
+.integrated { display: flex; flex-direction: column; gap: 10px; }
+.integrated .row4 { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; margin-bottom: 8px; }
+.integrated .row4 label { display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; color: var(--muted); }
+.int-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 10px; }
+.integrated .state-grid .cell { border: 1px solid transparent; color: #e5e7eb; }
+.integrated .state-grid .cell .sv { color: #f8fafc; font-size: 11px; }
+.integrated .led.sel { box-shadow: 0 0 0 2px var(--accent-2); }
+.trace { margin: 6px 0; }
+.trace figcaption { margin-top: 2px; }
