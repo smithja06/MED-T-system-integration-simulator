@@ -147,3 +147,15 @@ Codex's review of `dd4e90d` raised three blockers: an inexact RUN clock and miss
 | 13 | Packet history and counters accurate | **Pass**: exactly-once transport accounting; conservation identities hold under late and early failures |
 | 14 | Fault injection produces testable outcomes | **Pass**: every decoding/validation failure fails closed with a bounded reader |
 | 20 | Automated validation | **Pass**: IPC/ownership suites 466 passed / 2 skipped, 5/5 runs; full backend 761 passed / 2 skipped |
+
+## Phase 3.9 update (2026-12-03)
+
+Codex's review of `715f58d` raised three blockers: B-03G.7 (unterminated IPC frames), B-03G.8 (a delivery lost at the accounting handoff) and B-03G.9 (duplicate packet rejections). These, and the related legacy-profile, snapshot-mutation and Snapshot/Advance findings, are resolved (`native-firmware-host.md` §11; Phase 3.9 closure in `phase-03.4-handoff.md`). **Phase 3 is not declared approved until Codex verifies this.**
+
+| # | Criterion | Phase 3.9 result |
+|---|---|---|
+| 2 | No application before complete scheduled delivery | **Pass**: no unterminated reply can commit firmware state or an application |
+| 6 | Native output traces observable and truthful | **Pass**: an exited host is never advertised as healthy; completed operations are kept |
+| 13 | Packet history and counters accurate | **Pass**: delivery events are owned until acknowledged and accounted exactly once; one terminal outcome per packet, with decoder events retained; history is immutable to callers |
+| 14 | Fault injection produces testable outcomes | **Pass**: accounting failures are explicit (`CommsAccountingError`, error state, `receiver_unresolved`) |
+| 20 | Automated validation | **Pass**: IPC/accounting suites 510 passed / 2 skipped, 5/5 runs; full backend 1066 passed / 2 skipped |

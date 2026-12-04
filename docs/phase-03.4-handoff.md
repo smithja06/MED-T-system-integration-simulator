@@ -120,6 +120,39 @@ PASS  Scenario B: start=CommsStartRollbackIncomplete; failed child still owned b
 - **Frontend types.** The frontend TypeScript union does not list the new `start_failed` state. The UI shows the state verbatim and offers Stop (its existing behaviour for non-idle states), so the UI can retry cleanup, but no dedicated failed-startup view was added (frontend out of scope).
 - **Truthful, not forced.** A resource that never releases (for example a child that survives kill) keeps the subsystem in `start_failed`/`retiring` indefinitely. This is intended.
 
+## Phase 3.9 closure: complete IPC framing and recoverable packet accounting (2026-12-03)
+
+Codex's review of `715f58d` confirmed the Phase 3.8 fixes and raised three P1 blockers, plus three related findings:
+
+| Finding | Root cause | Correction (`native-firmware-host.md` §11) |
+|---|---|---|
+| **B-03G.7**: an unterminated RUN reply, followed by EOF through a physical pipe, was applied at 52000 µs and the session stayed running | The reader published any line no longer than the bound, terminated or not, so EOF completed a frame | Only terminated lines are frames. An EOF tail is TRUNCATED and fails the host closed. An unexpected EOF fails the host and halts the session at once |
+| **B-03G.8**: one exception on entry to `_on_arrivals` lost a genuine delivery (UART 1, runtime 0), the session stayed healthy, and Stop called the packet `not_delivered` | The UART handed its events over once, with no retention, so the failure handler had nothing to reconcile | The UART journal plus a runtime cursor: per-event commit and acknowledgement, reconciliation exactly once, then the session errors. Stop reconciles before classifying. A known delivery is never `not_delivered` |
+| **B-03G.9**: seed 23 on experimental24 counted 2 rejections for 1 packet, and `version` overwrote `length` | Each decoder verdict was committed as a packet outcome | Outcomes are planned per packet, with the first outcome terminal. Decoder events are retained per packet |
+| Legacy analogue: seed 94 also counted 2 rejections for 1 packet | Same, in `_resolve_native` | The same planner; host-inferred events are labelled |
+| Caller mutation of `send_once`/`packet`/`snapshot` data changed stored history and output | Shallow copies and direct references | Deep copies; the output is an owned copy |
+| A Snapshot during an Advance showed a delivery at 1303 µs with `vt_us` still 0 | The UART was mutated outside the session lock, and `vt_us` was updated only at the end of the tick | UART enqueue and the transport transaction now run under the session lock, and `vt_us` advances with transport |
+
+**Evidence:**
+- **Reproductions.** `scripts/repro_phase39.py` (9 cases, using the physical-pipe proxy `scripts/fw_ipc_proxy.py`): all FAIL at `715f58d`, checked in a detached worktree, and all PASS now. The 3.1–3.8 and 4A.1–4A.4 reproductions all pass.
+- **Tests.** `test_comms_phase39.py` has 44 tests:
+  - physical-pipe truncation, complete-then-exit and CRLF;
+  - a reader framing matrix over the real reader, including the exact bound, one over, unterminated input, empty EOF, cleanup EOF, an immediate oversized open line, and startup markers;
+  - accounting-handoff failure in 4 modes;
+  - retained obligations reconciled by Stop, and permanently failing accounting;
+  - partial accounting failure at 3 points, compared with a control;
+  - seed-23 and seed-94 uniqueness, cross-tick decoder events and the acceptance-supersedes rule;
+  - a seeded event-identity property with wraparound and repeated frame ids;
+  - aliasing;
+  - mid-tick snapshot coherence and snapshot-during-IPC under concurrency.
+- **Repeated runs.** IPC and accounting suites: 510 passed, 2 skipped, 5/5 runs.
+- **Full backend.** 1066 passed, 2 skipped. Tactile: 430 passed.
+- **Cleanup.** No `medt_fw_host` processes and no `fw-*` or `comms-tx-*` threads remain.
+
+**Intentional test changes.** An unexpected EOF now halts the session immediately, where before it waited for the next request. Two tests (`test_comms_runtime::test_unexpected_native_exit_is_reported_not_hidden` and `test_comms_phase35::test_g_child_exit_eof_path`) now join the reader and assert the immediate halt; the earlier packet stays `accepted`. In `test_comms_phase38::test_reader_decoding_faults_fail_closed`, the reader now fails the host itself with the specific reason. The next request is therefore refused with `NativeHostError` and that reason, rather than reading the marker.
+
+**New outcome and counter.** `receiver_unresolved` (counted in `unresolved`) marks a delivered packet that never got a receiver outcome. New per-packet fields: `receiver_events`, `receiver_events_dropped` and `frame_incomplete`. New snapshot fields: `transport_events_accounted` and `transport_events_outstanding`. The frontend treats results as strings and counts as a record, so it needs no change.
+
 ## Phase 3.8 closure: exact native execution invariants and transactional transport accounting (2026-12-03)
 
 Codex's review of `dd4e90d` found three problems:

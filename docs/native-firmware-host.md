@@ -237,3 +237,58 @@ The confirmed state is held in tuples. Replies returned to callers are separate 
 - aliasing;
 - exactly-once accounting under late and early failures, across manual, continuous, batch and both profiles, plus a seeded conservation property;
 - runtime recovery with a held reader.
+
+## 11. Complete framing, recoverable accounting and unique packet outcomes (Phase 3.9)
+
+### IPC framing
+
+- **What counts as a frame.** A reply is decoded only once its line terminator has been read. stdout is a text pipe with universal newlines, so LF and CRLF both terminate a frame; the terminator is normalised before the reader sees it.
+- **Size bound.** `MAX_REPLY_CHARS` (16384) bounds a frame's **content**, terminator excluded. The exact maximum is accepted; one character more is oversized.
+- **Unterminated lines.** The reader reads with `readline(MAX_REPLY_CHARS + 1)`, which stops short of the limit without a terminator only at EOF. Such a tail is published as **TRUNCATED** and fails the host closed, however valid its JSON is. EOF never completes a frame.
+- **Oversized open lines.** These are reported **immediately**: the OVERSIZE marker is published as soon as the bound is exceeded, so the pending request fails at once rather than at its timeout. The reader then discards the rest of that line in bounded chunks and keeps owning the stream until EOF. Nothing accumulates, and no new blocking cleanup path is added: close() still ends the reader by closing the pipe.
+- **Invalid UTF-8.** This publishes UNDECODABLE.
+- **Every marker fails closed.** Each marker raises `NativeProtocolError` ("malformed native reply …"). During startup the handshake reports it as "malformed startup handshake".
+
+### EOF and host health
+
+| Situation | Outcome |
+|---|---|
+| Complete valid reply, then EOF | The reply is a genuinely completed operation and is committed. The host is then failed and the session halted (below) |
+| Incomplete reply, then EOF | TRUNCATED: the request fails, the host fails closed, the last confirmed firmware state is kept, and nothing is applied |
+| EOF while idle | The reader marks the host failed immediately, with the most specific reason (EOF, truncated or not UTF-8), and calls `on_unexpected_eof` |
+| EOF during cleanup (`close()` sets `_closing`) | Normal; nothing is failed |
+
+The runtime's `on_unexpected_eof` handler moves a running session to `error` at once. An exited child is therefore never advertised as healthy, Send and Advance are refused, completed history is kept, and Stop releases the host by the existing ownership rules.
+
+### Transport-event ownership
+
+- **Delivery events.** Each delivered byte is a delivery event with a stable identity: the UART event `seq`, per session, never the 16-bit wire id.
+- **The journal.** `VirtualUart.advance` retains every event in an **unacknowledged journal**. The runtime commits events with `_account_transport`, starting from its cursor `accounted` (the next event to commit). Each event's assignments are followed by a cursor increment, and the committed prefix is then **acknowledged**, which discards it from the journal.
+- **Where it runs.** The UART advance, `vt_us = horizon` and the accounting all happen in one session-lock section, which is the transport transaction.
+- **Bound.** The journal holds at most the events since the last acknowledgement: one advance's worth, at most the FIFO capacity, because an error state stops further ticks.
+
+### Accounting failure policy
+
+1. The retained batch is reconciled exactly once, straight away; the cursor skips already-committed events, so nothing is lost or duplicated.
+2. The session enters `error`. Send and Advance are refused and `CommsAccountingError` is raised.
+3. Delivered packets without a receiver outcome become `receiver_unresolved`, because the receiver was never given those bytes.
+4. If reconciliation also fails, the events stay owned and visible as `transport_events_outstanding`. Stop retries reconciliation before classifying packets. If that fails too, Stop still releases resources, reports the obligation in `cleanup_errors`, and keeps it in the stopped session's journal.
+5. A packet with known delivery is never `not_delivered`. Known delivery means it was accounted, or its last byte is a journaled event.
+
+### Packet outcomes and decoder events
+
+- **Four identities** are distinguished:
+  - the transmitted packet: `(session, packet_seq)`;
+  - the delivery event: `(session, UART seq)`;
+  - the receiver (decoder) event: one per processed delimiter or overflow, attributed to the packet that delivered that byte;
+  - the packet outcome: `result`, at most one terminal value.
+- **Retained events.** Every decoder event is kept in the packet's `receiver_events`, bounded at 16, with `receiver_events_dropped` counting any overflow. Each event records its delivery-event id, byte index, accepted flag, reason, basis and time.
+- **One outcome per packet.** Outcomes are planned per packet, for both profiles, before anything is committed. The **first** outcome is terminal, so a later rejection never recounts or overwrites it, and the primary `reason` is the first rejection's. The one exception: an acceptance supersedes an earlier rejection of the same packet. The rejected counter is then corrected, so each packet is in at most one terminal counter, and the rejection stays in `receiver_events`.
+- **Incomplete frames.** A transport-incomplete frame is a terminal `incomplete` only if no receiver outcome exists; otherwise `frame_incomplete` records it.
+- **Legacy16.** Decoder events are host-inferred (`basis: host_inferred`). Only `applied` is a firmware observation (`firmware_observed`). The sketch exposes no decoder events and none are fabricated.
+
+### Snapshot ownership and concurrency
+
+- **Whole transactions only.** Every UART mutation (enqueue and the transport transaction) happens under the session lock, so a status snapshot sees whole transactions. During a native RUN it shows the committed transport state at the new `vt_us` and the previous window's output.
+- **No waiting.** Snapshots never wait for IPC: they take only the session lock, never the tick lock.
+- **No aliasing.** Packet records, the output, `send_once` results and the worker log are deep copies, so caller mutation cannot reach runtime history.

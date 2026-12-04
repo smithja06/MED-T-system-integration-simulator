@@ -90,6 +90,10 @@ This guidance applies to every coding agent (Claude Code, Codex, others) working
     - (Phase 3.8) RUN is checked against the exact integer clock (`t0 + 4000·ceil((h−t0)/4000)`, exact loop and event counts, setup baseline); the queue keeps byte values and replays the sketch's parser bookkeeping (decoded state changes only after a consumed complete-frame delimiter);
     - replies are read with a bound (`MAX_REPLY_CHARS`) in strict UTF-8, and any decoder exception fails closed. Confirmed state is immutable;
     - UART deliveries are accounted ONCE, right after `uart.advance` — never in a failure handler;
+    - (Phase 3.9) a native reply is a frame only once its terminator is read (EOF never completes one), and an unexpected EOF fails the host and halts the session;
+    - delivery events stay in the UART journal until the runtime commits them (cursor `accounted`) and acknowledges them. An accounting failure is reconciled once, then the session errors, and a known delivery is never `not_delivered`;
+    - one terminal outcome per packet, with decoder events kept in `receiver_events`;
+    - UART mutations happen only under the session lock, and returned records and output are deep copies;
     - (Phase 3.4) `CommsEngine.start()` publishes the provisional session (`starting`) before acquiring anything, and native startup is `launch()` + `handshake()`, which never clean up themselves;
     - a failed start is rolled back with `close()` + `released`, and anything unreleased stays owned in `start_failed` (Start refused, Stop retries). Never drop a session whose host is not `released`;
     - the packet inspector renders a record only when its `(session_id, packet_seq)` matches, with dimensions taken from the packet.
