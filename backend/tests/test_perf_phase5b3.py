@@ -8,6 +8,8 @@ Two layers:
 import threading
 import time
 
+import cv2
+import numpy as np
 import pytest
 
 import medt_sim.perf.embedded as E
@@ -111,6 +113,10 @@ def scripted(w, monkeypatch, clock, plan):
                 clock.deferred = (2, int(float(act.split(":")[1]) * S))
             elif act == "fail":
                 raise RuntimeError("opencv failed")
+            elif callable(act):
+                act()
+            elif isinstance(act, str) and act.startswith("real:"):  # real time inside the operation (other threads run)
+                time.sleep(float(act.split(":")[1]))
             else:
                 clock.advance(act)
         return orig(*a, **kw)
@@ -232,7 +238,8 @@ def test_tp_failure_is_preserved(monkeypatch, clock):
 def test_rt_normal_completion(monkeypatch, clock):
     r = rt(monkeypatch, clock, {}, measure_s=0.3, max_duration_s=3.0)
     assert r["status"] == "completed" and r["window"]["end"] == "window_end"
-    assert ev(r)["success"] == pytest.approx(ev(r)["scheduled_measurement_end"], abs=1e-6)  # idle at B
+    # success = B when idle at B, or the completion of the frame in flight at B (30 fps: at most one frame later)
+    assert ev(r)["scheduled_measurement_end"] <= ev(r)["success"] <= ev(r)["scheduled_measurement_end"] + 0.05
 
 
 def test_rt_window_end_before_cap_in_flight_frame_crosses_cap(monkeypatch, clock):
@@ -306,3 +313,113 @@ def test_rt_input_exhaustion(monkeypatch, clock):
 def test_rt_failure_is_preserved(monkeypatch, clock):
     r = rt(monkeypatch, clock, {0: ["cancel", 2.0, "fail"]}, measure_s=3.0, max_duration_s=1.3)
     assert r["status"] == "failed" and "opencv failed" in r["reason"]
+
+
+# ---------------------------------------------------------------------------------------------- 5B.3 closure: real-time
+# input exhaustion is observed by the capture thread and reaches Events.select even while a frame is in flight
+VID = dict(mode="realtime", source="video", instrumentation="reduced", warmup_s=0.0)
+
+
+def clip(tmp_path, monkeypatch, n, fps=20.0, name="clip.avi"):
+    path = tmp_path / name
+    w = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), fps, (160, 120))
+    base = (np.random.default_rng(5).random((120, 160)) * 255).astype(np.uint8)
+    for i in range(n):
+        w.write(cv2.cvtColor(np.roll(base, 2 * i, axis=1), cv2.COLOR_GRAY2BGR))
+    w.release()
+    monkeypatch.setenv("MEDT_SIM_MEDIA_DIR", str(tmp_path))
+    return name
+
+
+def gated_input(monkeypatch, frames, gate):
+    """The source serves ``frames`` frames; its next read returns 'no frame' only once ``gate`` is released."""
+    orig = E._open_source
+
+    def open_src(*a):
+        src, n = orig(*a), {"k": 0}
+        read = src.read
+
+        def gated():
+            n["k"] += 1
+            if n["k"] <= frames:
+                return read()
+            gate.wait(5)
+            return None
+        src.read = gated
+        return src
+    monkeypatch.setattr(E, "_open_source", open_src)
+
+
+def vrt(monkeypatch, clock, plan, video, **kw):
+    spec = {**VID, "video": video, "measure_s": 0.4, "max_duration_s": 5.0, **kw}
+    return scripted(Workload(EmbeddedSpec(**spec)), monkeypatch, clock, plan).run()
+
+
+def test_exhaustion_before_window_end_with_frame_in_flight(tmp_path, monkeypatch, clock):
+    # review reproduction: one-frame video, exhausted at once, window ends at 0.4 s, the frame finishes ~1.2 s
+    r = vrt(monkeypatch, clock, {0: ["real:0.1", 1.2]}, clip(tmp_path, monkeypatch, 1))
+    e = ev(r)
+    assert r["status"] == "incomplete" and r["window"]["end"] == "input_ended"  # was 'completed', input_end null
+    assert r["duration"]["decisive_event"] == "input_ended" and r["counts"]["completed"] == 0
+    assert e["input_end"] is not None and e["input_end"] < e["scheduled_measurement_end"] < e["success"]
+    assert e["input_end"] < 0.2  # the observed read time, not the time the busy loop noticed it
+
+
+def test_exhaustion_after_successful_completion(monkeypatch, clock):
+    gate = threading.Event()
+    gated_input(monkeypatch, 2, gate)
+    real_phase = E.phase
+
+    def phase(n):  # after processing ended (success): the source then reports its end
+        real_phase(n)
+        if n == "measure_end":
+            gate.set()
+            time.sleep(0.2)
+    monkeypatch.setattr(E, "phase", phase)
+    r = rt(monkeypatch, clock, {}, measure_s=0.3, max_duration_s=3.0)
+    e = ev(r)
+    assert r["status"] == "completed" and e["input_end"] is not None and e["input_end"] > e["success"]
+
+
+def test_exhaustion_before_cancel(tmp_path, monkeypatch, clock):
+    r = vrt(monkeypatch, clock, {0: ["real:0.1", .2, "cancel", .2]}, clip(tmp_path, monkeypatch, 1),
+            measure_s=3.0)
+    assert r["status"] == "incomplete" and r["duration"]["decisive_event"] == "input_ended"
+    assert ev(r)["input_end"] < ev(r)["cancel"]
+
+
+def test_cancel_before_exhaustion(monkeypatch, clock):
+    gate = threading.Event()
+    gated_input(monkeypatch, 1, gate)
+    r = rt(monkeypatch, clock, {0: [.1, "cancel", .1, gate.set, .1]}, measure_s=3.0, max_duration_s=3.0)
+    e = ev(r)
+    assert r["status"] == "cancelled" and e["input_end"] is not None and e["cancel"] < e["input_end"]
+
+
+def test_exhaustion_before_deadline_with_frame_crossing_it(tmp_path, monkeypatch, clock):
+    r = vrt(monkeypatch, clock, {0: ["real:0.1", 2.0]}, clip(tmp_path, monkeypatch, 1), measure_s=3.0,
+            max_duration_s=0.8)
+    assert r["status"] == "incomplete" and r["duration"]["decisive_event"] == "input_ended"
+    assert r["duration"]["deadline_exceeded"] and ev(r)["input_end"] < ev(r)["deadline"]
+
+
+def test_deadline_before_exhaustion(monkeypatch, clock):
+    gate = threading.Event()
+    gated_input(monkeypatch, 1, gate)
+    r = rt(monkeypatch, clock, {0: [1.0, gate.set, .1]}, measure_s=3.0, max_duration_s=0.5)
+    e = ev(r)
+    assert r["status"] == "incomplete" and r["duration"]["decisive_event"] == "max_duration"
+    assert e["input_end"] is not None and e["input_end"] > e["deadline"]
+
+
+def test_finite_video_shorter_than_the_window(tmp_path, monkeypatch, clock):
+    r = vrt(monkeypatch, clock, {}, clip(tmp_path, monkeypatch, 6), measure_s=1.0)  # 6 frames at 20 fps = 0.3 s
+    assert r["status"] == "incomplete" and r["window"]["end"] == "input_ended"
+    assert ev(r)["input_end"] == pytest.approx(0.25, abs=0.1)
+
+
+def test_finite_video_longer_than_the_window_and_synthetic(tmp_path, monkeypatch, clock):
+    r = vrt(monkeypatch, clock, {}, clip(tmp_path, monkeypatch, 40), measure_s=0.5)  # 2 s of video
+    assert r["status"] == "completed" and ev(r)["input_end"] is None  # never exhausted; shutdown is not exhaustion
+    s = rt(monkeypatch, clock, {}, measure_s=0.3, max_duration_s=3.0)
+    assert s["status"] == "completed" and ev(s)["input_end"] is None

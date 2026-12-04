@@ -114,3 +114,44 @@ image `medt-sim:5b3`):
 
 Two 5B.2 tests now assert the new throughput reason wording ("frame N (measured) was in flight"). Their outcomes
 are unchanged.
+
+## 6. Final closure: real-time input exhaustion (after `4de88bf`)
+
+**Defect.** In real time, only the processing loop recorded `input_end`, and only when it found the slot empty. If
+the source was exhausted while a frame was in flight, the loop left through the window-end path. `input_end` stayed
+null and the run was `completed`. Reviewer's case: one-frame video, exhaustion observed at 0.087 s, window end
+0.4 s, frame finished at 1.58 s, 0 frames.
+
+**Correction (`perf/embedded.py`, `run_realtime` only).**
+- The capture thread records the monotonic time its read returned no frame (`exhausted_ns`). Only the first time is
+  kept, and only if shutdown has not begun, so stopping during cleanup is not exhaustion.
+- After the capture thread is joined, that observed time becomes `Events.input_end_ns` before `Events.select`.
+- `Events.select` is unchanged. Throughput already recorded exhaustion inline.
+
+**Tests** (`test_perf_phase5b3.py`, +8; 43 passed in 8 repeats). Six fail on the `4de88bf` code:
+- exhaustion before the window end with a frame in flight (one-frame video);
+- exhaustion after success;
+- exhaustion before cancel, and cancel before exhaustion;
+- exhaustion before a deadline crossed by an in-flight frame, and the deadline before exhaustion;
+- finite video shorter than the window;
+- finite video longer than the window, and continuous synthetic input (never exhausted).
+
+The 5B.3 normal real-time test now accepts success at a frame in flight at the window end, which is legitimate with
+a 30 fps synthetic source.
+
+**Real Docker** (`validate_5b4.py`, scratch).
+- **Before:** the review's `4de88bf` checkout with image `medt-sim:5b3` (identical `embedded.py` once line endings
+  are normalized).
+- **After:** image `medt-sim:5b4`.
+
+| Case | Before | After |
+|---|---|---|
+| One-frame video, window 0.4 s, 0.1 CPU, 1024×768 `medium` | **`completed`**, `input_end` null, success 1.990 s, 0 frames | **`incomplete`** (`input_ended`): exhaustion observed 0.093 s, success 1.797 s, 0 frames |
+| 24-frame video (1.2 s), 2 s window | `incomplete`, `input_end` 1.158 s (loop noticed) | `incomplete`, `input_end` 1.151 s (read observed) |
+| Same video, 0.5 s window | `completed`, `input_end` null | `completed`, `input_end` null |
+| `cm4_budget` real time 10 s (launcher) | | `completed`, `verified`, 30.0 FPS, window 10.0 s (daemon markers 10.0 s) |
+
+**Regressions:**
+- `test_perf_phase5b3` + `5b1` + `5b`: 91 passed.
+- Cleanup: no containers left, default networks only, no listeners on experiment or e2e ports, no `medt_sim`
+  processes.

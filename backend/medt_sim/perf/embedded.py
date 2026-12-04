@@ -393,7 +393,10 @@ class Workload:
         src = _open_source(sp, self.vision)
         lock = threading.Condition()
         slot: list = []  # at most one (frame, frame_id, capture_ns, acquire_ms)
-        state = {"done": False, "exhausted": False, "occupied_on_capture": 0, "captures": 0, "error": None}
+        # exhausted_ns: monotonic time the source READ returned no frame (actual finite-input exhaustion, observed by
+        # the capture thread even while the processing loop is busy with an in-flight frame)
+        state = {"done": False, "exhausted": False, "exhausted_ns": None, "occupied_on_capture": 0, "captures": 0,
+                 "error": None}
         t_start = _now()
         ev = Events(t_start, sp.max_duration_s)
         deadline_ns = ev.deadline_ns
@@ -412,9 +415,13 @@ class Workload:
                 while not stop.is_set() and not self.cancel.is_set():
                     ta = time.perf_counter_ns()
                     frame = src.read()
+                    t_read = _now()
                     tb = time.perf_counter_ns()
                     if frame is None:
-                        state["exhausted"] = True
+                        if not stop.is_set():  # shutdown during cleanup is not exhaustion
+                            with lock:
+                                if state["exhausted_ns"] is None:
+                                    state["exhausted"], state["exhausted_ns"] = True, t_read
                         break
                     if t0_src is None:
                         t0_src = frame.source_time_s
@@ -470,8 +477,7 @@ class Workload:
                 with lock:
                     if not slot:
                         if state["exhausted"]:
-                            ev.input_end_ns = now
-                            break
+                            break  # its observed time is collected below, before the outcome is selected
                         if state["error"]:
                             break
                         lock.wait(max(0.001, min(0.05, (min(b_ns, deadline_ns) - now) / 1e9)))
@@ -500,6 +506,8 @@ class Workload:
             stop.set()
             th.join(5)
             src.close()
+        with lock:  # pending source-terminal evidence: the earliest OBSERVED exhaustion, never a reconstructed time
+            ev.input_end_ns = state["exhausted_ns"]
         status, kind = ev.select(self.cancel, failure=state["error"])
         end_kind = "window_end" if kind == "completed" else kind
         duration = ev.report(_now(), crossed)

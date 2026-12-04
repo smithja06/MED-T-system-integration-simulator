@@ -467,7 +467,10 @@ Containers and constrained experiments are launched OUTSIDE the simulator by `sc
       wakeup-fd watcher thread, because Python's own handler would only run after an in-flight OpenCV call. When the
       receipt time is unknown, only the time processing stopped is used (`cancel_basis`), never an invented earlier
       time;
-    - finite input exhaustion is `incomplete` (`input_ended`);
+    - finite input exhaustion is `incomplete` (`input_ended`). In real time, the capture thread timestamps the read
+      that returned no frame, even while a frame is in flight. That earliest observed time is collected after the
+      capture thread stops and before selection, so a window end cannot hide an earlier exhaustion. A read ending
+      after shutdown began (cleanup) is not exhaustion;
     - the earliest event wins. Equal timestamps resolve as success, then deadline, then cancellation, then input
       end: success exactly at the deadline is within budget, and a cancel received exactly at the deadline does not
       precede it. A cancel received after the deadline, after success, or after terminal commitment changes nothing.
