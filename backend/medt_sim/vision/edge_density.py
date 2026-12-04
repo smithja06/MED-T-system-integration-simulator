@@ -11,6 +11,8 @@ supports any grid, and divides by the number of *valid* pixels per patch
 from __future__ import annotations
 
 from dataclasses import dataclass
+import time
+from typing import Optional
 
 import cv2
 import numpy as np
@@ -32,8 +34,11 @@ class EdgeDensityExtractor:
         self.canny_low = canny_low
         self.canny_high = canny_high
 
-    def extract(self, gray: np.ndarray, grid: Grid) -> EdgeResult:
+    def extract(self, gray: np.ndarray, grid: Grid, timings: Optional[dict] = None) -> EdgeResult:
+        """``timings`` (Phase 5A, optional): receives ``canny`` and ``edge_aggregation`` durations in ms."""
+        t0 = time.perf_counter_ns() if timings is not None else 0
         edges = cv2.Canny(gray, self.canny_low, self.canny_high)
+        t1 = time.perf_counter_ns() if timings is not None else 0
         edge_bin = edges > 0
         density = np.empty((grid.rows, grid.cols), dtype=np.float64)
         valid = np.empty((grid.rows, grid.cols), dtype=np.int64)
@@ -46,4 +51,7 @@ class EdgeDensityExtractor:
                     raise ValueError(f"empty patch ({r},{c})")
                 valid[r, c] = n
                 density[r, c] = float(np.count_nonzero(patch)) / n
+        if timings is not None:
+            timings["canny"] = (t1 - t0) / 1e6
+            timings["edge_aggregation"] = (time.perf_counter_ns() - t1) / 1e6
         return EdgeResult(edge_map=edges, density=density, valid_pixels=valid)

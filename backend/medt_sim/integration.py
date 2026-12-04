@@ -159,6 +159,10 @@ class IntegratedSessionActive(IntegrationBusy):
     """A standalone state-changing operation was refused because an integrated session owns the engines."""
 
 
+class ExperimentActive(IntegrationBusy):
+    """Phase 5A: the integrated session is owned by a running controlled experiment."""
+
+
 class IntegrationStopIncomplete(RuntimeError):
     """Stop could not retire every owned resource; the integrated session stays current (retry Stop)."""
 
@@ -289,6 +293,11 @@ class IntegrationCoordinator:
         self._message: tuple[int, str] = (0, "")
         self._pub_stop = threading.Event()
         self._test_hooks: dict = {}
+        # Phase 5A: observation sink (performance instrumentation). Called from the coordinator thread OUTSIDE every
+        # lock; a failing sink never affects the pipeline. None = no instrumentation events.
+        self.event_sink = None
+        # Phase 5A: while a controlled experiment owns the integrated session, only that experiment may operate it.
+        self._experiment_owner: Optional[str] = None
         self._publisher = threading.Thread(target=self._publish_loop, name="integration-publisher", daemon=True)
         self._publisher.start()
 
@@ -297,6 +306,38 @@ class IntegrationCoordinator:
         h = self._test_hooks.get(name)
         if h:
             h(*args)
+
+    def _emit(self, ev: dict) -> None:
+        sink = self.event_sink
+        if sink is not None:
+            try:
+                sink(ev)
+            except Exception:
+                log.exception("integration event sink failed")
+
+    @property
+    def experiment_owner(self) -> Optional[str]:
+        return self._experiment_owner
+
+    def _check_owner(self, owner: Optional[str]) -> None:
+        """Phase 5A: an experiment-owned integrated session is operated only by that experiment."""
+        if self._experiment_owner is not None and owner != self._experiment_owner:
+            raise ExperimentActive(f"experiment {self._experiment_owner} owns the integrated session; cancel the "
+                                   "experiment in the Performance Laboratory instead")
+
+    def configure_and_start(self, vision_patch: dict, config_patch: dict, owner: str) -> "IntegratedSession":
+        """Phase 5A: configure the vision engine and the integrated session and start it as ONE gated operation on
+        behalf of an experiment (no standalone or integrated operation can interleave). The experiment then owns
+        the session until it stops it."""
+        with self._gated("experiment_start"):
+            if self._session is not None:
+                raise IntegrationBusy(f"integrated session is {self._session.state}; Stop it first")
+            self._check_owner(None)
+            self.engine.update_config(vision_patch)
+            self.update_config(config_patch)
+            s = self.start()
+            self._experiment_owner = owner
+            return s
 
     def _gated(self, op: str):
         self._hook("before_gate", op)
@@ -342,8 +383,10 @@ class IntegrationCoordinator:
         return self._session is not None
 
     # ------------------------------------------------------------------ configuration
-    def update_config(self, patch: dict) -> IntegrationConfig:
+    def update_config(self, patch: dict, owner: Optional[str] = None) -> IntegrationConfig:
         with self._gated("integrated_config"), self._locked():
+            if self._session is not None:
+                self._check_owner(owner)
             base = self._requested.model_dump()
             for k, v in patch.items():
                 if isinstance(v, dict) and isinstance(base.get(k), dict):
@@ -369,6 +412,7 @@ class IntegrationCoordinator:
     # ------------------------------------------------------------------ lifecycle
     def start(self) -> IntegratedSession:
         with self._gated("integrated_start"), self._locked():
+            self._check_owner(None)
             if self._session is not None:
                 raise IntegrationBusy(f"integrated session is {self._session.state}; Stop it first")
             self._claim_engines()
@@ -446,11 +490,13 @@ class IntegrationCoordinator:
             self._session, self._last = None, s
         self._last_error = s.error
 
-    def stop(self) -> None:
+    def stop(self, owner: Optional[str] = None) -> None:
         with self._gated("integrated_stop"), self._locked():
             s = self._session
             if s is None:
+                self._experiment_owner = None
                 return
+            self._check_owner(owner)
             with s.lock:
                 if s.state not in ("start_failed",):
                     s.state = "stopping"
@@ -467,10 +513,12 @@ class IntegrationCoordinator:
                 self._publish()
                 raise IntegrationStopIncomplete(s.error)
             self._session, self._last = None, s
+            self._experiment_owner = None
         self._publish()
 
     def restart(self) -> IntegratedSession:
         with self._gated("integrated_restart"):  # re-entrant: no standalone operation between Stop and Start
+            self._check_owner(None)
             self.stop()
             return self.start()
 
@@ -514,12 +562,14 @@ class IntegrationCoordinator:
 
     def pause(self) -> None:
         with self._gated("integrated_pause"):
+            self._check_owner(None)
             self._require_running()
             self.engine.pause()
         self._publish()
 
     def resume(self) -> None:
         with self._gated("integrated_resume"):
+            self._check_owner(None)
             self._require_running()
             self.engine.resume()
         self._publish()
@@ -529,6 +579,7 @@ class IntegrationCoordinator:
         start a new vision session, recorded in this integrated session's provenance). The grid is pinned by the
         receiver profile."""
         with self._gated("integrated_vision"):
+            self._check_owner(None)
             return self._update_vision_gated(patch)
 
     def _update_vision_gated(self, patch: dict) -> Any:
@@ -555,7 +606,7 @@ class IntegrationCoordinator:
     def shutdown(self) -> dict:
         err = None
         try:
-            self.stop()
+            self.stop(owner=self._experiment_owner)  # process shutdown overrides experiment ownership
         except Exception as e:
             err = str(e)
         self._pub_stop.set()
@@ -590,6 +641,7 @@ class IntegrationCoordinator:
             prev = s.last_frame_key
             norm = s.norm
         t0 = time.perf_counter()
+        t_export = None
         try:
             result = classify_feature_frame(f, norm, s.clf, mapping=s.mapping, legacy=s.legacy)
             err = None
@@ -597,6 +649,7 @@ class IntegrationCoordinator:
             result, err = None, f"classification failed: {e}"
         states, reason = None, err
         if result is not None:
+            t_export = time.perf_counter()  # Phase 5A: classification (incl. normalization) ends; export starts
             unavailable = [p for p in result.patches if not p.valid]
             try:
                 if s.profile == "experimental24":
@@ -611,7 +664,8 @@ class IntegrationCoordinator:
                     states = result.legacy_wire_states()
             except ValueError as e:
                 states, reason = None, str(e)
-        dt_ms = (time.perf_counter() - t0) * 1000
+        t_end = time.perf_counter()
+        dt_ms = (t_end - t0) * 1000
         with s.lock:
             s.result_seq += 1
             seq = s.result_seq
@@ -644,6 +698,20 @@ class IntegrationCoordinator:
                                | {"frame_id": f.frame_id, "vision_session_id": f.session_id})
             s.classify_ms.append(dt_ms)
             s.classify_wall.append(time.perf_counter())
+        if self.event_sink is not None:
+            cats: dict = {}
+            if result is not None:
+                for p in result.patches:
+                    cats[p.category or "unavailable"] = cats.get(p.category or "unavailable", 0) + 1
+            wires: dict = {}
+            for w in states or ():
+                wires[str(w)] = wires.get(str(w), 0) + 1
+            self._emit({"ev": "classified", "integrated_session": s.id, "vision_session": f.session_id,
+                        "frame_id": f.frame_id, "result_seq": seq, "t_ns": time.perf_counter_ns(),
+                        "classify_ms": ((t_export or t_end) - t0) * 1000,
+                        "export_ms": (t_end - t_export) * 1000 if t_export is not None else None,
+                        "total_ms": dt_ms, "actionable": states is not None, "failed": result is None,
+                        "categories": cats, "wire_states": wires})
 
     def _take_candidate(self, s: IntegratedSession) -> tuple[Optional[dict], Optional[str]]:
         """Called by the comms tick (comms op_lock held; takes only s.lock)."""
@@ -676,11 +744,24 @@ class IntegrationCoordinator:
         for ev in events:
             self._apply_one(s, ev)
             s.rx_cursor = ev["index"] + 1
+        adv = None
         with s.lock:  # motor state is only mutated under s.lock (snapshots never see half an operation)
             if s.motors is not None and settled > s.motors.t_us:
+                t_from = s.motors.t_us
+                t0 = time.perf_counter_ns()
                 s.motors.advance_to(settled)  # the receiver timeline advances even without a new command
+                dt = (time.perf_counter_ns() - t0) / 1e6
                 self._sample_motors_locked(s)
+                if self.event_sink is not None:
+                    chans = s.motors.channels
+                    adv = {"ev": "motor_advance", "integrated_session": s.id, "t_ns": time.perf_counter_ns(),
+                           "advance_ms": dt, "advanced_us": settled - t_from, "motor_t_us": settled,
+                           "expired_channels": sum(1 for c in chans if not c.off and not c.active(c.t_us)),
+                           "off_channels": sum(1 for c in chans if c.off),
+                           "segments_total": sum(c.segments for c in chans)}
             s.motor_t_us = s.motors.t_us if s.motors is not None else settled
+        if adv is not None:
+            self._emit(adv)
 
     def _apply_one(self, s: IntegratedSession, ev: dict) -> None:
         src = ev.get("source_frame") or {}
@@ -689,21 +770,33 @@ class IntegrationCoordinator:
                  "frame_id": src.get("frame_id"), "vision_session_id": src.get("vision_session_id"),
                  "basis": ev["basis"], "frame_provenance": ev["frame_provenance"]}
         why = self._admission_refusal(s, ev, src)
+        apply_ms = None
         with s.lock:
             if why is None and s.motors is not None:
                 t = int(math.ceil(ev["vt_applied_us"]))  # first integer us at which the receiver has applied it
                 if t < s.motors.t_us:  # never re-time a command: report it instead
                     why = f"receiver time {t} us precedes motor time {s.motors.t_us} us (sequencing error)"
                 else:
+                    t0 = time.perf_counter_ns()
                     s.motors.apply_wire_states(t, ev["states"], s.mapping)
+                    apply_ms = (time.perf_counter_ns() - t0) / 1e6
                     entry["vt_motor_us"] = t
                     self._sample_motors_locked(s)
             if why is not None:
                 s.counts["applications_skipped"] += 1
                 s.skipped.append({**entry, "reason": why})
-                return
-            s.counts["motor_applications"] += 1
-            s.applications.append(entry)
+            else:
+                s.counts["motor_applications"] += 1
+                s.applications.append(entry)
+        if self.event_sink is not None:
+            off = None
+            if why is None and s.mapping is not None:
+                off = sum(1 for w in ev["states"] if s.mapping.command_for_wire_state(w).off)
+            self._emit({"ev": "applied" if why is None else "application_skipped", "integrated_session": s.id,
+                        "t_ns": time.perf_counter_ns(), "packet_seq": ev["packet_seq"],
+                        "vt_enqueue_us": ev.get("vt_enqueue_us"), "vt_delivered_us": ev.get("vt_delivered_us"),
+                        "vt_applied_us": ev["vt_applied_us"], "basis": ev["basis"], "motor_apply_ms": apply_ms,
+                        "explicit_off_channels": off, "reason": why})
 
     @staticmethod
     def _admission_refusal(s: IntegratedSession, ev: dict, src: dict) -> Optional[str]:

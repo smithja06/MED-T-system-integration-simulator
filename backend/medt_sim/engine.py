@@ -85,7 +85,9 @@ from .vision.pipeline import FeaturePipeline, PipelineOutput
 log = logging.getLogger(__name__)
 
 STAGES = ("preprocess", "edge_density", "dis_flow", "flow_aggregation", "motion_compensation",
-          "combined_strategy", "total")
+          "combined_strategy", "total",
+          # Phase 5A sub-stages (contained in preprocess / edge_density) and per-capture / per-publication timings
+          "resize", "grayscale", "canny", "edge_aggregation", "acquire", "jpeg_encode", "publish_serialize")
 THROUGHPUT_WINDOW_S = 2.0
 LATENCY_WINDOW_S = 10.0
 SLOT_CAPACITY = 1
@@ -562,7 +564,9 @@ class Engine:
                             break
                     elif delay < -1.0:  # far behind (stall): re-anchor instead of bursting
                         pace_t0, pace_n = time.perf_counter(), 0
+                t_read = time.perf_counter_ns()
                 frame = src.read()
+                acquire_ms = (time.perf_counter_ns() - t_read) / 1e6  # Phase 5A: source frame acquisition
                 if frame is None:
                     break
                 pace_n += 1
@@ -590,7 +594,9 @@ class Engine:
                             break
                         s.slot = item
                         s.lock.notify_all()
-                self._emit({"ev": "captured", "session": s.id, "frame_id": item.frame_id, "t_ns": now})
+                s.stage_stats["acquire"].add(acquire_ms, now)
+                self._emit({"ev": "captured", "session": s.id, "frame_id": item.frame_id, "t_ns": now,
+                            "acquire_ms": acquire_ms})
         except SourceError as e:
             with s.lock:
                 s.state, s.error = "error", f"source error: {e}"
@@ -805,18 +811,23 @@ class Engine:
             out, freshness, status, perf, vis = self._snapshot(gen, s)
             images: dict[str, str] = {}
             flow_raw = flow_comp = None
+            encode_ms = None
             if out is not None:
+                t_enc = time.perf_counter_ns()
                 images = self._encode_preview(out, vis)
+                encode_ms = (time.perf_counter_ns() - t_enc) / 1e6  # Phase 5A: JPEG preview encoding (all views)
                 sp = vis.flow_vector_spacing_px
                 if out.flow is not None:
                     flow_raw = FlowVectors(spacing_px=sp, data=subsample_vectors(out.flow.flow, sp))
                 if out.residual is not None:
                     flow_comp = FlowVectors(spacing_px=sp, data=subsample_vectors(out.residual, sp))
             self._hook("publisher_encoded")
+            t_ser = time.perf_counter_ns()
             msg = LiveMessage(seq=0, published_ns=0, publication_generation=gen, status=status, freshness=freshness,
                               features=out.features if out else None, performance=perf, images=images,
                               flow_raw=flow_raw, flow_comp=flow_comp)
             body = self._serialize(msg)
+            serialize_ms = (time.perf_counter_ns() - t_ser) / 1e6  # Phase 5A: message build + JSON serialization
         except Exception as e:
             if s is not None:
                 with s.lock:
@@ -840,10 +851,14 @@ class Engine:
                         s.age_publish.add((now - (out.features.capture_ns + self.epoch_ns)) / 1e6, now)
                     else:
                         s.publications_repeat += 1
+                    if encode_ms is not None:  # every publication attempt that committed did this work
+                        s.stage_stats["jpeg_encode"].add(encode_ms, now)
+                    s.stage_stats["publish_serialize"].add(serialize_ms, now)
                 if out is not None:
                     # "published" = first commit of a (session, frame); "republished" = repeated broadcast commit
                     self._emit({"ev": "published" if unique else "republished", "session": s.id,
-                                "frame_id": out.features.frame_id, "t_ns": now})
+                                "frame_id": out.features.frame_id, "t_ns": now, "jpeg_encode_ms": encode_ms,
+                                "publish_serialize_ms": serialize_ms})
             text = self._message[1]
         import json as _json
         return _json.loads(text)

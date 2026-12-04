@@ -96,8 +96,9 @@ class FeaturePipeline:
         stage: dict[str, float] = {}
 
         t = clock()
-        pre = preprocess(image_bgr, cfg.preprocessing)
-        stage["preprocess"] = (clock() - t) / 1e6
+        sub: dict[str, float] = {}
+        pre = preprocess(image_bgr, cfg.preprocessing, timings=sub)
+        stage["preprocess"] = (clock() - t) / 1e6  # includes resize + grayscale (Phase 5A sub-stages)
         vr = pre.valid_region
         w, h = vr.x1 - vr.x0, vr.y1 - vr.y0
         key = (w, h, cfg.grid.mode, cfg.flow.preset)
@@ -107,8 +108,9 @@ class FeaturePipeline:
         grid = make_grid(cfg.grid.mode, w, h, vr.x0, vr.y0)
 
         t = clock()
-        edge = self.edge.extract(pre.gray, grid)
-        stage["edge_density"] = (clock() - t) / 1e6
+        edge = self.edge.extract(pre.gray, grid, timings=sub)
+        stage["edge_density"] = (clock() - t) / 1e6  # includes canny + edge_aggregation (Phase 5A sub-stages)
+        stage.update(sub)
 
         hist = self._flow.history
         flow, reason = self._flow.push(pre.gray, frame_id, source_index, source_time_s, grid,

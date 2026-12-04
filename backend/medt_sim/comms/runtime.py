@@ -291,6 +291,8 @@ class CommsSession:
         # "basis", "frame_provenance", "source_frame"}. Bounded; ``rx_applied_total`` numbers them for consumers.
         self.rx_applied: deque[dict] = deque(maxlen=RX_APPLIED_LOG)
         self.rx_applied_total = 0
+        # Phase 5A: wall-clock V1 encode durations (raw_frame + COBS), (perf_counter_ns, ms); bounded, observation only
+        self.encode_ms: deque[tuple[int, float]] = deque(maxlen=4096)
         self.rx_settled_us = 0  # every receiver outcome up to this virtual time is committed (end of a tick)
 
     @property
@@ -972,8 +974,11 @@ class CommsEngine:
                 self._hook("enq_before_alloc")
                 seq, wire_id = s.packet_seq, s.wire_id  # allocated; published only at the commit below
                 self._hook("enq_after_alloc")
+                t_enc = time.perf_counter_ns()
                 raw = v1.raw_frame(wire_id, list(cmd.states), valid=s.valid_nibbles)
                 wire = v1.cobs_frame(raw)
+                t_enc_end = time.perf_counter_ns()
+                s.encode_ms.append((t_enc_end, (t_enc_end - t_enc) / 1e6))
                 uart_cp = s.uart.checkpoint()
                 try:
                     self._hook("enq_before_uart")
@@ -1104,6 +1109,7 @@ class CommsEngine:
                 # Phase 4B: a receiver-applied command, in commit (= receiver application) order
                 s.rx_applied.append({"index": s.rx_applied_total, "packet_seq": rec["packet_seq"],
                                      "wire_frame_id": rec["wire_frame_id"], "vt_applied_us": rec["vt_applied_us"],
+                                     "vt_enqueue_us": rec["vt_enqueue_us"], "vt_delivered_us": rec["vt_delivered_us"],
                                      "states": list(rec["decoded_states"]), "basis": rec.get("reason_basis"),
                                      "frame_provenance": rec.get("frame_provenance"),
                                      "source_frame": copy.deepcopy(rec.get("source_frame"))})
