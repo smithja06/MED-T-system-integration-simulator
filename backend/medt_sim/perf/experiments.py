@@ -216,8 +216,11 @@ class Collector:
         self.integrated_session: Optional[str] = None
         self._lock = threading.Lock()
         self._pending: list[tuple[int, dict]] = []
-        self._encodes: list[tuple[int, float]] = []
+        self._encodes: list[tuple[int, int, float]] = []  # (seq, producer t_ns, ms) as read from the history
+        self._encode_gaps: list[tuple[int, int]] = []  # seq ranges that left the bounded history unread
+        self.encode_overflow = 0
         self.encodes_in_window: list[float] = []
+        self.encode_population: dict = {}
         self.overflow = 0
         self.closed = False
         self.late = 0
@@ -266,16 +269,21 @@ class Collector:
                 return
             self._pending.append((t, ev))
 
-    def add_encodes(self, items: list[tuple[int, float]]) -> None:
+    def add_encodes(self, items: list[tuple[int, int, float]], gaps: list[tuple[int, int]] = ()) -> None:
         with self._lock:
-            if not self.closed and self.detailed:
-                self._encodes.extend(items)
+            if self.closed or not self.detailed:
+                return
+            room = MAX_PENDING_EVENTS - len(self._encodes)
+            self._encodes.extend(items[:max(0, room)])
+            self.encode_overflow += max(0, len(items) - max(0, room))
+            self._encode_gaps.extend(gaps)
 
     def finalize(self, a_ns: int, b_ns: int) -> None:
         with self._lock:
             self.closed = True
             items, self._pending = self._pending, []
             encs, self._encodes = self._encodes, []
+            gaps, self._encode_gaps = self._encode_gaps, []
         before = after = inside = 0
         for t, ev in items:
             if t < a_ns:
@@ -285,7 +293,8 @@ class Collector:
             else:
                 inside += 1
                 self._ingest(t, ev, a_ns)
-        self.encodes_in_window = [ms for t, ms in encs if a_ns <= t <= b_ns]
+        self.encodes_in_window, self.encode_population = encode_population(encs, gaps, a_ns, b_ns,
+                                                                            self.encode_overflow)
         self.membership = {"rule": MEMBERSHIP_RULE, "buffered": len(items), "in_window": inside,
                            "excluded_before_window": before, "excluded_after_window": after,
                            "overflow_dropped": self.overflow}
@@ -336,21 +345,65 @@ class Collector:
             self.segments_last = ev["segments_total"]
 
 
+def encode_population(encs: list[tuple[int, int, float]], gaps: list[tuple[int, int]], a_ns: int, b_ns: int,
+                      overflow: int = 0) -> tuple[list[float], dict]:
+    """Phase 5A.2: the packet-encode population of the window [A, B], by the same membership rule as every other
+    observation (producer timestamp = encode completion), from the encodes read with their sequence numbers.
+
+    Encodes are recorded under the comms session lock in sequence order, so producer timestamps are non-decreasing in
+    sequence. An unread gap (lo..hi) therefore lies between the timestamps of its neighbours lo-1 and hi+1: wholly
+    inside the window (counted as in-window history loss), wholly outside (not part of the population) or straddling
+    a boundary (unattributable: the exact population is unknown and only bounds are reported)."""
+    t_of = {q: t for q, t, _ in encs}
+    in_win = [(q, t, ms) for q, t, ms in encs if a_ns <= t <= b_ns]
+    boundary_excluded = len(encs) - len(in_win)
+    merged: list[list[int]] = []
+    for lo, hi in sorted(gaps):  # adjacent gaps from consecutive reads form one unread range
+        if merged and lo <= merged[-1][1] + 1:
+            merged[-1][1] = max(merged[-1][1], hi)
+        else:
+            merged.append([lo, hi])
+    missed_in = missed_out = ambiguous = 0
+    for lo, hi in merged:
+        n = hi - lo + 1
+        t_prev = float("-inf") if lo <= 1 else t_of.get(lo - 1)
+        t_next = t_of.get(hi + 1)
+        if t_next is not None and t_next < a_ns or t_prev is not None and t_prev > b_ns:
+            missed_out += n
+        elif t_prev is not None and t_next is not None and t_prev >= a_ns and t_next <= b_ns:
+            missed_in += n
+        else:
+            ambiguous += n
+    exact = ambiguous == 0 and overflow == 0
+    observed = len(in_win)
+    offered = observed + missed_in
+    return [ms for _, _, ms in in_win], {
+        "offered": offered, "offered_exact": exact, "offered_upper_bound": offered + ambiguous + overflow,
+        "observed": observed, "boundary_excluded": boundary_excluded, "history_missed_in_window": missed_in,
+        "history_missed_outside_window": missed_out, "history_missed_unattributable": ambiguous,
+        "read_overflow": overflow}
+
+
 class EncodeDrain:
-    """Phase 5A.1: reads a comms session's bounded encode history by sequence number while the run is in progress,
-    so every encode passes through the statistics unless it left the history before it was read (``missed``)."""
+    """Phase 5A.1: reads a comms session's bounded encode history by sequence number while the run is in progress.
+    Phase 5A.2: returns (seq, t_ns, ms) and the sequence ranges that left the history before they were read; whether
+    those belong to the window is decided by ``encode_population`` (never by counters)."""
 
     def __init__(self, cs):
         self.cs, self.last_seq, self.missed = cs, 0, 0
 
-    def drain(self) -> list[tuple[int, float]]:
+    def drain(self) -> tuple[list[tuple[int, int, float]], list[tuple[int, int]]]:
         cs = self.cs
         with cs.lock:
             count = cs.encode_count
-            new = [(t, ms) for t, ms, q in cs.encode_ms if q > self.last_seq]
-        self.missed += (count - self.last_seq) - len(new)
+            new = [(q, t, ms) for t, ms, q in cs.encode_ms if q > self.last_seq]
+        gaps = []
+        first = new[0][0] if new else count + 1  # the history holds a contiguous suffix of the sequence
+        if first > self.last_seq + 1:
+            gaps.append((self.last_seq + 1, first - 1))
+            self.missed += first - 1 - self.last_seq
         self.last_seq = count
-        return new
+        return new, gaps
 
 
 # ------------------------------------------------------------------------------------------------ ordering / store
@@ -533,14 +586,47 @@ class ExperimentRunner:
             raise ExperimentBusy("a standalone comms session is running; stop it first")
 
     def cancel(self) -> dict:
+        """Clear the queued successors and cancel the ACTIVE run if its terminal outcome is not yet committed.
+
+        Decided under the runner lock, the same lock under which ``_commit_locked`` fixes a run's terminal outcome, so
+        exactly one of these holds: the cancellation is acknowledged (``cancelled_active``) and the stored outcome is
+        ``cancelled``, or the outcome was already committed and the response says so (``not_cancelled``)."""
         with self._lock:
             dropped = [eid for eid, _, _ in self._queue]
             self._queue.clear()
             a = self._active
-            if a is not None:
+            out = {"cancelled_active": None, "removed_from_queue": dropped}
+            if a is not None and not a["_committed"]:
                 a["_cancel"].set()  # this run's own cancellation: nothing can reset it
                 a["cancel_requested"] = True
-        return {"cancelled_active": a["id"] if a else None, "removed_from_queue": dropped}
+                a["_cancel_phase"] = a["phase"]
+                out["cancelled_active"] = a["id"]
+            elif a is not None:
+                out["not_cancelled"] = {"id": a["id"], "reason": "its terminal outcome was already committed "
+                                                                 f"({a['_outcome']}); only the queue was cleared"}
+        return out
+
+    def _commit_locked(self, result: dict) -> dict:
+        """Fix the active run's terminal outcome (caller holds ``_lock``). An acknowledged cancellation is never
+        overwritten: a run that would otherwise be stored as completed or incomplete is stored as ``cancelled``,
+        with its measurement kept."""
+        a = self._active
+        cancelled = a is not None and a["_cancel"].is_set()
+        prior = result.get("status")
+        if cancelled:
+            result["cancellation"] = {"acknowledged": True, "phase": a.get("_cancel_phase"),
+                                      "status_without_cancellation": prior}
+            if prior in ("completed", "incomplete"):
+                why = result.get("reason")
+                result["status"], result["complete"] = "cancelled", False
+                result["reason"] = (f"cancelled: acknowledged during {a.get('_cancel_phase')} before the terminal "
+                                    "outcome was committed; the measurement is kept"
+                                    + (f" (also: {why})" if why else ""))
+        if a is not None:
+            a["_committed"] = True
+            a["_outcome"] = result.get("status")
+            a["phase"] = "committed"
+        return result
 
     def shutdown(self, timeout_s: float = 30.0) -> None:
         with self._lock:
@@ -577,7 +663,8 @@ class ExperimentRunner:
                 self._active = {"id": eid, "name": spec.name, "phase": "preparing", "_phase_t0": time.monotonic(),
                                 "warmup_s": spec.warmup_s, "measure_s": spec.measure_s, "batch": batch,
                                 "measured_s": 0.0, "frames_measured": 0, "cancel_requested": False,
-                                "_cancel": threading.Event()}
+                                "_cancel": threading.Event(), "_committed": False, "_outcome": None,
+                                "_cancel_phase": None}
                 cancel = self._active["_cancel"]
                 owner = self._owner
             try:
@@ -585,6 +672,10 @@ class ExperimentRunner:
             except Exception as e:  # never lose a run silently
                 log.exception("experiment %s crashed", eid)
                 result = self._failure_record(eid, spec, batch, f"runner error: {type(e).__name__}: {e}")
+            self._hook("before_commit", eid)
+            with self._lock:  # terminal-result commitment: serialized with cancel()
+                result = self._commit_locked(result)
+            self._hook("after_commit", eid)
             try:
                 self.store.save(result)
             except OSError as e:
@@ -692,7 +783,7 @@ class ExperimentRunner:
                 elif s.state != "running":
                     status, reason = "failed", f"integrated session {s.state} during warm-up: {s.error}"
                 if drain is not None:
-                    col.add_encodes(drain.drain())
+                    col.add_encodes(*drain.drain())
                 # ---------------- measurement
                 if status == "completed":
                     self._phase("measuring")
@@ -730,7 +821,7 @@ class ExperimentRunner:
                             next_sample += spec.resource_sample_s
                         self._hook("measuring_tick", el)
                         if drain is not None:
-                            col.add_encodes(drain.drain())
+                            col.add_encodes(*drain.drain())
                         if cancel.wait(min(0.05, spec.resource_sample_s)):
                             status, reason = "cancelled", f"cancelled after {el:.2f} s of measurement"
                             break
@@ -752,7 +843,7 @@ class ExperimentRunner:
                     status = "failed"
                     reason = (reason + "; " if reason else "") + f"cleanup incomplete: {cleanup['error']}"
             if drain is not None:
-                col.add_encodes(drain.drain())  # producers stopped: the rest of the history
+                col.add_encodes(*drain.drain())  # producers stopped: the rest of the history
             self.bus.remove(col)
             self._hook("after_stop")
             self._phase("restoring")
@@ -889,22 +980,27 @@ class ExperimentRunner:
                 st["population"] = "all in-window observations" if not st["approximate"] else \
                     f"uniform reservoir sample of {st['count']} of {st['offered']} in-window observations"
                 stats[k] = st
-            enc = col.encodes_in_window
-            offered = dc.get("encode_count")
             rs = Reservoir("ms", seed=991)
-            for v in enc:
+            for v in col.encodes_in_window:
                 rs.add(v)
             pe = rs.summary()
-            observed = len(enc)
-            short = offered is not None and observed < offered
-            pe.update({"offered": offered, "observed": observed,
-                       "history_missed": drain.missed if drain is not None else None,
-                       "approximate": bool(pe["approximate"] or short)})
-            pe["population"] = ("all in-window encodes" if not pe["approximate"] else
-                                f"{pe['count']} retained of {offered} in-window encodes"
-                                + (f" ({offered - observed} left the bounded producer history unread)" if short
-                                   else "")
-                                + (" (uniform reservoir sample)" if rs.offered > pe["count"] else ""))
+            pop = dict(col.encode_population) if s.comms is not None else {
+                "offered": 0, "offered_exact": True, "offered_upper_bound": 0, "observed": 0}
+            sampled = rs.offered > pe["count"]
+            pe.update(pop)
+            pe["approximate"] = bool(sampled or pop["observed"] < pop["offered"] or not pop["offered_exact"])
+            parts = []
+            if pop.get("history_missed_in_window"):
+                parts.append(f"{pop['history_missed_in_window']} in-window encode(s) left the bounded producer "
+                             "history unread")
+            if not pop["offered_exact"]:
+                parts.append(f"population not exactly reconstructable: between {pop['offered']} and "
+                             f"{pop['offered_upper_bound']} in-window encodes (history loss across a window boundary)")
+            if sampled:
+                parts.append("uniform reservoir sample")
+            pe["population"] = (f"all {pop['offered']} in-window encodes" if not pe["approximate"] else
+                                f"{pe['count']} retained of {'at least ' if not pop['offered_exact'] else ''}"
+                                f"{pop['offered']} in-window encodes ({'; '.join(parts)})")
             stats["packet_encode"] = pe
             for k, st in stats.items():
                 st["status"] = self._stage_status(k, st, applied, motors)
