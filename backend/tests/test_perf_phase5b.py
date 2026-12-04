@@ -285,3 +285,11 @@ def test_constrained_results_in_the_laboratory_api(tmp_path):
         assert cl.get("/api/constrained/..%2Fx").status_code == 404
         assert cl.post("/api/containers/run", headers=hdr).status_code in (404, 405)  # no launch API exists
     e.shutdown()
+
+
+def test_emulation_flag_normalizes_architecture_names():
+    from medt_sim.perf.constrained import summarize
+    r = _record("x")
+    assert summarize(r)["emulated"] is False  # image amd64 on an x86_64 engine
+    r["container"]["image_architecture"] = "arm64"
+    assert summarize(r)["emulated"] is True

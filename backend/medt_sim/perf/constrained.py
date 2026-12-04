@@ -57,9 +57,7 @@ def summarize(rec: dict) -> dict:
            "memory_mib": prof.get("memory_mib"), "cpuset": prof.get("cpuset"),
            "limits_verified": _g(rec, "verification", "valid"),
            "architecture": _g(rec, "container", "image_architecture"),
-           "emulated": _g(rec, "container", "image_architecture") not in (None, _g(rec, "environment", "docker",
-                                                                                   "architecture"))
-           and _g(rec, "container", "image_architecture") is not None,
+           "emulated": _emulated(rec),
            "platform": _g(rec, "environment", "docker", "os"), "software_commit": rec.get("software_commit"),
            "image_id": (_g(rec, "container", "image_id") or "")[:19] or None,
            "flags": rec.get("resource_flags") or [],
@@ -112,6 +110,17 @@ def summarize(rec: dict) -> dict:
                        "cpu_equivalents", "nr_throttled", "throttled_s", "child_killed_by_sigkill",
                        "last_reported_mib", "memory_events_delta") if k in w})
     return row
+
+
+_ARCH = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}
+
+
+def _emulated(rec: dict) -> bool:
+    """Image architecture differs from the Docker engine's (names normalized: x86_64 = amd64, aarch64 = arm64)."""
+    img, eng = _g(rec, "container", "image_architecture"), _g(rec, "environment", "docker", "architecture")
+    if img is None or eng is None or rec.get("execution") == "local_desktop":
+        return False
+    return _ARCH.get(str(img).lower(), img) != _ARCH.get(str(eng).lower(), eng)
 
 
 def _input_label(inp) -> Optional[str]:
