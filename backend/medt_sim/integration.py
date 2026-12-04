@@ -167,6 +167,25 @@ class IntegrationStopIncomplete(RuntimeError):
     """Stop could not retire every owned resource; the integrated session stays current (retry Stop)."""
 
 
+def export_wire_states(result, profile: str, unavailable_policy: str) -> tuple[Optional[list], Optional[str]]:
+    """THE integrated export rule (shared by the coordinator and the Phase 5B embedded workload): a classification
+    result -> (wire states, None) if actionable, else (None, reason). experimental24 with ``no_command``: any
+    unavailable patch makes the batch not actionable (no partial batch, no implied off)."""
+    try:
+        if profile == "experimental24":
+            unavailable = [p for p in result.patches if not p.valid]
+            if unavailable and unavailable_policy == "no_command":
+                raise ValueError(
+                    f"{len(unavailable)} of {len(result.patches)} patch(es) unavailable (" + "; ".join(
+                        f"patch {p.patch_id}: {', '.join(p.unavailable_reasons)}" for p in unavailable[:4])
+                    + ("; …" if len(unavailable) > 4 else "") + "); integrated policy: unavailable patches "
+                    "produce no command (no partial batch, no implied off)")
+            return result.experimental_wire_states(), None
+        return result.legacy_wire_states(), None
+    except ValueError as e:
+        return None, str(e)
+
+
 def mapping_wire_states(m: ExperimentalMapping) -> set[int]:
     states = {e.wire_state for e in m.entries.values()}
     states |= {e.wire_state for e in (m.unavailable, m.unmapped) if e is not None}
@@ -675,20 +694,7 @@ class IntegrationCoordinator:
         states, reason = None, err
         if result is not None:
             t_export = time.perf_counter()  # Phase 5A: classification (incl. normalization) ends; export starts
-            unavailable = [p for p in result.patches if not p.valid]
-            try:
-                if s.profile == "experimental24":
-                    if unavailable and s.cfg.unavailable_policy == "no_command":
-                        raise ValueError(
-                            f"{len(unavailable)} of {len(result.patches)} patch(es) unavailable (" + "; ".join(
-                                f"patch {p.patch_id}: {', '.join(p.unavailable_reasons)}" for p in unavailable[:4])
-                            + ("; …" if len(unavailable) > 4 else "") + "); integrated policy: unavailable patches "
-                            "produce no command (no partial batch, no implied off)")
-                    states = result.experimental_wire_states()
-                else:
-                    states = result.legacy_wire_states()
-            except ValueError as e:
-                states, reason = None, str(e)
+            states, reason = export_wire_states(result, s.profile, s.cfg.unavailable_policy)
         t_end = time.perf_counter()
         dt_ms = (t_end - t0) * 1000
         with s.lock:

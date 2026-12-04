@@ -1,0 +1,646 @@
+"""Phase 5B: host-side container experiment controller (runs on the HOST, never inside the application container).
+
+Docker control stays outside the workload: containers are created, stopped and removed with the ``docker`` CLI, and
+external resource samples come from the Docker Engine API (``/containers/{id}/stats?one-shot=true``) over the local
+engine endpoint (Windows named pipe or Unix socket). The Docker socket is NEVER mounted into a container.
+
+Record layers (never interchangeable):
+  * requested profile     what the experiment asked for (``PROFILES`` or a validated custom profile);
+  * docker_configured     ``docker inspect`` HostConfig (what Docker was told);
+  * kernel_observed       the container's cgroup v2 files (what the kernel enforces), read once at start through
+                          ``docker exec cat`` and again by the workload itself at its start and end;
+  * verification          per-limit checks; any mismatch makes the run ``resource_limits_not_applied`` (refused).
+
+Resource measurements (cgroup v2, whole container): CPU time deltas (``cpu.stat usage_usec`` via the stats API),
+throttled periods/time, ``memory.current`` (includes page cache, see ``docs/container-profiles.md``), the
+``memory.stat`` breakdown (anon / file), ``memory.peak`` and ``memory.events`` (oom, oom_kill, max, high) as read by the
+workload inside, pids. Process-level figures (the workload's own RSS and CPU) are kept separately in the workload
+result. Whole-host / Docker VM figures are context only.
+"""
+from __future__ import annotations
+
+import datetime as _dt
+import json
+import os
+import platform
+import secrets
+import socket
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.request
+import uuid
+from collections import deque
+from pathlib import Path
+from typing import Optional
+
+import psutil
+
+from . import cgroup
+
+RECORD_SCHEMA = "medt-sim/container-experiment/1"
+IMAGE = os.environ.get("MEDT_SIM_IMAGE_TAG", "medt-sim:local")
+MAX_SAMPLES = 21_600  # 6 h at 1 Hz
+MiB = 1024 * 1024
+
+# Engineering experiment profiles. NOT measured hardware equivalence: a CPU quota on an x86-64 desktop does not
+# reproduce Cortex-A72 speed, and a memory limit is a ceiling, not the CM4 memory architecture.
+PROFILES: dict[str, dict] = {
+    "desktop": {"cpus": None, "memory_mib": None, "label": "Desktop baseline (no extra container limit; the "
+                                                          "Docker VM limits still apply)"},
+    "cm4_ceiling": {"cpus": 4.0, "memory_mib": 1024, "label": "CM4-inspired ceiling (4 CPU, 1024 MiB)"},
+    "cm4_budget": {"cpus": 4.0, "memory_mib": 768, "label": "CM4 application budget (4 CPU, 768 MiB)"},
+    "reduced": {"cpus": 2.0, "memory_mib": 512, "label": "Reduced-resource stress (2 CPU, 512 MiB)"},
+    "severe": {"cpus": 1.0, "memory_mib": 256, "label": "Severe stress (1 CPU, 256 MiB)"},
+}
+
+
+def resolve_profile(name: str, cpus: Optional[float] = None, memory_mib: Optional[int] = None,
+                    cpuset: Optional[str] = None, vm: Optional[dict] = None) -> dict:
+    """A named profile, or ``custom`` with validated values. Affinity (cpuset) is separate from the CPU quota."""
+    if name == "custom":
+        if cpus is None and memory_mib is None:
+            raise ValueError("custom profile needs --cpus and/or --memory-mib")
+        p = {"cpus": cpus, "memory_mib": memory_mib, "label": f"Custom ({cpus} CPU, {memory_mib} MiB)"}
+    elif name in PROFILES:
+        if cpus is not None or memory_mib is not None:
+            raise ValueError("--cpus/--memory-mib only with --profile custom")
+        p = dict(PROFILES[name])
+    else:
+        raise ValueError(f"unknown profile {name!r}; available {sorted(PROFILES)} or custom")
+    vm = vm or {}
+    if p["cpus"] is not None:
+        if not 0.1 <= p["cpus"] <= (vm.get("NCPU") or 1024):
+            raise ValueError(f"cpus {p['cpus']} outside 0.1..{vm.get('NCPU')} (Docker VM CPUs)")
+    if p["memory_mib"] is not None:
+        if not 64 <= p["memory_mib"] <= (vm.get("MemTotal") or 1 << 50) / MiB:
+            raise ValueError(f"memory {p['memory_mib']} MiB outside 64..Docker VM memory")
+    p.update(name=name, cpuset=cpuset, swap="disabled" if p["memory_mib"] is not None else "docker_default")
+    return p
+
+
+def run_flags(p: dict) -> list[str]:
+    f = []
+    if p["cpus"] is not None:
+        f += ["--cpus", f"{p['cpus']:g}"]
+    if p["memory_mib"] is not None:  # memory-swap == memory: swap disabled for the container
+        f += ["--memory", f"{p['memory_mib']}m", "--memory-swap", f"{p['memory_mib']}m"]
+    if p.get("cpuset"):
+        f += ["--cpuset-cpus", p["cpuset"]]
+    return f
+
+
+# ------------------------------------------------------------------------------------------------ engine API
+class DockerAPI:
+    """Minimal read-only Docker Engine API client (GET only) over the local endpoint of the current context."""
+
+    def __init__(self, endpoint: Optional[str] = None):
+        if endpoint is None:
+            r = subprocess.run(["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"],
+                               capture_output=True, text=True, timeout=20)
+            endpoint = r.stdout.strip() or ("npipe:////./pipe/docker_engine" if os.name == "nt"
+                                            else "unix:///var/run/docker.sock")
+        self.endpoint = endpoint
+
+    def _raw(self, req: bytes) -> bytes:
+        ep = self.endpoint
+        if ep.startswith("npipe://"):
+            f = open("//" + ep[len("npipe:////"):] if ep.startswith("npipe:////") else ep[len("npipe:"):],
+                     "r+b", buffering=0)
+            try:
+                f.write(req)
+                buf = b""
+                while (c := f.read(65536)):
+                    buf += c
+                return buf
+            finally:
+                f.close()
+        if ep.startswith("unix://"):
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.settimeout(30)
+            try:
+                s.connect(ep[len("unix://"):])
+                s.sendall(req)
+                buf = b""
+                while (c := s.recv(65536)):
+                    buf += c
+                return buf
+            finally:
+                s.close()
+        raise RuntimeError(f"unsupported Docker endpoint {ep!r}")
+
+    def get(self, path: str):
+        buf = self._raw(f"GET {path} HTTP/1.1\r\nHost: docker\r\nConnection: close\r\n\r\n".encode())
+        head, _, body = buf.partition(b"\r\n\r\n")
+        status = int(head.split(b" ", 2)[1])
+        if b"transfer-encoding: chunked" in head.lower():
+            out = b""
+            while body:
+                n, _, rest = body.partition(b"\r\n")
+                size = int(n.split(b";")[0], 16)
+                if size == 0:
+                    break
+                out += rest[:size]
+                body = rest[size + 2:]
+            body = out
+        if status >= 400:
+            raise RuntimeError(f"docker API {path}: HTTP {status}: {body[:200]!r}")
+        return json.loads(body) if body.strip() else None
+
+
+def docker(*args: str, timeout: float = 60, check: bool = True) -> subprocess.CompletedProcess:
+    env = {**os.environ, "MSYS_NO_PATHCONV": "1"}
+    r = subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout, env=env)
+    if check and r.returncode != 0:
+        raise RuntimeError(f"docker {' '.join(args[:3])} failed ({r.returncode}): {r.stderr.strip()[:400]}")
+    return r
+
+
+def environment(api: DockerAPI) -> dict:
+    info, ver = api.get("/info"), api.get("/version")
+    from ..telemetry import _cpu_name
+    vm = psutil.virtual_memory()
+    return {
+        "docker": {"server_version": ver.get("Version"), "api_version": ver.get("ApiVersion"),
+                   "os": info.get("OperatingSystem"), "kernel": info.get("KernelVersion"),
+                   "architecture": info.get("Architecture"), "cgroup_version": info.get("CgroupVersion"),
+                   "cgroup_driver": info.get("CgroupDriver"), "vm_cpus": info.get("NCPU"),
+                   "vm_memory_bytes": info.get("MemTotal"), "swap_limit_support": info.get("SwapLimit"),
+                   "memory_limit_support": info.get("MemoryLimit"), "cpu_cfs_quota_support": info.get("CPUCfsQuota"),
+                   "cpuset_support": info.get("CPUSet"), "pids_limit_support": info.get("PidsLimit"),
+                   "endpoint": api.endpoint, "backend": "WSL2" if "WSL2" in str(info.get("KernelVersion")) else None},
+        "host": {"platform": platform.platform(), "cpu": _cpu_name(), "logical_cpus": psutil.cpu_count(),
+                 "physical_cores": psutil.cpu_count(logical=False), "memory_bytes": vm.total,
+                 "memory_available_bytes_at_start": vm.available},
+        "note": "Desktop / Docker VM context. Not a Raspberry Pi CM4 and not a CM4 performance model.",
+    }
+
+
+# ------------------------------------------------------------------------------------------------ verification
+def verify(p: dict, inspect: dict, kernel: Optional[dict]) -> dict:
+    h = inspect["HostConfig"]
+    checks = []
+
+    def check(name, requested, docker_value, kernel_value, ok, note=None):
+        checks.append({"limit": name, "requested": requested, "docker_configured": docker_value,
+                       "kernel_observed": kernel_value, "ok": ok, **({"note": note} if note else {})})
+
+    lim = (kernel or {}).get("limits") or {}
+    cpu = lim.get("cpu")
+    if kernel is None:
+        check("kernel", None, None, None, False, "kernel cgroup files unavailable: limits not verified")
+    else:
+        if p["cpus"] is None:
+            check("cpu", None, h.get("NanoCpus") or None, cpu and cpu["cpu_equivalents"],
+                  bool(cpu) and cpu["quota_us"] is None and not h.get("NanoCpus"))
+        else:
+            eq = cpu and cpu["cpu_equivalents"]
+            check("cpu", p["cpus"], (h.get("NanoCpus") or 0) / 1e9, eq,
+                  bool(eq) and abs(eq - p["cpus"]) < 1e-3 and abs((h.get("NanoCpus") or 0) / 1e9 - p["cpus"]) < 1e-3)
+        mm = lim.get("memory_max_bytes")
+        if p["memory_mib"] is None:
+            check("memory", None, h.get("Memory") or None, mm, mm is None and not h.get("Memory"))
+            check("swap", "docker_default", h.get("MemorySwap"), lim.get("memory_swap_max_bytes"), True,
+                  "no memory limit: swap policy of the Docker VM applies")
+        else:
+            want = p["memory_mib"] * MiB
+            check("memory", want, h.get("Memory"), mm, mm == want and h.get("Memory") == want)
+            sw = lim.get("memory_swap_max_bytes")
+            check("swap", 0, (h.get("MemorySwap") or 0) - (h.get("Memory") or 0), sw, sw == 0,
+                  None if sw is not None else "memory.swap.max unavailable: swap not verified")
+        if p.get("cpuset"):
+            check("cpuset", p["cpuset"], h.get("CpusetCpus"), lim.get("cpuset_effective"),
+                  lim.get("cpuset_effective") == p["cpuset"] and h.get("CpusetCpus") == p["cpuset"])
+    return {"valid": all(c["ok"] for c in checks), "checks": checks,
+            "cpu_affinity_note": "a CPU quota limits CPU time, not which or how many cores run threads; "
+                                 "cpuset (affinity) is only applied when requested"}
+
+
+def read_kernel(cid: str) -> Optional[dict]:
+    files = ("cgroup.controllers",) + cgroup.LIMIT_FILES + ("memory.peak", "memory.events", "cpu.stat")
+    script = "; ".join(f"echo '@@{n}'; cat /sys/fs/cgroup/{n} 2>/dev/null" for n in files)
+    r = docker("exec", cid, "sh", "-c", script, timeout=20, check=False)
+    if r.returncode != 0 or "@@cpu.max" not in r.stdout:
+        return None
+    parts, cur = {}, None
+    for line in r.stdout.splitlines():
+        if line.startswith("@@"):
+            cur = line[2:]
+            parts[cur] = ""
+        elif cur:
+            parts[cur] += line + "\n"
+    out = cgroup.parse({k: (v if v.strip() else None) for k, v in parts.items()})
+    out["source"] = "docker exec cat /sys/fs/cgroup/* (container cgroup namespace)"
+    return out
+
+
+# ------------------------------------------------------------------------------------------------ monitoring
+def _ts(s: str) -> float:
+    """RFC 3339 with nanoseconds (Docker daemon clock) -> epoch seconds (microsecond resolution)."""
+    s = s.rstrip("Z")
+    if "." in s:
+        a, b = s.split(".", 1)
+        s = f"{a}.{(b + '000000')[:6]}"
+    return _dt.datetime.fromisoformat(s).replace(tzinfo=_dt.timezone.utc).timestamp()
+
+
+class Monitor(threading.Thread):
+    """External sampler: one stats request per interval; bounded; never inside the container."""
+
+    def __init__(self, api: DockerAPI, cid: str, interval_s: float = 1.0):
+        super().__init__(daemon=True, name="container-monitor")
+        self.api, self.cid, self.interval = api, cid, interval_s
+        self.samples: deque[dict] = deque(maxlen=MAX_SAMPLES)
+        self.dropped = 0
+        self.errors: list[str] = []
+        self.stop_evt = threading.Event()
+
+    def sample(self) -> Optional[dict]:
+        s = self.api.get(f"/containers/{self.cid}/stats?stream=false&one-shot=true")
+        if not s or not s.get("read") or s["read"].startswith("0001"):
+            return None
+        c, m = s["cpu_stats"], s.get("memory_stats") or {}
+        st = m.get("stats") or {}
+        th = c.get("throttling_data") or {}
+        return {"daemon_t": _ts(s["read"]), "host_wall": time.time(),
+                "cpu_total_ns": c["cpu_usage"]["total_usage"],
+                "cpu_user_ns": c["cpu_usage"].get("usage_in_usermode"),
+                "cpu_kernel_ns": c["cpu_usage"].get("usage_in_kernelmode"),
+                "periods": th.get("periods"), "throttled_periods": th.get("throttled_periods"),
+                "throttled_time_ns": th.get("throttled_time"),
+                "mem_current": m.get("usage"), "mem_limit": m.get("limit"), "anon": st.get("anon"),
+                "file": st.get("file"), "inactive_file": st.get("inactive_file"),
+                "kernel": (st.get("kernel_stack") or 0) + (st.get("slab") or 0),
+                "pids": (s.get("pids_stats") or {}).get("current")}
+
+    def run(self):
+        while not self.stop_evt.is_set():
+            t0 = time.monotonic()
+            try:
+                x = self.sample()
+                if x is not None:
+                    if len(self.samples) == self.samples.maxlen:
+                        self.dropped += 1
+                    self.samples.append(x)
+            except Exception as e:  # the container may have exited between checks
+                if len(self.errors) < 20:
+                    self.errors.append(f"{type(e).__name__}: {str(e)[:160]}")
+            self.stop_evt.wait(max(0.0, self.interval - (time.monotonic() - t0)))
+
+
+def summarize(samples: list[dict], cpus: Optional[float], t0: Optional[float] = None, t1: Optional[float] = None,
+              key: str = "daemon_t") -> Optional[dict]:
+    """Delta-based summary over the samples whose ``key`` time lies in [t0, t1] (all when None)."""
+    xs = [s for s in samples if (t0 is None or s[key] >= t0) and (t1 is None or s[key] <= t1)]
+    if len(xs) < 2:
+        return {"samples": len(xs), "note": "fewer than two samples in the interval: no rates"}
+    a, b = xs[0], xs[-1]
+    el = b["daemon_t"] - a["daemon_t"]
+    cpu_s = (b["cpu_total_ns"] - a["cpu_total_ns"]) / 1e9
+    eq = cpu_s / el if el > 0 else None
+    out = {"samples": len(xs), "elapsed_s": round(el, 3), "clock": "Docker daemon (stats 'read' timestamps)",
+           "cpu_s": round(cpu_s, 3), "cpu_equivalents": round(eq, 3) if eq is not None else None,
+           "cpu_fraction_of_quota": round(eq / cpus, 4) if (eq is not None and cpus) else None}
+    if a.get("periods") is not None and b.get("periods") is not None:
+        dp = b["periods"] - a["periods"]
+        dt = b["throttled_periods"] - a["throttled_periods"]
+        out.update(periods=dp, throttled_periods=dt, throttled_fraction=round(dt / dp, 4) if dp else None,
+                   throttled_time_s=round((b["throttled_time_ns"] - a["throttled_time_ns"]) / 1e9, 3))
+    mem = [s["mem_current"] for s in xs if s.get("mem_current") is not None]
+    anon = [s["anon"] for s in xs if s.get("anon") is not None]
+    if mem:
+        out.update(memory_current_max_mib=round(max(mem) / MiB, 2), memory_current_mean_mib=round(sum(mem) / len(mem) / MiB, 2))
+    if anon:
+        out["anon_max_mib"] = round(max(anon) / MiB, 2)
+    pids = [s["pids"] for s in xs if s.get("pids") is not None]
+    if pids:
+        out["pids_max"] = max(pids)
+    return out
+
+
+def phase_times(cid: str) -> dict:
+    """MEDT_PHASE markers from ``docker logs -t`` (daemon clock)."""
+    r = docker("logs", "-t", cid, timeout=30, check=False)
+    out = {}
+    for line in (r.stdout + "\n" + r.stderr).splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and parts[1] == "MEDT_PHASE":
+            try:
+                out.setdefault(parts[2], _ts(parts[0]))
+            except ValueError:
+                pass
+    return out
+
+
+def log_tail(cid: str, n: int = 40) -> list[str]:
+    r = docker("logs", "--tail", str(n), cid, timeout=30, check=False)
+    return [ln[:300] for ln in (r.stdout + r.stderr).splitlines()[-n:]]
+
+
+def oom_events(api: DockerAPI, cid: str, since: float, until: float) -> int:
+    f = json.dumps({"container": [cid], "event": ["oom"]})
+    try:
+        raw = api._raw(f"GET /events?since={int(since)}&until={int(until) + 1}&filters={urllib.request.quote(f)} "
+                       f"HTTP/1.1\r\nHost: docker\r\nConnection: close\r\n\r\n".encode())
+    except Exception:
+        return -1
+    return raw.count(b'"oom"')
+
+
+# ------------------------------------------------------------------------------------------------ outcome
+def classify(*, state: dict, result: Optional[dict], requested_stop: Optional[str], kernel_end: Optional[dict],
+             oom_event_count: int) -> tuple[str, Optional[str], dict]:
+    """Outcome from corroborated evidence.
+
+    * The workload's own result decides first: a workload that wrote a completed result and exited 0 is
+      ``completed`` even if another process in the container was OOM-killed (Docker's ``OOMKilled`` is a
+      container-level flag in cgroup v2); the kill is kept as evidence and a resource flag.
+    * ``oom_killed`` only when the workload did NOT produce a result AND the exit is SIGKILL (137) AND an OOM kill is
+      corroborated (Docker OOMKilled or an ``oom`` event). An exit code alone is never called OOM.
+    * Controller-requested stops are ``cancelled`` (user) or ``incomplete`` (deadline); a failed workload is never
+      ``completed``.
+    """
+    ev = (kernel_end or {}).get("counters", {}).get("memory_events") or {}
+    code = state.get("ExitCode")
+    oom_corroborated = bool(state.get("OOMKilled")) or (oom_event_count or 0) > 0
+    evidence = {"exit_code": code, "docker_oom_killed": state.get("OOMKilled"),
+                "docker_oom_events": oom_event_count, "memory_events_end": ev or None, "error": state.get("Error") or None,
+                "requested_stop": requested_stop, "oom_corroborated": oom_corroborated}
+    if result is not None:
+        st = result.get("status")
+        if requested_stop == "cancel":
+            return ("cancelled" if st in ("cancelled", "completed") else st or "failed"),                 result.get("reason") or "cancelled by the controller", evidence
+        if requested_stop == "timeout":
+            return "incomplete", "controller deadline reached; workload stopped", evidence
+        if st == "completed" and code == 0:
+            note = ("completed; a process inside the container was OOM-killed (see evidence)"
+                    if oom_corroborated or ev.get("oom_kill") else None)
+            return "completed", note, evidence
+        return (st if st in ("failed", "incomplete", "cancelled") else "failed"), result.get("reason") or             f"workload exit {code}", evidence
+    if requested_stop == "cancel":
+        return "cancelled", "cancelled by the controller before the workload wrote a result", evidence
+    if code == 137 and oom_corroborated:
+        return "oom_killed", (f"workload OOM-killed before writing a result (exit 137, Docker OOMKilled="
+                              f"{state.get('OOMKilled')}, oom events={oom_event_count})"), evidence
+    if requested_stop == "timeout":
+        return "incomplete", "controller deadline reached before the workload wrote a result", evidence
+    if code == 137:
+        return "unexpected_exit", "killed (SIGKILL, exit 137) without OOM evidence and without a result", evidence
+    return "unexpected_exit", f"container exited with code {code} without a workload result", evidence
+
+
+# ------------------------------------------------------------------------------------------------ runner
+class ContainerRun:
+    """One constrained container experiment. Bounded: a deadline, then ``docker stop``, then ``docker rm -f``."""
+
+    def __init__(self, *, workload: str, profile: dict, out_root: Path, name: str, spec: dict,
+                 media_dir: Optional[Path] = None, image: str = IMAGE, interval_s: float = 1.0,
+                 deadline_s: float = 1200.0, platform_: Optional[str] = None, api: Optional[DockerAPI] = None):
+        assert workload in ("embedded_workload", "complete_simulator", "limit_check")
+        self.workload, self.profile, self.name, self.spec = workload, profile, name, spec
+        self.image, self.interval, self.deadline_s, self.platform = image, interval_s, deadline_s, platform_
+        self.media_dir = media_dir
+        self.api = api or DockerAPI()
+        self.id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+        self.dir = Path(out_root) / self.id
+        self.cancel_evt = threading.Event()
+        self.cid: Optional[str] = None
+
+    def _base_flags(self) -> list[str]:
+        f = ["--name", f"medt-exp-{self.id}", "--label", f"medt-sim.experiment={self.id}",
+             "--read-only", "--tmpfs", "/tmp:size=64m", "--cap-drop", "ALL",
+             "--security-opt", "no-new-privileges:true", "--pids-limit", "512", "--init",
+             "-v", f"{self.dir.resolve()}:/data/out"]
+        if self.media_dir is not None:
+            f += ["-v", f"{Path(self.media_dir).resolve()}:/data/media:ro"]
+        if self.platform:
+            f += ["--platform", self.platform]
+        return f + run_flags(self.profile)
+
+    def start(self) -> list[str]:
+        self.dir.mkdir(parents=True, exist_ok=False)
+        os.chmod(self.dir, 0o777)  # the container's non-root user writes results here (local, gitignored)
+        if self.workload == "embedded_workload":
+            (self.dir / "spec.json").write_text(json.dumps(self.spec, indent=1), encoding="utf-8")
+            cmd = ["--network", "none", self.image, "python", "-m", "medt_sim.perf.embedded",
+                   "--spec", "/data/out/spec.json", "--out", "/data/out/result.json"]
+        elif self.workload == "limit_check":
+            cmd = ["--network", "none", self.image, "python", "-m", "medt_sim.perf.limitcheck",
+                   *self.spec["args"], "--out", "/data/out/result.json"]
+        else:
+            self.token = secrets.token_urlsafe(24)
+            self.port = self.spec.get("port", 18765)
+            (self.dir / "sim").mkdir()
+            os.chmod(self.dir / "sim", 0o777)
+            cmd = ["-p", f"127.0.0.1:{self.port}:8765", "-e", f"MEDT_SIM_TOKEN={self.token}",
+                   "-e", f"MEDT_SIM_DEV_ORIGINS=http://127.0.0.1:{self.port},http://localhost:{self.port}",
+                   "-e", "MEDT_SIM_RESULTS_DIR=/data/out/sim", self.image]
+        return ["run", "-d", *self._base_flags(), *cmd]
+
+    # ------------------------------------------------------------------ simulator (Mode A) helpers
+    def _http(self, method: str, path: str, body: Optional[dict] = None, timeout: float = 10.0):
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", method=method,
+                                     data=json.dumps(body).encode() if body is not None else None,
+                                     headers={"X-MEDT-Token": self.token, "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read())
+
+    def _drive_simulator(self, t_end: float) -> tuple[Optional[dict], dict]:
+        win: dict = {}
+        while time.monotonic() < t_end:
+            try:
+                if self._http("GET", "/api/health").get("ok"):
+                    break
+            except (urllib.error.URLError, ConnectionError, OSError):
+                pass
+            time.sleep(0.25)
+        else:
+            raise TimeoutError("simulator did not become healthy")
+        eid = self._http("POST", "/api/experiments/run", {"runs": [self.spec["run"]]})["queued"][0]
+        while time.monotonic() < t_end and not self.cancel_evt.is_set():
+            a = self._http("GET", "/api/experiments")["active"]
+            ph = a["phase"] if a else None
+            now = time.time()
+            if ph == "measuring" and "measure_start_host" not in win:
+                win["measure_start_host"] = now
+            if ph != "measuring" and "measure_start_host" in win and "measure_end_host" not in win:
+                win["measure_end_host"] = now
+            if a is None or a.get("id") != eid:
+                try:
+                    res = self._http("GET", f"/api/experiments/{eid}")
+                    if res.get("status"):
+                        return res, win
+                except urllib.error.HTTPError:
+                    pass
+            time.sleep(0.1)
+        if self.cancel_evt.is_set():
+            try:
+                self._http("POST", "/api/experiments/cancel")
+            except Exception:
+                pass
+        return None, win
+
+    # ------------------------------------------------------------------ main
+    def run(self) -> dict:
+        api = self.api
+        rec: dict = {"schema": RECORD_SCHEMA, "id": self.id, "name": self.name, "workload": self.workload,
+                     "requested_profile": self.profile, "image": self.image, "spec": self.spec,
+                     "created_wall": time.time(), "software_commit": _git_commit()}
+        rec["environment"] = environment(api)
+        args = self.start()
+        rec["docker_run_args"] = [a if not a.startswith("MEDT_SIM_TOKEN=") else "MEDT_SIM_TOKEN=<redacted>"
+                                  for a in args]
+        t_start = time.time()
+        requested_stop = None
+        mon = None
+        result = None
+        sim_window: dict = {}
+        try:
+            self.cid = docker(*args, timeout=120).stdout.strip()
+            mon = Monitor(api, self.cid, self.interval)
+            mon.start()
+            kernel = read_kernel(self.cid)
+            insp = api.get(f"/containers/{self.cid}/json")
+            rec["container"] = {"id": self.cid, "image_id": insp["Image"], "platform": insp.get("Platform"),
+                                "image_architecture": api.get(f"/images/{insp['Image']}/json").get("Architecture"),
+                                "privileged": insp["HostConfig"].get("Privileged"),
+                                "cap_drop": insp["HostConfig"].get("CapDrop"),
+                                "readonly_rootfs": insp["HostConfig"].get("ReadonlyRootfs"),
+                                "network_mode": insp["HostConfig"].get("NetworkMode"),
+                                "port_bindings": insp["HostConfig"].get("PortBindings"),
+                                "mounts": [{"destination": m.get("Destination"), "rw": m.get("RW")}
+                                           for m in insp.get("Mounts", [])],
+                                "docker_socket_mounted": any("docker.sock" in str(m.get("Source"))
+                                                             for m in insp.get("Mounts", []))}
+            h = insp["HostConfig"]
+            rec["docker_configured"] = {k: h.get(k) for k in ("NanoCpus", "CpuQuota", "CpuPeriod", "CpusetCpus",
+                                                               "Memory", "MemorySwap", "MemoryReservation",
+                                                               "PidsLimit", "OomKillDisable")}
+            rec["kernel_observed_start"] = kernel
+            ver = verify(self.profile, insp, kernel)
+            if kernel is None:  # exited before exec: fall back to the workload's own reading after exit
+                ver["deferred"] = True
+            rec["verification"] = ver
+            if not ver["valid"] and not ver.get("deferred"):
+                requested_stop = "limits_not_applied"
+                docker("stop", "-t", "5", self.cid, timeout=60, check=False)
+            else:
+                t_end = time.monotonic() + self.deadline_s
+                if self.workload == "complete_simulator":
+                    try:
+                        result, sim_window = self._drive_simulator(t_end)
+                        if result is None:
+                            requested_stop = "cancel" if self.cancel_evt.is_set() else "timeout"
+                        rec["kernel_observed_end"] = read_kernel(self.cid)  # memory.peak / events before Stop
+                    finally:
+                        docker("stop", "-t", "20", self.cid, timeout=90, check=False)
+                else:
+                    while True:
+                        st = api.get(f"/containers/{self.cid}/json")["State"]
+                        if not st.get("Running"):
+                            break
+                        if self.cancel_evt.is_set() and requested_stop is None:
+                            requested_stop = "cancel"
+                            docker("stop", "-t", "20", self.cid, timeout=90, check=False)
+                        elif time.monotonic() > t_end and requested_stop is None:
+                            requested_stop = "timeout"
+                            docker("stop", "-t", "20", self.cid, timeout=90, check=False)
+                        time.sleep(0.25)
+        except Exception as e:
+            rec["controller_error"] = f"{type(e).__name__}: {str(e)[:400]}"
+        finally:
+            if mon is not None:
+                mon.stop_evt.set()
+                mon.join(5)
+            if self.cid:
+                try:
+                    docker("stop", "-t", "20", self.cid, timeout=90, check=False)
+                    insp = api.get(f"/containers/{self.cid}/json")
+                    rec["termination"] = {k: insp["State"].get(k) for k in ("Status", "ExitCode", "OOMKilled",
+                                                                            "Error", "StartedAt", "FinishedAt")}
+                    rec["phases_daemon_t"] = phase_times(self.cid)
+                    rec["log_tail"] = log_tail(self.cid)
+                    rec["oom_events"] = oom_events(api, self.cid, t_start - 5, time.time())
+                finally:
+                    rm = docker("rm", "-f", self.cid, timeout=60, check=False)
+                    gone = docker("ps", "-a", "-q", "--filter", f"id={self.cid}", check=False).stdout.strip() == ""
+                    rec["cleanup"] = {"removed": rm.returncode == 0 and gone}
+        # workload result (written by the container, if it got that far)
+        if self.workload == "complete_simulator":
+            result_path = None
+        else:
+            result_path = self.dir / "result.json"
+        if result_path is not None and result_path.is_file():
+            try:
+                result = json.loads(result_path.read_text(encoding="utf-8"))
+            except ValueError as e:
+                rec["result_error"] = f"unreadable workload result: {e}"
+        rec["workload_result"] = result
+        kernel_end = rec.get("kernel_observed_end") if self.workload == "complete_simulator" else             ((result or {}).get("cgroup_end") if result else None)
+        if rec.get("verification", {}).get("deferred") and result:
+            rec["verification"] = verify(self.profile, {"HostConfig": rec["docker_configured"] or {}},
+                                         result.get("cgroup_start"))
+            rec["verification"]["source"] = "workload's own cgroup reading at its start (container exited first)"
+        samples = list(mon.samples) if mon else []
+        cpus = self.profile.get("cpus")
+        ph = rec.get("phases_daemon_t") or {}
+        rec["resources"] = {
+            "sampling": {"interval_s": self.interval, "samples": len(samples), "dropped": mon.dropped if mon else 0,
+                         "errors": mon.errors if mon else [], "source": "Docker Engine API stats (one-shot), "
+                         "outside the container"},
+            "lifetime": summarize(samples, cpus),
+            "measurement_window": (summarize(samples, cpus, ph.get("measure_start"), ph.get("measure_end"))
+                                   if "measure_start" in ph and "measure_end" in ph else
+                                   summarize(samples, cpus, sim_window.get("measure_start_host"),
+                                             sim_window.get("measure_end_host"), key="host_wall")
+                                   if sim_window.get("measure_end_host") else None),
+            "window_alignment": ("workload MEDT_PHASE markers (docker logs -t, daemon clock)" if "measure_start" in ph
+                                 else "host polling of the experiment phase (±0.1 s + sample interval)"
+                                 if sim_window.get("measure_end_host") else None),
+            "kernel_end": kernel_end,
+            "memory_peak_mib_kernel": round(kernel_end["counters"]["memory_peak_bytes"] / MiB, 2)
+            if kernel_end and kernel_end["counters"].get("memory_peak_bytes") else None,
+            "samples": samples[-MAX_SAMPLES:],
+        }
+        if requested_stop == "limits_not_applied":
+            status, reason, evidence = "resource_limits_not_applied", "requested limits not enforced: " + "; ".join(
+                f"{c['limit']}: requested {c['requested']}, kernel {c['kernel_observed']}"
+                for c in rec["verification"]["checks"] if not c["ok"]), {}
+        elif rec.get("controller_error") and result is None and not rec.get("termination"):
+            status, reason, evidence = "failed", rec["controller_error"], {}
+        else:
+            status, reason, evidence = classify(state=rec.get("termination") or {}, result=result,
+                                                requested_stop=requested_stop, kernel_end=kernel_end,
+                                                oom_event_count=rec.get("oom_events", 0))
+            if self.workload == "complete_simulator" and result is not None and requested_stop is None:
+                status = result.get("status", "failed")  # lab status; the container is stopped by the controller
+                reason = result.get("reason")
+        w = rec["resources"]["measurement_window"] or {}
+        flags = []
+        if w.get("throttled_periods"):
+            flags.append("cpu_throttled")
+        mev = ((kernel_end or {}).get("counters") or {}).get("memory_events") or {}
+        if mev.get("max") or mev.get("high"):
+            flags.append("memory_pressure")
+        if mev.get("oom_kill") or status == "oom_killed":
+            flags.append("oom_kill")
+        if not rec.get("verification", {}).get("valid"):
+            flags.append("limits_unverified")
+        rec.update(status=status, reason=reason, termination_evidence=evidence, resource_flags=flags,
+                   finished_wall=time.time())
+        tmp = self.dir / "record.tmp"
+        tmp.write_text(json.dumps(rec, indent=1, default=str), encoding="utf-8")
+        os.replace(tmp, self.dir / "record.json")
+        return rec
+
+
+def _git_commit() -> Optional[str]:
+    try:
+        r = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=10,
+                           cwd=Path(__file__).resolve().parents[3])
+        dirty = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], capture_output=True,
+                               text=True, timeout=10, cwd=Path(__file__).resolve().parents[3]).stdout.strip()
+        return r.stdout.strip() + ("-dirty" if dirty else "") if r.returncode == 0 else None
+    except Exception:
+        return None

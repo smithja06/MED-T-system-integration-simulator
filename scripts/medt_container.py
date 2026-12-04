@@ -1,0 +1,114 @@
+"""Phase 5B host-side launcher for constrained container experiments (fixed profiles; no general Docker API).
+
+Run on the HOST (Windows or Linux) with the Docker CLI available. Never mounts the Docker socket into a container.
+
+    python scripts/medt_container.py env
+    python scripts/medt_container.py verify --profile severe            # CPU throttling + memory-limit demonstration
+    python scripts/medt_container.py embedded --profile cm4_budget --mode throughput --measure-frames 600
+    python scripts/medt_container.py embedded --profile reduced --mode realtime --measure-s 20 --process-width 640
+    python scripts/medt_container.py simulator --profile cm4_ceiling --measure-s 20      # Mode A (complete simulator)
+    python scripts/medt_container.py embedded --profile custom --cpus 3 --memory-mib 600 --name trial
+
+Results: results/constrained/<id>/record.json (gitignored). Load them in the Performance Laboratory
+("Constrained runs"). Exit code 0 when the experiment record was written (whatever the experiment outcome).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import signal
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "backend"))
+
+from medt_sim.perf import container as C  # noqa: E402
+from medt_sim.perf.embedded import EmbeddedSpec  # noqa: E402
+
+OUT = ROOT / "results" / "constrained"
+
+
+def _profile(a, api):
+    vm = api.get("/info")
+    return C.resolve_profile(a.profile, a.cpus, a.memory_mib, a.cpuset, vm)
+
+
+def _run(r: C.ContainerRun) -> dict:
+    def on_int(*_):
+        print("[controller] cancelling (docker stop) ...", file=sys.stderr)
+        r.cancel_evt.set()
+    signal.signal(signal.SIGINT, on_int)
+    rec = r.run()
+    v = rec.get("verification") or {}
+    w = (rec.get("resources") or {}).get("measurement_window") or {}
+    print(json.dumps({"id": rec["id"], "status": rec["status"], "reason": rec["reason"],
+                      "limits_verified": v.get("valid"), "flags": rec["resource_flags"],
+                      "window": {k: w.get(k) for k in ("cpu_equivalents", "cpu_fraction_of_quota", "throttled_fraction",
+                                                       "memory_current_max_mib", "anon_max_mib")},
+                      "memory_peak_mib_kernel": rec["resources"]["memory_peak_mib_kernel"],
+                      "cleanup": rec.get("cleanup"), "record": str(r.dir / "record.json")}, indent=1))
+    return rec
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="medt_container", description=__doc__.split("\n\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("env")
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--profile", default="desktop", help=f"{sorted(C.PROFILES)} or custom")
+    common.add_argument("--cpus", type=float)
+    common.add_argument("--memory-mib", type=int)
+    common.add_argument("--cpuset", help="optional CPU affinity (distinct from the CPU quota)")
+    common.add_argument("--image", default=C.IMAGE)
+    common.add_argument("--platform", help="e.g. linux/arm64 (emulated on x86-64 hosts)")
+    common.add_argument("--name", default=None)
+    common.add_argument("--interval", type=float, default=1.0, help="external sampling interval (s)")
+    common.add_argument("--deadline-s", type=float, default=1200.0)
+    common.add_argument("--media-dir", default=str(ROOT / "media"))
+    v = sub.add_parser("verify", parents=[common])
+    v.add_argument("--which", choices=["cpu", "memory", "both"], default="both")
+    e = sub.add_parser("embedded", parents=[common])
+    for k, f in EmbeddedSpec.model_fields.items():
+        if k != "name":  # the spec's receiver "profile" is --receiver-profile (--profile is the RESOURCE profile)
+            opt = "--receiver-profile" if k == "profile" else "--" + k.replace("_", "-")
+            e.add_argument(opt, dest="spec_" + k, default=None)
+    s = sub.add_parser("simulator", parents=[common])
+    s.add_argument("--run", default="{}", help="Performance Laboratory run spec (JSON) for /api/experiments/run")
+    s.add_argument("--measure-s", type=float, default=20.0)
+    s.add_argument("--warmup-s", type=float, default=3.0)
+    s.add_argument("--port", type=int, default=18765)
+    a = ap.parse_args(argv)
+    api = C.DockerAPI()
+    if a.cmd == "env":
+        print(json.dumps(C.environment(api), indent=1))
+        return 0
+    prof = _profile(a, api)
+    media = Path(a.media_dir) if Path(a.media_dir).is_dir() else None
+    kw = dict(profile=prof, out_root=OUT, media_dir=media, image=a.image, interval_s=a.interval,
+              deadline_s=a.deadline_s, platform_=a.platform, api=api)
+    if a.cmd == "verify":
+        checks = ["cpu", "memory"] if a.which == "both" else [a.which]
+        for ch in checks:
+            args = (["cpu", "--workers", str(max(2, int((prof["cpus"] or 2) * 2))), "--seconds", "6"] if ch == "cpu"
+                    else ["memory", "--step-mib", "16", "--max-mib", str(min(4096, 2 * (prof["memory_mib"] or 512)))])
+            _run(C.ContainerRun(workload="limit_check", name=a.name or f"verify-{ch}-{a.profile}",
+                                spec={"args": args}, **{**kw, "interval_s": min(a.interval, 0.25)}))
+        return 0
+    if a.cmd == "embedded":
+        d = {"name": a.name or f"embedded-{a.profile}"}
+        for k in EmbeddedSpec.model_fields:
+            val = getattr(a, "spec_" + k, None)
+            if val is not None:
+                d[k] = json.loads(val) if val[:1] in "0123456789-[{" or val in ("true", "false", "null") else val
+        spec = EmbeddedSpec.model_validate(d).model_dump()
+        _run(C.ContainerRun(workload="embedded_workload", name=spec["name"], spec=spec, **kw))
+        return 0
+    run = {"name": a.name or f"simulator-{a.profile}", "warmup_s": a.warmup_s, "measure_s": a.measure_s,
+           **json.loads(a.run)}
+    _run(C.ContainerRun(workload="complete_simulator", name=run["name"], spec={"run": run, "port": a.port}, **kw))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
