@@ -194,6 +194,8 @@ export interface IntegratedMessage {
   applications?: Application[];
   skipped_applications?: Application[];
   counts?: Record<string, number>;
+  /** Phase 4B.1 (TD-15): false once receiver-applied events were lost between coordinator polls. */
+  trajectory?: { complete: boolean; lost_events: number; note: string | null };
   metrics?: { classification_hz: number | null; classify_ms_mean: number | null; motor_t_us: number };
   motors?: { t_us: number; channels: MotorChannel[]; params: IntegrationConfig["motor"]; trace: [number, number[]][]; note: string } | null;
   comms?: IntegratedComms | null;

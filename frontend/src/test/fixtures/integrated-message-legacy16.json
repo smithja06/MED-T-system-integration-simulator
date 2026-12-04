@@ -1,6 +1,6 @@
 {
  "type": "integrated",
- "epoch_wall_time": 1796366439.7560644,
+ "epoch_wall_time": 1796395190.2522857,
  "requested_config": {
   "revision": 1,
   "profile": "legacy16",
@@ -92,7 +92,7 @@
  "state": "running",
  "error": null,
  "session": {
-  "id": "47f4337bea974e3287a9f5f12c517750",
+  "id": "694c7de16b514559bd3aaf4f0d023941",
   "profile": "legacy16",
   "rows": 4,
   "cols": 4,
@@ -158,20 +158,20 @@
   "legacy_mapping_id": "77d6c30f6a2d3bd3",
   "legacy_mapping_name": "example_legacy_table",
   "legacy_mapping_label": "EXPERIMENTAL EXAMPLE - legacy 16-patch firmware states, not a team-approved mapping",
-  "vision_session_id": "7d0f1b4eefee4d21936a89f2550275fe",
+  "vision_session_id": "eb9de81b87c944fca570600618100c21",
   "vision_sessions": [
-   "7d0f1b4eefee4d21936a89f2550275fe"
+   "eb9de81b87c944fca570600618100c21"
   ],
   "vision_state": "running",
-  "comms_session_id": "e721df7e209f4b61b75b3d6a2b7d9c42",
-  "started_wall": 1796366439.7567255
+  "comms_session_id": "6556c99761fc44868dde9e666d137628",
+  "started_wall": 1796395190.2531884
  },
  "classification": {
-  "result_seq": 45,
+  "result_seq": 46,
   "provenance": {
-   "integrated_session_id": "47f4337bea974e3287a9f5f12c517750",
-   "result_seq": 45,
-   "vision_session_id": "7d0f1b4eefee4d21936a89f2550275fe",
+   "integrated_session_id": "694c7de16b514559bd3aaf4f0d023941",
+   "result_seq": 46,
+   "vision_session_id": "eb9de81b87c944fca570600618100c21",
    "frame_id": 45,
    "config_revision": 2,
    "continuity_generation": 0,
@@ -468,35 +468,35 @@
   ],
   "grid_rows": 4,
   "grid_cols": 4,
-  "classify_ms": 1.088,
-  "classified_wall": 1796366441.2907617,
-  "capture_to_classified_ms": 14.81
+  "classify_ms": 1.163,
+  "classified_wall": 1796395191.7744179,
+  "capture_to_classified_ms": 15.69
  },
- "last_actionable_seq": 45,
+ "last_actionable_seq": 46,
  "decisions": [
+  {
+   "result_seq": 46,
+   "actionable": true,
+   "reason": null,
+   "classify_ms": 1.163,
+   "frame_id": 45,
+   "vision_session_id": "eb9de81b87c944fca570600618100c21"
+  },
   {
    "result_seq": 45,
    "actionable": true,
    "reason": null,
-   "classify_ms": 1.088,
-   "frame_id": 45,
-   "vision_session_id": "7d0f1b4eefee4d21936a89f2550275fe"
+   "classify_ms": 1.789,
+   "frame_id": 44,
+   "vision_session_id": "eb9de81b87c944fca570600618100c21"
   },
   {
    "result_seq": 44,
    "actionable": true,
    "reason": null,
-   "classify_ms": 0.977,
-   "frame_id": 44,
-   "vision_session_id": "7d0f1b4eefee4d21936a89f2550275fe"
-  },
-  {
-   "result_seq": 43,
-   "actionable": true,
-   "reason": null,
-   "classify_ms": 1.319,
+   "classify_ms": 1.693,
    "frame_id": 43,
-   "vision_session_id": "7d0f1b4eefee4d21936a89f2550275fe"
+   "vision_session_id": "eb9de81b87c944fca570600618100c21"
   }
  ],
  "applications": [
@@ -523,9 +523,9 @@
     8,
     8
    ],
-   "result_seq": 43,
+   "result_seq": 44,
    "frame_id": 43,
-   "vision_session_id": "7d0f1b4eefee4d21936a89f2550275fe",
+   "vision_session_id": "eb9de81b87c944fca570600618100c21",
    "basis": "firmware_observed",
    "frame_provenance": "single"
   },
@@ -552,9 +552,9 @@
     8,
     8
    ],
-   "result_seq": 42,
+   "result_seq": 43,
    "frame_id": 42,
-   "vision_session_id": "7d0f1b4eefee4d21936a89f2550275fe",
+   "vision_session_id": "eb9de81b87c944fca570600618100c21",
    "basis": "firmware_observed",
    "frame_provenance": "single"
   },
@@ -582,17 +582,17 @@
     8
    ],
    "result_seq": 41,
-   "frame_id": 41,
-   "vision_session_id": "7d0f1b4eefee4d21936a89f2550275fe",
+   "frame_id": 40,
+   "vision_session_id": "eb9de81b87c944fca570600618100c21",
    "basis": "firmware_observed",
    "frame_provenance": "single"
   }
  ],
  "skipped_applications": [],
  "counts": {
-  "frames_classified": 45,
+  "frames_classified": 46,
   "actionable": 45,
-  "not_actionable": 0,
+  "not_actionable": 1,
   "classification_failed": 0,
   "superseded_unsent": 15,
   "frames_skipped": 0,
@@ -602,14 +602,19 @@
   "applications_skipped": 0,
   "rx_events_lost": 0
  },
+ "trajectory": {
+  "complete": true,
+  "lost_events": 0,
+  "note": null
+ },
  "metrics": {
-  "classification_hz": 29.82,
-  "classify_ms_mean": 1.27,
+  "classification_hz": 30.54,
+  "classify_ms_mean": 1.269,
   "motor_t_us": 1500000
  },
  "motors": null,
  "comms": {
-  "session_id": "e721df7e209f4b61b75b3d6a2b7d9c42",
+  "session_id": "6556c99761fc44868dde9e666d137628",
   "state": "running",
   "error": null,
   "vt_us": 1500000,
@@ -682,7 +687,7 @@
      8,
      8
     ],
-    "result_seq": 43,
+    "result_seq": 44,
     "frame_id": 43,
     "vt_enqueue_us": 1450000,
     "vt_delivered_us": 1451303,
@@ -734,7 +739,7 @@
      8,
      8
     ],
-    "result_seq": 42,
+    "result_seq": 43,
     "frame_id": 42,
     "vt_enqueue_us": 1400000,
     "vt_delivered_us": 1401303,
@@ -787,7 +792,7 @@
      8
     ],
     "result_seq": 41,
-    "frame_id": 41,
+    "frame_id": 40,
     "vt_enqueue_us": 1350000,
     "vt_delivered_us": 1351303,
     "vt_applied_us": 1400000,
@@ -838,7 +843,7 @@
      8,
      8
     ],
-    "result_seq": 39,
+    "result_seq": 40,
     "frame_id": 39,
     "vt_enqueue_us": 1300000,
     "vt_delivered_us": 1301303,
@@ -1040,5 +1045,5 @@
   },
   "output_authority": "current"
  },
- "seq": 1
+ "seq": 18
 }

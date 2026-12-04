@@ -208,6 +208,8 @@ export function IntegratedWorkspace({ stream, live, liveSynced, decoder = defaul
         <section className="panel" data-testid="int-tactile">
           <h2>Tactile output <span className="muted small">{s?.profile === "legacy16" ? "native firmware LEDs (observed)" : "modeled ERM array (receiver-authorized)"}</span>
             <span className={`pill ${comms?.output_authority === "current" || motors ? "" : "warn"}`} data-testid="int-authority">{s?.profile === "legacy16" ? (comms?.output_authority ?? "no session") : comms ? (comms.state === "running" ? "receiver-authorized" : `receiver ${comms.state}`) : "no session"}</span></h2>
+          {current && m.trajectory && !m.trajectory.complete &&
+            <div className="banner warn" data-testid="int-trajectory-incomplete">Incomplete trajectory: {m.trajectory.lost_events} receiver-applied event(s) lost between polls. The output below is missing those commands; nothing was substituted for them.</div>}
           {motors ? (
             <>
               <div className="state-grid motor-grid" style={{ gridTemplateColumns: `repeat(${cols}, 1fr)` }} data-testid="int-motor-grid">

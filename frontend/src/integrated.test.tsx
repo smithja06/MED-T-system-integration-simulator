@@ -1,5 +1,5 @@
 /** Phase 4B integrated workspace tests (jsdom). Fixtures are REAL backend output (src/test/fixtures/integrated-*.json). */
-import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetToken } from "./api/client";
 import type { IntegratedMessage } from "./contracts/integrated";
@@ -13,7 +13,7 @@ const leg = legFixture as unknown as IntegratedMessage;
 
 // Key-set contract check: the hand-written TS interfaces must name exactly what the backend sends.
 const MESSAGE_KEYS = ["type", "seq", "epoch_wall_time", "requested_config", "options", "native", "current", "state", "error",
-  "session", "classification", "last_actionable_seq", "decisions", "applications", "skipped_applications", "counts", "metrics",
+  "session", "classification", "last_actionable_seq", "decisions", "applications", "skipped_applications", "counts", "trajectory", "metrics",
   "motors", "comms"];
 const SESSION_KEYS = ["id", "profile", "rows", "cols", "config", "normalization", "classifier_id", "classifier_strategy",
   "normalization_id", "mapping_id", "mapping_name", "mapping_label", "legacy_mapping_id", "legacy_mapping_name",
@@ -113,6 +113,14 @@ describe("IntegratedWorkspace", () => {
     const p = exp.classification!.patches![17];
     expect(screen.getByTestId("pi-category").textContent).toBe(p.category ?? "—");
     expect(screen.getByTestId("pi-received").textContent).toContain(String(exp.applications![0].states[17]));
+  });
+
+  it("receiver-event loss is shown as an incomplete trajectory (TD-15)", () => {
+    view(exp);
+    expect(screen.queryByTestId("int-trajectory-incomplete")).toBeNull();
+    cleanup();
+    view({ ...exp, trajectory: { complete: false, lost_events: 5, note: "lost" } });
+    expect(screen.getByTestId("int-trajectory-incomplete").textContent).toContain("5 receiver-applied event(s) lost");
   });
 
   it("a non-actionable result explains why no command is sent", () => {

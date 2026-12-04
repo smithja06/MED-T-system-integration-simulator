@@ -1,6 +1,6 @@
 {
  "type": "integrated",
- "epoch_wall_time": 1796366438.141407,
+ "epoch_wall_time": 1796395188.6616175,
  "requested_config": {
   "revision": 1,
   "profile": "experimental24",
@@ -92,7 +92,7 @@
  "state": "running",
  "error": null,
  "session": {
-  "id": "18adcb2320bc4cf19484420da0c4fd98",
+  "id": "bce21322b9ca4f82a70f307b53549eab",
   "profile": "experimental24",
   "rows": 6,
   "cols": 4,
@@ -158,20 +158,20 @@
   "legacy_mapping_id": null,
   "legacy_mapping_name": null,
   "legacy_mapping_label": null,
-  "vision_session_id": "6aeb12d00ca34035a56f5daf5ad4dd8f",
+  "vision_session_id": "f1e1b5b0203849c78fd31897cc52d376",
   "vision_sessions": [
-   "6aeb12d00ca34035a56f5daf5ad4dd8f"
+   "f1e1b5b0203849c78fd31897cc52d376"
   ],
   "vision_state": "running",
-  "comms_session_id": "6c8eeb77e95f4a5889f86684ca74e77c",
-  "started_wall": 1796366438.142484
+  "comms_session_id": "6f2d29513893450c9c56573ccc2e81f3",
+  "started_wall": 1796395188.6629288
  },
  "classification": {
   "result_seq": 45,
   "provenance": {
-   "integrated_session_id": "18adcb2320bc4cf19484420da0c4fd98",
+   "integrated_session_id": "bce21322b9ca4f82a70f307b53549eab",
    "result_seq": 45,
-   "vision_session_id": "6aeb12d00ca34035a56f5daf5ad4dd8f",
+   "vision_session_id": "f1e1b5b0203849c78fd31897cc52d376",
    "frame_id": 44,
    "config_revision": 2,
    "continuity_generation": 0,
@@ -748,9 +748,9 @@
   ],
   "grid_rows": 6,
   "grid_cols": 4,
-  "classify_ms": 5.451,
-  "classified_wall": 1796366439.7185836,
-  "capture_to_classified_ms": 20.05
+  "classify_ms": 6.349,
+  "classified_wall": 1796395190.22761,
+  "capture_to_classified_ms": 21.28
  },
  "last_actionable_seq": 45,
  "decisions": [
@@ -758,32 +758,32 @@
    "result_seq": 45,
    "actionable": true,
    "reason": null,
-   "classify_ms": 5.451,
+   "classify_ms": 6.349,
    "frame_id": 44,
-   "vision_session_id": "6aeb12d00ca34035a56f5daf5ad4dd8f"
+   "vision_session_id": "f1e1b5b0203849c78fd31897cc52d376"
   },
   {
    "result_seq": 44,
    "actionable": true,
    "reason": null,
-   "classify_ms": 4.628,
+   "classify_ms": 6.054,
    "frame_id": 43,
-   "vision_session_id": "6aeb12d00ca34035a56f5daf5ad4dd8f"
+   "vision_session_id": "f1e1b5b0203849c78fd31897cc52d376"
   },
   {
    "result_seq": 43,
    "actionable": true,
    "reason": null,
-   "classify_ms": 5.549,
+   "classify_ms": 4.607,
    "frame_id": 42,
-   "vision_session_id": "6aeb12d00ca34035a56f5daf5ad4dd8f"
+   "vision_session_id": "f1e1b5b0203849c78fd31897cc52d376"
   }
  ],
  "applications": [
   {
-   "index": 26,
-   "packet_seq": 26,
-   "wire_frame_id": 26,
+   "index": 27,
+   "packet_seq": 27,
+   "wire_frame_id": 27,
    "vt_applied_us": 1451649.3055555555,
    "states": [
     6,
@@ -813,15 +813,15 @@
    ],
    "result_seq": 44,
    "frame_id": 43,
-   "vision_session_id": "6aeb12d00ca34035a56f5daf5ad4dd8f",
+   "vision_session_id": "f1e1b5b0203849c78fd31897cc52d376",
    "basis": "receiver",
    "frame_provenance": "single",
    "vt_motor_us": 1451650
   },
   {
-   "index": 25,
-   "packet_seq": 25,
-   "wire_frame_id": 25,
+   "index": 26,
+   "packet_seq": 26,
+   "wire_frame_id": 26,
    "vt_applied_us": 1401649.3055555555,
    "states": [
     6,
@@ -851,15 +851,15 @@
    ],
    "result_seq": 42,
    "frame_id": 41,
-   "vision_session_id": "6aeb12d00ca34035a56f5daf5ad4dd8f",
+   "vision_session_id": "f1e1b5b0203849c78fd31897cc52d376",
    "basis": "receiver",
    "frame_provenance": "single",
    "vt_motor_us": 1401650
   },
   {
-   "index": 24,
-   "packet_seq": 24,
-   "wire_frame_id": 24,
+   "index": 25,
+   "packet_seq": 25,
+   "wire_frame_id": 25,
    "vt_applied_us": 1351649.3055555555,
    "states": [
     6,
@@ -889,7 +889,7 @@
    ],
    "result_seq": 41,
    "frame_id": 40,
-   "vision_session_id": "6aeb12d00ca34035a56f5daf5ad4dd8f",
+   "vision_session_id": "f1e1b5b0203849c78fd31897cc52d376",
    "basis": "receiver",
    "frame_provenance": "single",
    "vt_motor_us": 1351650
@@ -901,17 +901,22 @@
   "actionable": 44,
   "not_actionable": 1,
   "classification_failed": 0,
-  "superseded_unsent": 16,
+  "superseded_unsent": 15,
   "frames_skipped": 0,
-  "sent": 27,
-  "no_new_command_ticks": 3,
-  "motor_applications": 27,
+  "sent": 29,
+  "no_new_command_ticks": 2,
+  "motor_applications": 28,
   "applications_skipped": 0,
   "rx_events_lost": 0
  },
+ "trajectory": {
+  "complete": true,
+  "lost_events": 0,
+  "note": null
+ },
  "metrics": {
-  "classification_hz": 30.15,
-  "classify_ms_mean": 5.479,
+  "classification_hz": 29.93,
+  "classify_ms_mean": 5.018,
   "motor_t_us": 1500000
  },
  "motors": {
@@ -925,9 +930,9 @@
     "off_ms": 60,
     "active": true,
     "expired": false,
-    "gate_on": true,
-    "speed_norm": 0.1085,
-    "omega_rpm": 976.7,
+    "gate_on": false,
+    "speed_norm": 0.1394,
+    "omega_rpm": 1254.3,
     "command_t_us": 1451650
    },
    {
@@ -938,9 +943,9 @@
     "off_ms": 60,
     "active": true,
     "expired": false,
-    "gate_on": true,
-    "speed_norm": 0.1085,
-    "omega_rpm": 976.7,
+    "gate_on": false,
+    "speed_norm": 0.1394,
+    "omega_rpm": 1254.3,
     "command_t_us": 1451650
    },
    {
@@ -951,9 +956,9 @@
     "off_ms": 60,
     "active": true,
     "expired": false,
-    "gate_on": true,
-    "speed_norm": 0.1085,
-    "omega_rpm": 976.7,
+    "gate_on": false,
+    "speed_norm": 0.1394,
+    "omega_rpm": 1254.3,
     "command_t_us": 1451650
    },
    {
@@ -964,9 +969,9 @@
     "off_ms": 60,
     "active": true,
     "expired": false,
-    "gate_on": true,
-    "speed_norm": 0.1085,
-    "omega_rpm": 976.7,
+    "gate_on": false,
+    "speed_norm": 0.1394,
+    "omega_rpm": 1254.3,
     "command_t_us": 1451650
    },
    {
@@ -977,9 +982,9 @@
     "off_ms": 60,
     "active": true,
     "expired": false,
-    "gate_on": true,
-    "speed_norm": 0.1085,
-    "omega_rpm": 976.7,
+    "gate_on": false,
+    "speed_norm": 0.1394,
+    "omega_rpm": 1254.3,
     "command_t_us": 1451650
    },
    {
@@ -990,9 +995,9 @@
     "off_ms": 60,
     "active": true,
     "expired": false,
-    "gate_on": true,
-    "speed_norm": 0.1085,
-    "omega_rpm": 976.7,
+    "gate_on": false,
+    "speed_norm": 0.1394,
+    "omega_rpm": 1254.3,
     "command_t_us": 1451650
    },
    {
@@ -1003,9 +1008,9 @@
     "off_ms": 60,
     "active": true,
     "expired": false,
-    "gate_on": true,
-    "speed_norm": 0.1085,
-    "omega_rpm": 976.7,
+    "gate_on": false,
+    "speed_norm": 0.1394,
+    "omega_rpm": 1254.3,
     "command_t_us": 1451650
    },
    {
@@ -1016,9 +1021,9 @@
     "off_ms": 60,
     "active": true,
     "expired": false,
-    "gate_on": true,
-    "speed_norm": 0.1085,
-    "omega_rpm": 976.7,
+    "gate_on": false,
+    "speed_norm": 0.1394,
+    "omega_rpm": 1254.3,
     "command_t_us": 1451650
    },
    {
@@ -1029,9 +1034,9 @@
     "off_ms": 60,
     "active": true,
     "expired": false,
-    "gate_on": true,
-    "speed_norm": 0.1085,
-    "omega_rpm": 976.7,
+    "gate_on": false,
+    "speed_norm": 0.1394,
+    "omega_rpm": 1254.3,
     "command_t_us": 1451650
    },
    {
@@ -1042,9 +1047,9 @@
     "off_ms": 60,
     "active": true,
     "expired": false,
-    "gate_on": true,
-    "speed_norm": 0.1085,
-    "omega_rpm": 976.7,
+    "gate_on": false,
+    "speed_norm": 0.1394,
+    "omega_rpm": 1254.3,
     "command_t_us": 1451650
    },
    {
@@ -1055,9 +1060,9 @@
     "off_ms": 60,
     "active": true,
     "expired": false,
-    "gate_on": true,
-    "speed_norm": 0.1085,
-    "omega_rpm": 976.7,
+    "gate_on": false,
+    "speed_norm": 0.1394,
+    "omega_rpm": 1254.3,
     "command_t_us": 1451650
    },
    {
@@ -1068,9 +1073,9 @@
     "off_ms": 60,
     "active": true,
     "expired": false,
-    "gate_on": true,
-    "speed_norm": 0.1085,
-    "omega_rpm": 976.7,
+    "gate_on": false,
+    "speed_norm": 0.1394,
+    "omega_rpm": 1254.3,
     "command_t_us": 1451650
    },
    {
@@ -1081,9 +1086,9 @@
     "off_ms": 60,
     "active": true,
     "expired": false,
-    "gate_on": true,
-    "speed_norm": 0.1085,
-    "omega_rpm": 976.7,
+    "gate_on": false,
+    "speed_norm": 0.1394,
+    "omega_rpm": 1254.3,
     "command_t_us": 1451650
    },
    {
@@ -1094,9 +1099,9 @@
     "off_ms": 60,
     "active": true,
     "expired": false,
-    "gate_on": true,
-    "speed_norm": 0.1085,
-    "omega_rpm": 976.7,
+    "gate_on": false,
+    "speed_norm": 0.1394,
+    "omega_rpm": 1254.3,
     "command_t_us": 1451650
    },
    {
@@ -1107,9 +1112,9 @@
     "off_ms": 60,
     "active": true,
     "expired": false,
-    "gate_on": true,
-    "speed_norm": 0.1085,
-    "omega_rpm": 976.7,
+    "gate_on": false,
+    "speed_norm": 0.1394,
+    "omega_rpm": 1254.3,
     "command_t_us": 1451650
    },
    {
@@ -1120,9 +1125,9 @@
     "off_ms": 60,
     "active": true,
     "expired": false,
-    "gate_on": true,
-    "speed_norm": 0.1085,
-    "omega_rpm": 976.7,
+    "gate_on": false,
+    "speed_norm": 0.1394,
+    "omega_rpm": 1254.3,
     "command_t_us": 1451650
    },
    {
@@ -1133,9 +1138,9 @@
     "off_ms": 60,
     "active": true,
     "expired": false,
-    "gate_on": true,
-    "speed_norm": 0.1085,
-    "omega_rpm": 976.7,
+    "gate_on": false,
+    "speed_norm": 0.1394,
+    "omega_rpm": 1254.3,
     "command_t_us": 1451650
    },
    {
@@ -1146,9 +1151,9 @@
     "off_ms": 60,
     "active": true,
     "expired": false,
-    "gate_on": true,
-    "speed_norm": 0.1085,
-    "omega_rpm": 976.7,
+    "gate_on": false,
+    "speed_norm": 0.1394,
+    "omega_rpm": 1254.3,
     "command_t_us": 1451650
    },
    {
@@ -1159,9 +1164,9 @@
     "off_ms": 60,
     "active": true,
     "expired": false,
-    "gate_on": true,
-    "speed_norm": 0.1085,
-    "omega_rpm": 976.7,
+    "gate_on": false,
+    "speed_norm": 0.1394,
+    "omega_rpm": 1254.3,
     "command_t_us": 1451650
    },
    {
@@ -1172,9 +1177,9 @@
     "off_ms": 60,
     "active": true,
     "expired": false,
-    "gate_on": true,
-    "speed_norm": 0.1085,
-    "omega_rpm": 976.7,
+    "gate_on": false,
+    "speed_norm": 0.1394,
+    "omega_rpm": 1254.3,
     "command_t_us": 1451650
    },
    {
@@ -1185,9 +1190,9 @@
     "off_ms": 60,
     "active": true,
     "expired": false,
-    "gate_on": true,
-    "speed_norm": 0.1085,
-    "omega_rpm": 976.7,
+    "gate_on": false,
+    "speed_norm": 0.1394,
+    "omega_rpm": 1254.3,
     "command_t_us": 1451650
    },
    {
@@ -1198,9 +1203,9 @@
     "off_ms": 60,
     "active": true,
     "expired": false,
-    "gate_on": true,
-    "speed_norm": 0.1085,
-    "omega_rpm": 976.7,
+    "gate_on": false,
+    "speed_norm": 0.1394,
+    "omega_rpm": 1254.3,
     "command_t_us": 1451650
    },
    {
@@ -1211,9 +1216,9 @@
     "off_ms": 60,
     "active": true,
     "expired": false,
-    "gate_on": true,
-    "speed_norm": 0.1085,
-    "omega_rpm": 976.7,
+    "gate_on": false,
+    "speed_norm": 0.1394,
+    "omega_rpm": 1254.3,
     "command_t_us": 1451650
    },
    {
@@ -1224,9 +1229,9 @@
     "off_ms": 60,
     "active": true,
     "expired": false,
-    "gate_on": true,
-    "speed_norm": 0.1085,
-    "omega_rpm": 976.7,
+    "gate_on": false,
+    "speed_norm": 0.1394,
+    "omega_rpm": 1254.3,
     "command_t_us": 1451650
    }
   ],
@@ -1239,6 +1244,64 @@
   "trace": [
    [
     1351650,
+    [
+     0.1602,
+     0.1602,
+     0.1602,
+     0.1602,
+     0.1602,
+     0.1602,
+     0.1602,
+     0.1602,
+     0.1602,
+     0.1602,
+     0.1602,
+     0.1602,
+     0.1602,
+     0.1602,
+     0.1602,
+     0.1602,
+     0.1602,
+     0.1602,
+     0.1602,
+     0.1602,
+     0.1602,
+     0.1602,
+     0.1602,
+     0.1602
+    ]
+   ],
+   [
+    1400000,
+    [
+     0.1141,
+     0.1141,
+     0.1141,
+     0.1141,
+     0.1141,
+     0.1141,
+     0.1141,
+     0.1141,
+     0.1141,
+     0.1141,
+     0.1141,
+     0.1141,
+     0.1141,
+     0.1141,
+     0.1141,
+     0.1141,
+     0.1141,
+     0.1141,
+     0.1141,
+     0.1141,
+     0.1141,
+     0.1141,
+     0.1141,
+     0.1141
+    ]
+   ],
+   [
+    1401650,
     [
      0.1122,
      0.1122,
@@ -1267,7 +1330,7 @@
     ]
    ],
    [
-    1400000,
+    1450000,
     [
      0.1387,
      0.1387,
@@ -1296,7 +1359,7 @@
     ]
    ],
    [
-    1401650,
+    1451650,
     [
      0.1407,
      0.1407,
@@ -1325,7 +1388,7 @@
     ]
    ],
    [
-    1450000,
+    1500000,
     [
      0.1394,
      0.1394,
@@ -1352,91 +1415,33 @@
      0.1394,
      0.1394
     ]
-   ],
-   [
-    1451650,
-    [
-     0.1371,
-     0.1371,
-     0.1371,
-     0.1371,
-     0.1371,
-     0.1371,
-     0.1371,
-     0.1371,
-     0.1371,
-     0.1371,
-     0.1371,
-     0.1371,
-     0.1371,
-     0.1371,
-     0.1371,
-     0.1371,
-     0.1371,
-     0.1371,
-     0.1371,
-     0.1371,
-     0.1371,
-     0.1371,
-     0.1371,
-     0.1371
-    ]
-   ],
-   [
-    1500000,
-    [
-     0.1085,
-     0.1085,
-     0.1085,
-     0.1085,
-     0.1085,
-     0.1085,
-     0.1085,
-     0.1085,
-     0.1085,
-     0.1085,
-     0.1085,
-     0.1085,
-     0.1085,
-     0.1085,
-     0.1085,
-     0.1085,
-     0.1085,
-     0.1085,
-     0.1085,
-     0.1085,
-     0.1085,
-     0.1085,
-     0.1085,
-     0.1085
-    ]
    ]
   ],
   "note": "Modeled response from illustrative parameters; not measured motor behaviour."
  },
  "comms": {
-  "session_id": "6c8eeb77e95f4a5889f86684ca74e77c",
+  "session_id": "6f2d29513893450c9c56573ccc2e81f3",
   "state": "running",
   "error": null,
-  "vt_us": 1500000,
-  "settled_us": 1500000,
+  "vt_us": 1550000,
+  "settled_us": 1550000,
   "counts": {
-   "generated": 27,
-   "enqueued": 27,
+   "generated": 29,
+   "enqueued": 29,
    "dropped": 0,
    "overflow": 0,
-   "bytes_enqueued": 513,
-   "delivered": 27,
-   "bytes_delivered": 513,
-   "accepted": 27,
+   "bytes_enqueued": 551,
+   "delivered": 29,
+   "bytes_delivered": 551,
+   "accepted": 29,
    "rejected": 0,
    "incomplete": 0,
-   "applied": 27,
+   "applied": 29,
    "not_observed": 0,
    "failed": 0,
    "abandoned": 0,
    "unresolved": 0,
-   "no_command": 3
+   "no_command": 2
   },
   "uart": {
    "baud": 115200,
@@ -1462,14 +1467,82 @@
    8,
    15
   ],
-  "no_command_reason": "no new classification result since result 31 (vision paused, slower than the send rate, or ended)",
+  "no_command_reason": "result 1 is not actionable: 24 of 24 patch(es) unavailable (patch 0: no_flow_history: no_previous_frame, combined classifier needs both edge density and motion; patch 1: no_flow_history: no_previous_frame, combined classifier needs both edge density and motion; patch 2: no_flow_history: no_previous_frame, combined classifier needs both edge density and motion; patch 3: no_flow_history: no_previous_frame, combined classifier needs both edge density and motion; \u2026); integrated policy: unavailable patches produce no command (no partial batch, no implied off)",
   "fifo_bytes": 0,
   "in_flight": 0,
   "native_failed": null,
   "packets": [
    {
-    "packet_seq": 26,
-    "wire_frame_id": 26,
+    "packet_seq": 28,
+    "wire_frame_id": 28,
+    "states": [
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6
+    ],
+    "result_seq": 45,
+    "frame_id": 44,
+    "vt_enqueue_us": 1500000,
+    "vt_delivered_us": 1501650,
+    "vt_applied_us": 1501649.3055555555,
+    "stage": "applied",
+    "result": "accepted",
+    "reason": null,
+    "reason_basis": "receiver",
+    "fault": null,
+    "wire_bytes": 19,
+    "decoded_states": [
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6
+    ],
+    "frame_provenance": "single"
+   },
+   {
+    "packet_seq": 27,
+    "wire_frame_id": 27,
     "states": [
      6,
      6,
@@ -1536,8 +1609,8 @@
     "frame_provenance": "single"
    },
    {
-    "packet_seq": 25,
-    "wire_frame_id": 25,
+    "packet_seq": 26,
+    "wire_frame_id": 26,
     "states": [
      6,
      6,
@@ -1604,8 +1677,8 @@
     "frame_provenance": "single"
    },
    {
-    "packet_seq": 24,
-    "wire_frame_id": 24,
+    "packet_seq": 25,
+    "wire_frame_id": 25,
     "states": [
      6,
      6,
@@ -1670,79 +1743,11 @@
      6
     ],
     "frame_provenance": "single"
-   },
-   {
-    "packet_seq": 23,
-    "wire_frame_id": 23,
-    "states": [
-     6,
-     6,
-     6,
-     6,
-     6,
-     6,
-     6,
-     6,
-     6,
-     6,
-     6,
-     6,
-     6,
-     6,
-     6,
-     6,
-     6,
-     6,
-     6,
-     6,
-     6,
-     6,
-     6,
-     6
-    ],
-    "result_seq": 39,
-    "frame_id": 38,
-    "vt_enqueue_us": 1300000,
-    "vt_delivered_us": 1301650,
-    "vt_applied_us": 1301649.3055555555,
-    "stage": "applied",
-    "result": "accepted",
-    "reason": null,
-    "reason_basis": "receiver",
-    "fault": null,
-    "wire_bytes": 19,
-    "decoded_states": [
-     6,
-     6,
-     6,
-     6,
-     6,
-     6,
-     6,
-     6,
-     6,
-     6,
-     6,
-     6,
-     6,
-     6,
-     6,
-     6,
-     6,
-     6,
-     6,
-     6,
-     6,
-     6,
-     6,
-     6
-    ],
-    "frame_provenance": "single"
    }
   ],
   "output": {
-   "vt_us": 1500000,
-   "last_applied_seq": 26,
+   "vt_us": 1550000,
+   "last_applied_seq": 28,
    "states": [
     6,
     6,
@@ -1771,7 +1776,7 @@
    ],
    "rows": 6,
    "cols": 4,
-   "applied_frames": 27,
+   "applied_frames": 29,
    "intensity_percent": [
     100,
     100,
@@ -1828,5 +1833,5 @@
   },
   "output_authority": "current"
  },
- "seq": 1
+ "seq": 18
 }
