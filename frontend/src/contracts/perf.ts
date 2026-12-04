@@ -5,6 +5,8 @@ export interface Summary {
   unit: string; count: number; min: number | null; max: number | null; mean: number | null;
   p50: number | null; p95: number | null; p99: number | null; std: number | null;
   offered?: number; approximate?: boolean;
+  /** Phase 5A.1 (experiment results): measured | disabled | not_applicable | not_observed */
+  status?: "measured" | "disabled" | "not_applicable" | "not_observed"; population?: string;
 }
 
 export interface SeriesPoint {
@@ -29,6 +31,8 @@ export interface PerfLive {
   classification: Record<"classify" | "export" | "classification_total", StatSummary>;
   virtual: Record<"virtual_transport" | "virtual_receiver" | "virtual_enqueue_to_applied", StatSummary>;
   motors: Record<"motor_apply" | "motor_advance", StatSummary>;
+  /** Phase 5A.1: classification, virtual and motor rolling statistics belong to ONE integrated session */
+  rolling_session?: { integrated_session: string | null; current: boolean; note: string | null };
   integrated: { state: string; counts: Record<string, number>; trajectory_complete: boolean } | null;
   comms: { state: string; counts: Record<string, number>; fifo_bytes: number | null; fifo_capacity: number | null;
     in_flight: number | null; packet_encode: Summary } | null;
@@ -49,7 +53,7 @@ export interface ExperimentSpec {
 }
 
 export interface ActiveExperiment {
-  id: string; name: string; phase: "preparing" | "warmup" | "measuring" | "stopping"; phase_elapsed_s: number;
+  id: string; name: string; phase: "preparing" | "warmup" | "measuring" | "stopping" | "restoring"; phase_elapsed_s: number;
   warmup_s: number; measure_s: number; measured_s: number; frames_measured: number; batch: string;
 }
 
@@ -60,11 +64,13 @@ export interface ExperimentRow {
   instrumentation: string; elapsed_s: number | null; processing_fps: number | null; apply_hz: number | null;
   processing_total_mean_ms: number | null; processing_total_p95_ms: number | null;
   cpu_backend_pct_one_cpu: number | null; rss_peak_mb: number | null;
+  /** Phase 5A.1: chronological key (backend order); history arrives newest first */
+  order_key?: number[];
 }
 
 export interface ExperimentsStatus {
   active: ActiveExperiment | null; queue: { id: string; name: string; warmup_s: number; measure_s: number }[];
-  planned_remaining_s_upper: number; max_queue: number; results_dir_name: string; defaults: ExperimentSpec;
+  owner?: string | null; planned_remaining_s_upper: number; max_queue: number; results_dir_name: string; defaults: ExperimentSpec;
   options: { strategies: string[]; profiles: string[]; truncate_limit: number }; history: ExperimentRow[];
 }
 

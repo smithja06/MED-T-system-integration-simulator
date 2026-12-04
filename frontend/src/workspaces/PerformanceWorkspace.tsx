@@ -30,12 +30,13 @@ function usePoll<T>(fn: () => Promise<T>, periodMs: number): [T | null, string |
 
 // ---------------------------------------------------------------------------------------------- A live cards
 function Card({ label, value, unit, kind, title, testid }:
-  { label: string; value: string; unit?: string; kind: "rolling" | "cumulative" | "sample"; title?: string; testid?: string }) {
+  { label: string; value: string; unit?: string; kind: "rolling" | "cumulative" | "sample" | "historical"; title?: string; testid?: string }) {
   return (
     <div className="metric" title={title} data-testid={testid}>
       <span className={`mv ${value === NA ? "na" : ""}`}>{value}{value !== NA && unit ? <span className="unit"> {unit}</span> : null}</span>
       <span className="ml">{label}</span>
-      <span className="ml kind">{kind === "rolling" ? "rolling" : kind === "cumulative" ? "cumulative (session)" : "latest sample"}</span>
+      <span className="ml kind">{kind === "rolling" ? "rolling" : kind === "cumulative" ? "cumulative (session)"
+        : kind === "historical" ? "historical (previous session)" : "latest sample"}</span>
     </div>
   );
 }
@@ -47,6 +48,7 @@ function LiveCards({ live }: { live: PerfLive }) {
   const last = live.series[live.series.length - 1];
   const res = live.resources;
   const cc = live.comms?.counts;
+  const hist = !!live.rolling_session && !live.rolling_session.current;  // 5A.1: never shown as current work
   return (
     <div className="metrics" data-testid="perf-cards">
       <Card label="capture" value={fresh ? f(tp!.capture_fps) : NA} unit="fps" kind="rolling" testid="card-capture" />
@@ -62,7 +64,8 @@ function LiveCards({ live }: { live: PerfLive }) {
       <Card label="superseded" value={acc ? String(acc.superseded) : NA} kind="cumulative" />
       <Card label="packets acc / rej / drop" value={cc ? `${cc.accepted} / ${cc.rejected} / ${cc.dropped}` : NA} kind="cumulative" />
       <Card label="FIFO" value={live.comms?.fifo_bytes != null ? `${live.comms.fifo_bytes} / ${live.comms.fifo_capacity}` : NA} unit="B" kind="sample" />
-      <Card label="virtual enqueue→applied" value={f(live.virtual.virtual_enqueue_to_applied.mean, 0)} unit="µs (virtual)" kind="rolling" />
+      <Card label="virtual enqueue→applied" value={f(live.virtual.virtual_enqueue_to_applied.mean, 0)} unit="µs (virtual)"
+        kind={hist ? "historical" : "rolling"} title={hist ? live.rolling_session?.note ?? undefined : undefined} testid="card-virtual" />
     </div>
   );
 }
@@ -85,6 +88,8 @@ function StageTable({ live }: { live: PerfLive }) {
     { key: "motor_apply", label: "motor apply", indent: 0, s: live.motors.motor_apply, unit: "ms" },
     { key: "motor_advance", label: "motor advance", indent: 0, s: live.motors.motor_advance, unit: "ms" },
   ];
+  const hist = !!live.rolling_session && !live.rolling_session.current;
+  const SESSION_ROWS = ["classify", "export", "motor_apply", "motor_advance"];
   const maxMean = Math.max(1e-9, ...rows.filter((r) => r.key !== "total").map((r) => r.s?.mean ?? 0));
   return (
     <table data-testid="perf-stages">
@@ -95,7 +100,8 @@ function StageTable({ live }: { live: PerfLive }) {
           const avail = s && s.count > 0;
           return (
             <tr key={r.key} className={avail ? "" : "dim"} title={live.definitions.metrics[r.key]?.what}>
-              <td style={{ paddingLeft: 6 + r.indent * 14 }}>{r.label}</td>
+              <td style={{ paddingLeft: 6 + r.indent * 14 }}>{r.label}
+                {hist && SESSION_ROWS.includes(r.key) && avail && <span className="muted small"> (historical)</span>}</td>
               <td>{avail ? s!.count : 0}</td>
               {avail ? (["mean", "p50", "p95", "p99", "max"] as const).map((k) => <td key={k}>{f(s![k], 3)}</td>)
                 : <td colSpan={5} className="muted">{NA}</td>}
@@ -280,7 +286,7 @@ function Progress({ st, onCancel }: { st: ExperimentsStatus; onCancel: () => voi
   if (!a && !st.queue.length) return <p className="muted" data-testid="exp-idle">No experiment running.</p>;
   const total = a ? a.warmup_s + a.measure_s : 1;
   const done = !a ? 0 : a.phase === "warmup" ? Math.min(a.phase_elapsed_s, a.warmup_s)
-    : a.phase === "measuring" ? a.warmup_s + a.measured_s : a.phase === "stopping" ? total : 0;
+    : a.phase === "measuring" ? a.warmup_s + a.measured_s : a.phase === "stopping" || a.phase === "restoring" ? total : 0;
   return (
     <div data-testid="exp-progress">
       {a && <>
@@ -377,8 +383,12 @@ export function PerformanceWorkspace({ videos = [] }: { videos?: string[] }) {
   const toggle = (id: string) => setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
   const history = useMemo(() => st?.history ?? [], [st]);
   useEffect(() => { setSelected((s) => s.filter((id) => history.some((h) => h.id === id))); }, [history]);
-  // keep the selection order chronological so the baseline is the oldest selected run
-  const ordered = useMemo(() => [...selected].sort((a, b) => (a < b ? -1 : 1)), [selected]);
+  // 5A.1: chronological order from the backend's history (newest first), never by id; the baseline is the oldest
+  // selected run (the backend's comparison orders by the same key)
+  const ordered = useMemo(() => {
+    const pos = new Map(history.map((h, i) => [h.id, i]));
+    return [...selected].sort((a, b) => (pos.get(b) ?? -1) - (pos.get(a) ?? -1));
+  }, [selected, history]);
 
   return (
     <div className="perf-ws">

@@ -109,4 +109,27 @@ describe("Performance laboratory", () => {
     expect(links.map((a) => a.getAttribute("href"))).toEqual(
       ["summary", "stages", "samples", "timeline"].map((t) => expect.stringContaining(`table=${t}`)));
   });
+  it("5A.1: comparison order follows backend chronology, not ids (same-second runs)", async () => {
+    // newest first, as the backend sends it; the random suffixes sort the OTHER way
+    const [newer, older] = done.history;
+    state.exps = { ...done, history: [
+      { ...newer, id: "exp-20261204-154603-000000", started_utc: "2026-12-04T15:46:03+00:00", order_key: [2, 2, 0] },
+      { ...older, id: "exp-20261204-154603-ffffff", started_utc: "2026-12-04T15:46:03+00:00", order_key: [1, 1, 0] }] };
+    render(<PerformanceWorkspace />);
+    const hist = await screen.findByTestId("exp-history");
+    const boxes = within(hist).getAllByRole("checkbox");
+    await act(async () => { boxes.forEach((b) => fireEvent.click(b)); });
+    fireEvent.click(screen.getByTestId("exp-compare-btn"));
+    await screen.findByTestId("exp-compare");
+    const url = calls.map((c) => c.url).find((u) => u.startsWith("/api/experiments/compare"))!;
+    expect(decodeURIComponent(url)).toContain("ids=exp-20261204-154603-ffffff,exp-20261204-154603-000000");
+  });
+
+  it("5A.1: rolling statistics of a session that is no longer current are labelled historical", async () => {
+    state.live = { ...live, rolling_session: { integrated_session: "old", current: false,
+      note: "historical: classification, virtual and motor statistics below belong to a session that is no longer current" } };
+    render(<PerformanceWorkspace />);
+    const card = await screen.findByTestId("card-virtual");
+    expect(within(card).getByText("historical (previous session)")).toBeTruthy();
+  });
 });
