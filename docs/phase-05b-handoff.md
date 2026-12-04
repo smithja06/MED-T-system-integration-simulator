@@ -166,8 +166,13 @@ authoritative, recovered, one terminal outcome per packet (50 005 / 20 005), led
 - **Laboratory 0.2 truncation cap kept** (accepted 5A test); sustained truncation uses the endurance workload.
 - **Webcam not available in containers** (Docker Desktop has no USB passthrough).
 
-## 12. Open questions
+## 12. Open questions and decisions (recorded 2026-12-04)
 
-- Deployment threading policy on the CM4 (TD-26).
-- Whether the CM4 deployment needs motion compensation, given its cost (§7 G).
-- A native ARM64 host to replace emulated verification (TD-27).
+| Open question | Decision |
+|---|---|
+| OpenCV threading policy (TD-26) | Evaluate explicitly in Phase 5C |
+| Can the CM4 afford motion compensation? (§7 G) | Not yet established; compare alternative algorithms |
+| Native ARM64 verification (TD-27) | Perform on physical hardware when available |
+| Live split-process integration (TD-25) | Keep TD-25 deferred for now |
+
+These are decisions about future work only; nothing was implemented for them in Phase 5B.
