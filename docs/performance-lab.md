@@ -247,6 +247,11 @@ The stored status is the one the API, history, JSON, CSV and comparison warnings
 acknowledged cancellation is still being carried out is refused (`409 experiment_busy`). The active phase reads
 `committed` between commitment and the end of the run.
 
+**Failure precedence (Phase 5A closure).** An operational failure of the integrated session (native host EOF, comms,
+vision or coordinator error) observed before the run honours a Cancel is never erased by it. The run keeps the
+status it would have without the Cancel: `failed` in warm-up, `incomplete` in measurement. The diagnostic is kept in
+`reason` and `operational_failure`, and `cancellation.failure_preserved` records the acknowledged Cancel.
+
 **Provenance.** The configuration validation before queueing uses the runtime's own merges (`Engine` deep merge,
 `merge_integration_config`, which is also what `PATCH /api/integrated/config` uses). The record stores what the
 runtime actually applied. Note: the integrated merge is one level deep, so an experiment's

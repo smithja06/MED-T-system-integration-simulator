@@ -616,7 +616,12 @@ class ExperimentRunner:
         if cancelled:
             result["cancellation"] = {"acknowledged": True, "phase": a.get("_cancel_phase"),
                                       "status_without_cancellation": prior}
-            if prior in ("completed", "incomplete"):
+            if result.get("operational_failure"):  # an already-observed failure is never erased by a Cancel
+                result["cancellation"]["failure_preserved"] = True
+                result["reason"] = (result.get("reason") or "") + (
+                    f"; cancellation acknowledged during {a.get('_cancel_phase')} (the operational failure observed "
+                    "earlier is preserved)")
+            elif prior in ("completed", "incomplete"):
                 why = result.get("reason")
                 result["status"], result["complete"] = "cancelled", False
                 result["reason"] = (f"cancelled: acknowledged during {a.get('_cancel_phase')} before the terminal "
@@ -747,6 +752,7 @@ class ExperimentRunner:
         live_was = self.live.enabled if self.live is not None else None
         s = None
         drain = None
+        failure = None
         status, reason = "completed", None
         a = b = None
         samples: list[dict] = []
@@ -778,10 +784,12 @@ class ExperimentRunner:
                     drain = EncodeDrain(s.comms)
                 # ---------------- warm-up (excluded from the measurement window)
                 self._phase("warmup")
-                if cancel.wait(spec.warmup_s):
+                cancelled_now = cancel.wait(spec.warmup_s)
+                failure = self._operational_failure(s, "warm-up")  # an observed failure outranks a Cancel
+                if failure:
+                    status, reason = "failed", failure["reason"]
+                elif cancelled_now:
                     status, reason = "cancelled", "cancelled during warm-up (no measurement window)"
-                elif s.state != "running":
-                    status, reason = "failed", f"integrated session {s.state} during warm-up: {s.error}"
                 if drain is not None:
                     col.add_encodes(*drain.drain())
                 # ---------------- measurement
@@ -802,8 +810,9 @@ class ExperimentRunner:
                                 self._active["frames_measured"] = frames
                         if el >= spec.measure_s or (spec.measure_frames and frames >= spec.measure_frames):
                             break
-                        if s.state != "running":
-                            status, reason = "incomplete", f"integrated session {s.state} during measurement: {s.error}"
+                        failure = self._operational_failure(s, "measurement")
+                        if failure:
+                            status, reason = "incomplete", failure["reason"]
                             break
                         vs = self.engine.session
                         if vs is None or vs.id not in s.vision_sessions or vs.state != "running":
@@ -823,7 +832,11 @@ class ExperimentRunner:
                         if drain is not None:
                             col.add_encodes(*drain.drain())
                         if cancel.wait(min(0.05, spec.resource_sample_s)):
-                            status, reason = "cancelled", f"cancelled after {el:.2f} s of measurement"
+                            failure = self._operational_failure(s, "measurement")
+                            if failure:  # observed before the run reacted to the Cancel: keep the failure
+                                status, reason = "incomplete", failure["reason"]
+                            else:
+                                status, reason = "cancelled", f"cancelled after {el:.2f} s of measurement"
                             break
                     b = self._counters(s)
         finally:
@@ -857,8 +870,22 @@ class ExperimentRunner:
             return r
         if a is not None and b is not None:
             col.finalize(a["t_ns"], b["t_ns"])
-        return self._build(eid, spec, batch, started, order, status, reason, s, a, b, col, drain, samples, applied,
-                           ident, cleanup)
+        r = self._build(eid, spec, batch, started, order, status, reason, s, a, b, col, drain, samples, applied,
+                        ident, cleanup)
+        if failure:
+            r["operational_failure"] = failure
+        return r
+
+    @staticmethod
+    def _operational_failure(s, phase: str) -> Optional[dict]:
+        """Phase 5A closure: the integrated session's own failure state (native host EOF, comms or vision error,
+        coordinator failure), checked BEFORE a cancellation is honoured. Cancel never touches the session, so a
+        failure seen here is not an effect of the cancellation; the expected effects of the cancel (the Stop that
+        follows) happen later and are never classified as failures."""
+        if s.state == "running":
+            return None
+        return {"phase": phase, "integrated_state": s.state, "error": s.error,
+                "reason": f"integrated session {s.state} during {phase}: {s.error}"}
 
     def _restore(self, owner: str, prior: dict, blocked: Optional[str]) -> dict:
         """Put back the workstation configuration captured before the experiment's first mutation (vision, standalone
