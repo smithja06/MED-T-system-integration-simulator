@@ -197,3 +197,54 @@ A `PatchInput` value is present exactly when no unavailability reason is given.
 - **Measured:** advancing 24 channels by 60 s costs 1.7 s with 1/1 ms pulses (about 1.44 M segments), 0.17 s with 10/10 ms and 0.02 s with 60/60 ms. Continuous drive is effectively free.
 - **Bound.** `advance_to(t, max_segments=…)` refuses an advance that would exceed the bound, before doing any work.
 - **Deferred.** Constant-time periodic advancement is deferred (TD-07).
+
+## 8. Authority, atomicity and identity (Phase 4A.2)
+
+### Authoritative command meaning
+
+The `ExperimentalMapping` is the only authority for what a wire state means.
+
+- **Snapshots.** A `TactileFrameResult` embeds immutable snapshots of everything that produced it: `classifier`, `normalization`, `mapping` (experimental) and `legacy_mapping`. The `*_id`, `*_name`, `*_label`, strategy and revision fields must equal what those snapshots give.
+- **Recomputation.** On every construction, deserialization or (validated) copy, `verify_result` recomputes each patch from its raw values:
+  - the normalised values;
+  - the category, from the classifier;
+  - the experimental command (`experimental_command`, built from `mapping.command_for_wire_state`);
+  - the legacy state.
+
+  The stored fields must be **exactly** those values.
+- **What is rejected.** A result whose command contradicts its wire state under its mapping is rejected, and so is a stale, removed or substituted identity, or a category the classifier would not produce.
+- **No mapping, no commands.** A result without a mapping snapshot can carry no experimental command, so it is neither exportable (`experimental_wire_states`) nor actionable (`apply_result`). Without `legacy_mapping`, there is no legacy export.
+- **Re-validation at boundaries.** `experimental_wire_states`, `legacy_wire_states` and `ErmArray.apply_result` re-validate the whole result first (`revalidated()`), so objects built with pydantic's unvalidated `model_construct` cannot bypass the check either.
+- **Equivalent application paths.** `ErmArray.apply_result` takes each command from the mapping's canonical meaning of the patch's wire state. It is therefore equivalent to the receiver-side `ErmArray.apply_wire_states(states, mapping)`, and tests assert identical channel state. Equivalent aliases remain valid.
+
+### Atomic motor-array operations
+
+`advance_to`, `apply`, `apply_wire_states` and `apply_result` are all-or-nothing:
+
+1. **Validate everything first:**
+   - time is an `int` in `0..2^63-1`, and no channel is already past the target;
+   - the work bound fits `max_segments`, which must be an `int` ≥ 1 (no bool, float, NaN or inf);
+   - there is exactly one command per channel;
+   - every command is re-validated (an active command must have a `PatternSpec`);
+   - every wire state decodes under the mapping.
+2. **Execute** under a snapshot of every channel's state (time, speed, duty, off, pattern, pattern phase, expiry). If anything still raises, every channel is restored.
+
+A rejected operation leaves no channel with any change. The ERM equation, event splitting, refresh/re-arm/expiry and zero-drive semantics are unchanged; a 50-digit decimal oracle agrees to better than 1e-8 rpm at 102 timestamps.
+
+### Work bound
+
+`work_bound(t)` is a conservative upper bound on analytic segments, summed over channels for non-negative deltas only. A channel that is ahead of the target is a rejection, never a negative contribution.
+- **Per channel:** an off channel counts 1; a continuous one counts 2; a pulse counts `2·⌊Δt/period⌋ + 4`, which covers partial periods and an expiry boundary.
+- **Cap:** a cap equal to the bound is accepted; one below it is rejected before any work. The tests check that the segments actually computed never exceed the bound.
+
+### Identity
+
+- **Signed zero:** `config_id()` canonicalises −0.0 to 0.0, so ranges, thresholds and duties that differ only by the sign of zero have the same id.
+- **Copies:** a validated copy (`model_copy`) that changes a configuration without matching identities and derived values is rejected.
+- **PatchInput:** copies re-validate (no value together with an unavailable reason), and `classify_inputs` re-validates every input it receives.
+
+### Implications for Phase 4B
+
+- **Session identity** must carry the experimental mapping (or its snapshot and id). The receiver side must decode with `apply_wire_states(states, mapping)` under that mapping, and the transmit side may apply `apply_result`. Both produce identical motor state.
+- **Results are self-describing.** Persisting or transmitting a `TactileFrameResult` keeps its configuration snapshots; never strip them and re-attach other ones.
+- **Advancement** should pass `max_segments` sized for the update rate.

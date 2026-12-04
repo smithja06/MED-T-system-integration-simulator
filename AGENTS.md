@@ -49,6 +49,9 @@ This guidance applies to every coding agent (Claude Code, Codex, others) working
   - experimental mappings (4-bit, configurable off) and legacy mappings (nine firmware states, no off) stay separate types;
   - every result records its source identity and config ids, and synthetic input never carries a camera-frame identity;
   - the ERM model uses integer-µs virtual time;
+  - (Phase 4A.2) a `TactileFrameResult` embeds its classifier, normalization and mapping snapshots, and every patch is re-derived on validation. Never build a result whose commands do not come from its mapping;
+  - motor commands are applied via `apply_result` or `apply_wire_states` (equivalent);
+  - every `ErmArray` operation must stay validate-then-execute with rollback;
   - do not connect any of this to the comms runtime before the Phase 3 gate.
 - `None`/`null` means unavailable. Never substitute 0.
 - Contracts: `backend/medt_sim/contracts.py` is authoritative. After changing it, run `python scripts/export_schemas.py` and `cd frontend && npm run gen:types`. Never hand-edit `generated.ts`.

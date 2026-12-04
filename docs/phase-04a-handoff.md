@@ -90,3 +90,49 @@ The Codex review of `de8818a..d5e1095` passed the classifiers and the ERM mathem
 1. Carry the experimental `mapping_id` (and `classifier_id` + revision) in session/trace identity, so the receiver side can call `command_for_wire_state` under the right mapping.
 2. Apply results only through `ErmArray.apply_result`, which assigns by patch id.
 3. Impose an advancement bound (`max_segments`) and minimum pulse durations suited to the update rate.
+
+## Phase 4A.2 remediation (2026-12-03)
+
+The Codex review of Phase 4A.1 (`231ad0c`) found all seven 4A.1 cases fixed and raised two P1 blockers plus related gaps.
+
+**Implementation:** `1272502`. **Documentation:** the docs commit. Details are in `tactile-components.md` §8.
+
+| Finding | Root cause | Correction |
+|---|---|---|
+| **A:** a deserialized result kept a valid mapping id and wire state with a contradictory command; direct application ≠ receiver decoding | Results checked each command only for self-consistency; ids were opaque strings unrelated to any configuration | Results embed classifier, normalization, mapping and legacy snapshots; `verify_result` recomputes every patch and requires exact agreement; exports and `apply_result` re-validate and use the mapping's canonical meaning; new `apply_wire_states` (receiver side) |
+| **B:** partial advance with desynchronised channels; partial application before a later invalid command | Validation happened lazily during mutation: time was checked against channel 0 only, negative deltas reduced the work bound, commands were checked channel by channel | Validate-then-execute plan for every array operation, plus snapshot/restore of every channel on any failure |
+| Signed zero | −0.0 and 0.0 serialised differently | Canonicalised in `config_id()` |
+| Stale identities in copies | Ids were never checked against configs | Covered by `verify_result` |
+| PatchInput copies | `PatchInput` was not a re-validating model | Re-validating copy; `classify_inputs` re-validates inputs |
+| Segment caps | Only compared numerically | `int` ≥ 1 required at every boundary |
+
+**Evidence:**
+- `scripts/repro_phase4a2.py`: all 7 cases FAIL on `231ad0c` and PASS after.
+- `scripts/repro_phase4a1.py` (7) still passes.
+- Tests: 36 new regressions in `test_tactile_phase4a2.py` (including the independent 50-digit oracle); all 120 tactile tests pass.
+- Full backend: 507 passed, 2 skipped.
+- Only tactile files changed; Phase 3.6 (`399a457`) and the comms, native, V1, UART, vision and frontend code are untouched.
+
+**One test change:** `test_c02_motor_assignment_by_canonical_patch_id` (4A.1) used to hand-build a result whose commands had no mapping. That is exactly what Blocker A now forbids, so it builds the same 16 distinct commands through a 16-category table and mapping. Its assertions are unchanged.
+
+### Phase 4A acceptance (after 4A.2)
+
+| Criterion | Result |
+|---|---|
+| Every actionable result's commands are the canonical commands of its wire states under its (preserved, valid) mapping | Pass |
+| Direct application ≡ receiver-decoded application (4×4 and 6×4) | Pass |
+| Deserialization, validated copies, export and application cannot bypass the invariant (including `model_construct`) | Pass |
+| Mapping/classifier/legacy identity removal or substitution rejected; no mapping → not exportable or actionable | Pass |
+| Every public motor-array operation is atomic (validation and application) | Pass |
+| Conservative work bound exact at the cap; invalid caps rejected | Pass |
+| Signed-zero ids equal; stale identities rejected; PatchInput copies re-validated | Pass |
+| ERM mathematics unchanged (analytic tests and a 50-digit oracle) | Pass |
+| All earlier 4A / 4A.1 criteria | Pass |
+
+**Phase 4A remains unapproved until Codex reviews 4A.2.**
+
+### Remaining limitations
+
+- **Cost:** results re-derive every patch on validation (and again at export and application). This is cheap for 16 or 24 patches.
+- **Size:** results are larger because they carry their configuration snapshots.
+- **Open debt:** TD-07 (pulsed advancement cost) remains deferred.
