@@ -208,7 +208,7 @@ def environment() -> dict:
 class Workload:
     def __init__(self, spec: EmbeddedSpec, cancel: Optional[threading.Event] = None):
         self.spec = spec
-        self.cancel = cancel or threading.Event()
+        self.cancel = cancel or CancelSignal()
         self.vision, self.integ = resolve(spec)
         self.mapping = self.integ.exp_mapping() if spec.profile == "experimental24" else None
         self.legacy = self.integ.leg_mapping() if spec.profile == "legacy16" else None
@@ -314,59 +314,62 @@ class Workload:
         sp = self.spec
         src = _open_source(sp, self.vision)
         n_total = sp.warmup_frames + sp.measure_frames
-        t_start = time.perf_counter_ns()  # the cap covers warm-up + measurement from the moment the input is open
-        deadline_ns = t_start + int(sp.max_duration_s * 1e9)
-        loop_end_ns = None
-        crossed = None  # frame index whose processing completed after the deadline
+        ev = Events(_now(), sp.max_duration_s)  # the cap covers warm-up + measurement from the moment the input is open
         a_ns = b_ns = None
         cpu_a = cpu_b = None
-        status, reason = "completed", None
+        done = 0  # frames fully processed (warm-up + measured)
+        crossed = None  # frame index whose processing completed after the deadline
         proc = psutil.Process()
         try:
             for i in range(n_total):
-                if self.cancel.is_set():
-                    status, reason = "cancelled", f"cancelled after {i} of {n_total} frames"
-                    break
-                if time.perf_counter_ns() > deadline_ns:
-                    status, reason = "incomplete", (f"max_duration_s {sp.max_duration_s} reached after {i} of "
-                                                    f"{n_total} frames (between frames)")
+                # terminal conditions are only RECORDED here; the outcome is selected once, from their times
+                if self.cancel.is_set() or _now() > ev.deadline_ns:
                     break
                 measured = i >= sp.warmup_frames
                 if measured and a_ns is None:
                     phase("measure_start")
-                    cpu_a, a_ns = proc.cpu_times(), time.perf_counter_ns()
+                    cpu_a, cpu_a_ns = proc.cpu_times(), time.perf_counter_ns()
+                    a_ns = ev.measure_start_ns = _now()
                 ta = time.perf_counter_ns()
                 frame = src.read()
                 tb = time.perf_counter_ns()
                 if frame is None:
-                    status, reason = "incomplete", f"input exhausted after {i} of {n_total} frames"
+                    ev.input_end_ns = _now()
                     break
                 if measured:
                     self.counts["offered"] += 1
-                self.step(frame, i, tb, measured, (tb - ta) / 1e6)
-                t_done = time.perf_counter_ns()
+                self.step(frame, i, tb, measured, (tb - ta) / 1e6)  # never interrupted (OpenCV)
+                t_done = _now()
+                done += 1
                 if measured:
                     b_ns = t_done
-                # an in-flight frame (OpenCV is never interrupted) may cross the deadline: a frame completing after it
-                # never satisfies the within-budget target, even when it is the last one
-                if t_done > deadline_ns:
+                if t_done > ev.deadline_ns and crossed is None:
                     crossed = i
-                    status, reason = "incomplete", (
-                        f"max_duration_s {sp.max_duration_s} exceeded during frame {i} "
-                        f"({'measured' if measured else 'warm-up'}; it completed "
-                        f"{(t_done - deadline_ns) / 1e9:.3f} s after the deadline): {self.counts['completed']} of "
-                        f"{sp.measure_frames} measured frames completed, target not met within the budget")
+                if i == n_total - 1:
+                    ev.success_ns = t_done  # the target: the last frame has completed
+                if t_done > ev.deadline_ns:
                     break
-            loop_end_ns = time.perf_counter_ns()
+            ev.processing_end_ns = _now()
             if a_ns is not None:
                 cpu_b, cpu_b_ns = proc.cpu_times(), time.perf_counter_ns()
                 phase("measure_end")
         finally:
-            if loop_end_ns is None:
-                loop_end_ns = time.perf_counter_ns()
+            if ev.processing_end_ns is None:
+                ev.processing_end_ns = _now()
             src.close()
-        duration = _duration(sp.max_duration_s, t_start, deadline_ns, loop_end_ns, time.perf_counter_ns())
-        duration["frame_completed_after_deadline"] = crossed
+        status, kind = ev.select(self.cancel)
+        duration = ev.report(_now(), crossed)
+        late = (f"frame {crossed} ({'measured' if crossed >= sp.warmup_frames else 'warm-up'}) was in flight and "
+                f"completed {duration['deadline_overshoot_s']:.3f} s after the deadline") if crossed is not None else None
+        reason = {
+            "completed": None,
+            "max_duration": (f"max_duration_s {sp.max_duration_s} reached after {done} of {n_total} frames"
+                             + (f"; {late}" if late else " (between frames)")
+                             + f": {self.counts['completed']} of {sp.measure_frames} measured frames completed, "
+                               "target not met within the budget"),
+            "cancelled": f"cancelled after {done} of {n_total} frames" + (f"; {late}" if late else ""),
+            "input_ended": f"input exhausted after {done} of {n_total} frames",
+        }[kind]
         win = None
         if a_ns is not None and b_ns is not None:
             el = (b_ns - a_ns) / 1e9
@@ -382,7 +385,7 @@ class Workload:
                              "source_nominal_fps": getattr(src, "nominal_fps", None),
                              "note": "processing_only_fps = completed / sum(per-frame processing time); it excludes "
                                      "acquisition. Neither is a camera input rate."},
-                   "cpu": _cpu(cpu_a, cpu_b, (cpu_b_ns - a_ns) / 1e9)}
+                   "cpu": _cpu(cpu_a, cpu_b, (cpu_b_ns - cpu_a_ns) / 1e9)}
         return {"status": status, "reason": reason, "window": win, "duration": duration}
 
     def run_realtime(self) -> dict:
@@ -390,14 +393,16 @@ class Workload:
         src = _open_source(sp, self.vision)
         lock = threading.Condition()
         slot: list = []  # at most one (frame, frame_id, capture_ns, acquire_ms)
-        state = {"done": False, "occupied_on_capture": 0, "captures": 0, "error": None}
-        t_start = time.perf_counter_ns()
-        deadline_ns = t_start + int(sp.max_duration_s * 1e9)
+        state = {"done": False, "exhausted": False, "occupied_on_capture": 0, "captures": 0, "error": None}
+        t_start = _now()
+        ev = Events(t_start, sp.max_duration_s)
+        deadline_ns = ev.deadline_ns
         a_ns = t_start + int(sp.warmup_s * 1e9)  # scheduled boundaries
         b_ns = a_ns + int(sp.measure_s * 1e9)
+        ev.scheduled_end_ns = b_ns
         # membership never extends past the deadline: work completing after it cannot count toward the target
         bm_ns = min(b_ns, deadline_ns)
-        end = {"ns": None}  # ACTUAL end of the run (monotonic), set under the lock when the processing loop stops
+        end = {"ns": None}  # ACTUAL end of processing (monotonic), set under the lock when the processing loop stops
         stop = threading.Event()
 
         def capture():
@@ -409,14 +414,15 @@ class Workload:
                     frame = src.read()
                     tb = time.perf_counter_ns()
                     if frame is None:
+                        state["exhausted"] = True
                         break
                     if t0_src is None:
                         t0_src = frame.source_time_s
                     due = t_start + int((frame.source_time_s - t0_src) * 1e9)  # paced at SOURCE time
-                    wait = (due - time.perf_counter_ns()) / 1e9
+                    wait = (due - _now()) / 1e9
                     if wait > 0 and stop.wait(wait):
                         break
-                    now = time.perf_counter_ns()
+                    now = _now()
                     if now > bm_ns:
                         break
                     in_win = a_ns <= now <= bm_ns
@@ -444,40 +450,36 @@ class Workload:
         proc = psutil.Process()
         cpu_a = cpu_b = None
         cpu_a_ns = cpu_b_ns = None
-        status, reason = "completed", None
-        end_kind = "window_end"
         crossed = None  # frame id whose processing completed after the deadline (in flight when it passed)
         th = threading.Thread(target=capture, name="rt-capture", daemon=True)
         th.start()
         try:
             while True:
-                now = time.perf_counter_ns()
-                if self.cancel.is_set():
-                    status, reason, end_kind = "cancelled", "cancelled during the run", "cancelled"
-                    break
-                if now > deadline_ns:
-                    end_kind = "max_duration"
-                    status, reason = "incomplete", (
-                        f"max_duration_s {sp.max_duration_s} reached before the target (warm-up {sp.warmup_s} s + "
-                        f"measurement {sp.measure_s} s)")
-                    break
-                if cpu_a is None and now >= a_ns:
+                now = _now()
+                if cpu_a is None and a_ns <= now and now <= deadline_ns:
                     phase("measure_start")
                     cpu_a, cpu_a_ns = proc.cpu_times(), time.perf_counter_ns()
-                if now > b_ns:
+                    ev.measure_start_ns = now
+                if now > b_ns and ev.success_ns is None:
+                    # no frame is in flight here (a frame completing after B ends the loop below), so nothing was
+                    # outstanding at the scheduled endpoint: the target was reached AT B
+                    ev.success_ns = b_ns
+                # terminal conditions are only RECORDED; the outcome is selected once, from their times
+                if ev.success_ns is not None or self.cancel.is_set() or now > deadline_ns:
                     break
                 with lock:
                     if not slot:
-                        if state["done"]:
-                            end_kind = "input_ended"
+                        if state["exhausted"]:
+                            ev.input_end_ns = now
                             break
-                        lock.wait(max(0.001, min(0.05, (deadline_ns - now) / 1e9)))
-                        if not slot:
-                            continue
+                        if state["error"]:
+                            break
+                        lock.wait(max(0.001, min(0.05, (min(b_ns, deadline_ns) - now) / 1e9)))
+                        continue  # re-evaluate the terminal conditions before taking any frame
                     frame, fid, cap_ns, acq = slot.pop()
-                t_take = time.perf_counter_ns()
-                rec = self.compute(frame, fid, cap_ns)
-                t_done = time.perf_counter_ns()
+                t_take = _now()
+                rec = self.compute(frame, fid, cap_ns)  # never interrupted (OpenCV)
+                t_done = _now()
                 if t_done > deadline_ns and crossed is None:
                     crossed = fid
                 # membership: completion time in [A, min(B, deadline)]
@@ -486,36 +488,31 @@ class Workload:
                 if member:
                     self._add("capture_to_done_ms", (t_done - cap_ns) / 1e6)
                     self._add("wait_in_slot_ms", (t_take - cap_ns) / 1e6)
-                if t_done > bm_ns:
+                if t_done > b_ns:
+                    ev.success_ns = t_done  # the frame in flight at B was outstanding: the target is reached now
                     break
         finally:
             with lock:
-                end["ns"] = time.perf_counter_ns()  # processing ended (any in-flight frame has finished)
+                end["ns"] = ev.processing_end_ns = _now()  # processing ended (any in-flight frame has finished)
             if cpu_a is not None:
                 cpu_b, cpu_b_ns = proc.cpu_times(), time.perf_counter_ns()
                 phase("measure_end")
             stop.set()
             th.join(5)
             src.close()
-        duration = _duration(sp.max_duration_s, t_start, deadline_ns, end["ns"], time.perf_counter_ns())
-        duration["frame_completed_after_deadline"] = crossed
-        # outcome, decided once from the monotonic times (cancellation and failures keep their semantics):
-        # completed only if the scheduled window end lies within the budget AND was reached
-        if state["error"]:
-            status, reason, end_kind = "failed", state["error"], "error"
-        elif status == "cancelled":
-            pass
-        elif end["ns"] >= b_ns and b_ns <= deadline_ns:
-            status, reason, end_kind = "completed", None, "window_end"
-        elif end["ns"] > deadline_ns or end_kind == "max_duration":
-            status, end_kind = "incomplete", "max_duration"
-            reason = (f"max_duration_s {sp.max_duration_s} reached before the target (warm-up {sp.warmup_s} s + "
-                      f"measurement {sp.measure_s} s)"
-                      + (f"; frame {crossed} was in flight and completed {duration['deadline_overshoot_s']:.3f} s "
-                         "after the deadline" if crossed is not None else ""))
-        else:
-            status, reason, end_kind = "incomplete", "input ended before the end of the measurement window", \
-                "input_ended"
+        status, kind = ev.select(self.cancel, failure=state["error"])
+        end_kind = "window_end" if kind == "completed" else kind
+        duration = ev.report(_now(), crossed)
+        late = (f"frame {crossed} was in flight and completed {duration['deadline_overshoot_s']:.3f} s after the "
+                "deadline") if crossed is not None else None
+        reason = {
+            "window_end": None,
+            "error": state["error"],
+            "max_duration": (f"max_duration_s {sp.max_duration_s} reached before the target (warm-up {sp.warmup_s} s "
+                             f"+ measurement {sp.measure_s} s)" + (f"; {late}" if late else "")),
+            "cancelled": "cancelled during the run" + (f"; {late}" if late else ""),
+            "input_ended": "input ended before the end of the measurement window",
+        }[end_kind]
         # ACTUAL measurement interval: [A, min(B, deadline, actual end)]; 0 when it never started within the budget
         started = end["ns"] >= a_ns and bm_ns > a_ns
         el = max(0.0, (min(bm_ns, end["ns"]) - a_ns) / 1e9) if started else 0.0
@@ -591,14 +588,131 @@ def phase(name: str) -> None:
     print(f"MEDT_PHASE {name}", file=sys.stderr, flush=True)
 
 
-def _duration(cap_s: float, t_start: int, deadline_ns: int, processing_end_ns: int, teardown_end_ns: int) -> dict:
-    """The duration cap, measured: overshoot (processing that ran past the deadline, e.g. an in-flight OpenCV
-    frame) is kept apart from teardown (stopping the capture thread, closing the input), which is not budgeted."""
-    return {"max_duration_s": cap_s, "scope": "warm-up + measurement, from the moment the input is open",
-            "processing_elapsed_s": round((processing_end_ns - t_start) / 1e9, 6),
-            "deadline_exceeded": processing_end_ns > deadline_ns,
-            "deadline_overshoot_s": round(max(0, processing_end_ns - deadline_ns) / 1e9, 6),
-            "teardown_s": round((teardown_end_ns - processing_end_ns) / 1e9, 6)}
+def _now() -> int:
+    """The one monotonic clock for every terminal-outcome event (perf_counter, ns)."""
+    return time.perf_counter_ns()
+
+
+class CancelSignal(threading.Event):
+    """A cancellation request that keeps the monotonic time it was RECEIVED (the first ``set``), not the later time
+    a busy loop happens to notice it. Timestamps are taken when the event happens, never reconstructed."""
+
+    def __init__(self):
+        super().__init__()
+        self.received_ns: Optional[int] = None
+        self._lk = threading.Lock()
+
+    def set(self) -> None:
+        with self._lk:
+            if self.received_ns is None:
+                self.received_ns = _now()
+        super().set()
+
+
+# precedence when two decisive events carry the SAME timestamp (documented in docs/performance-lab.md section 11):
+# success at the deadline is within budget; the deadline beats a cancel received exactly at it; input exhaustion last
+_PRECEDENCE = {"completed": 0, "max_duration": 1, "cancelled": 2, "input_ended": 3}
+_STATUS = {"completed": "completed", "max_duration": "incomplete", "cancelled": "cancelled",
+           "input_ended": "incomplete"}
+
+
+class Events:
+    """Monotonic event times of one Mode B run, and the ONE terminal-outcome policy shared by both modes.
+
+    The loops only record what happened and when; ``select`` decides the outcome once, after processing has stopped
+    (terminal commitment), from the order of the events, never from which branch ran last:
+
+    * an operational failure keeps the existing accepted semantics: it is ``failed`` whatever else happened;
+    * candidates: success (``success_ns``, only if at or before the deadline), the deadline (only if processing was
+      still running after it), cancellation (its RECEIPT time) and input exhaustion. The earliest wins; equal
+      times follow ``_PRECEDENCE``;
+    * so a cancel received before the deadline and before success stays ``cancelled`` even if an in-flight frame then
+      crosses the deadline; a cancel after the deadline, or after success, changes nothing; a scheduled window end
+      reached while a frame was still in flight is success only when that frame completes within the deadline.
+    """
+
+    def __init__(self, start_ns: int, cap_s: float):
+        self.start_ns, self.cap_s = start_ns, cap_s
+        self.deadline_ns = start_ns + int(cap_s * 1e9)
+        self.measure_start_ns: Optional[int] = None
+        self.scheduled_end_ns: Optional[int] = None  # real time only
+        self.success_ns: Optional[int] = None  # the target was reached (no required processing outstanding)
+        self.input_end_ns: Optional[int] = None
+        self.processing_end_ns: Optional[int] = None  # any in-flight frame has finished
+        self.cancel_ns: Optional[int] = None
+        self.cancel_basis: Optional[str] = None
+        self.committed_ns: Optional[int] = None
+        self.decisive: Optional[str] = None
+
+    def select(self, cancel: threading.Event, failure: Optional[str] = None) -> tuple[str, str]:
+        self.committed_ns = _now()  # terminal commitment: a cancel after this cannot rewrite the outcome
+        if cancel.is_set():
+            received = getattr(cancel, "received_ns", None)
+            # receipt time when known; otherwise only the (later) time processing stopped is known
+            self.cancel_ns, self.cancel_basis = ((received, "received") if received is not None
+                                                 else (self.processing_end_ns, "observed_at_processing_end"))
+        if failure:
+            self.decisive = "error"
+            return "failed", "error"
+        cands = []
+        if self.success_ns is not None and self.success_ns <= self.deadline_ns:
+            cands.append((self.success_ns, "completed"))
+        if self.processing_end_ns is not None and self.processing_end_ns > self.deadline_ns:
+            cands.append((self.deadline_ns, "max_duration"))
+        if self.cancel_ns is not None:
+            cands.append((self.cancel_ns, "cancelled"))
+        if self.input_end_ns is not None:
+            cands.append((self.input_end_ns, "input_ended"))
+        if not cands:  # pragma: no cover - every loop exit records one of the events above
+            raise RuntimeError("no terminal event recorded")
+        _, kind = min(cands, key=lambda c: (c[0], _PRECEDENCE[c[1]]))
+        self.decisive = kind
+        return _STATUS[kind], kind
+
+    def report(self, teardown_end_ns: int, crossed) -> dict:
+        """Measured times: overshoot (processing past the deadline, e.g. an in-flight OpenCV frame) is kept apart from
+        teardown (stopping the capture thread, closing the input), which is not budgeted."""
+        rel = lambda t: None if t is None else round((t - self.start_ns) / 1e9, 6)  # noqa: E731
+        end = self.processing_end_ns
+        return {"max_duration_s": self.cap_s, "scope": "warm-up + measurement, from the moment the input is open",
+                "processing_elapsed_s": rel(end),
+                "deadline_exceeded": end > self.deadline_ns,
+                "deadline_overshoot_s": round(max(0, end - self.deadline_ns) / 1e9, 6),
+                "teardown_s": round((teardown_end_ns - end) / 1e9, 6),
+                "frame_completed_after_deadline": crossed,
+                "decisive_event": self.decisive,
+                "events_s": {"clock": "perf_counter, seconds from the moment the input is open",
+                             "measurement_start": rel(self.measure_start_ns),
+                             "scheduled_measurement_end": rel(self.scheduled_end_ns),
+                             "deadline": rel(self.deadline_ns), "cancel": rel(self.cancel_ns),
+                             "cancel_basis": self.cancel_basis, "success": rel(self.success_ns),
+                             "input_end": rel(self.input_end_ns), "processing_end": rel(end),
+                             "terminal_commitment": rel(self.committed_ns)}}
+
+
+def _watch_signal_receipt(cancel: CancelSignal) -> None:
+    """Timestamp SIGTERM/SIGINT when they arrive. Python runs signal handlers only in the main thread between
+    bytecodes, so a signal arriving during a long OpenCV call would otherwise be noticed only after that call
+    returns. The C-level handler writes the signal number to the wakeup fd at once; this thread (OpenCV releases the
+    GIL) records the receipt. Nothing is interrupted. Unavailable platforms keep the handler-time receipt."""
+    try:
+        r, w = os.pipe()
+        os.set_blocking(w, False)
+        signal.set_wakeup_fd(w, warn_on_full_buffer=False)
+    except (ValueError, OSError, AttributeError):  # pragma: no cover - not POSIX / not the main thread
+        return
+
+    def watch():
+        while True:
+            try:
+                data = os.read(r, 64)
+            except OSError:  # pragma: no cover
+                return
+            if not data:  # pragma: no cover
+                return
+            if any(b in (signal.SIGTERM, signal.SIGINT) for b in data):
+                cancel.set()
+    threading.Thread(target=watch, name="signal-receipt", daemon=True).start()
 
 
 def _cpu(a, b, elapsed_s: float) -> Optional[dict]:
@@ -645,12 +759,13 @@ def main(argv=None) -> int:
         if v is not None:
             d[k] = json.loads(v) if v[:1] in "0123456789-[{" or v in ("true", "false", "null") else v
     spec = EmbeddedSpec.model_validate(d)
-    cancel = threading.Event()
+    cancel = CancelSignal()
 
     def on_signal(signum, _frame):
         cancel.set()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, on_signal)
+    _watch_signal_receipt(cancel)
     res = Workload(spec, cancel).run()
     text = json.dumps(res, indent=1, default=str)
     if a.out:

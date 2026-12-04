@@ -485,7 +485,7 @@ def test_throughput_final_frame_crossing_the_deadline_is_not_completed(monkeypat
     slow(w, monkeypatch, 0.4)
     res = w.run()
     d = res["duration"]
-    assert res["status"] == "incomplete" and "exceeded during frame 1 (measured" in res["reason"]
+    assert res["status"] == "incomplete" and "frame 1 (measured) was in flight" in res["reason"]
     assert d["frame_completed_after_deadline"] == 1 and d["deadline_exceeded"]
     assert d["deadline_overshoot_s"] == pytest.approx(0.2, abs=0.1)
     assert res["counts"]["completed"] == 2  # truthful work count; the target is still not met within budget
@@ -517,7 +517,7 @@ def test_deadline_during_warmup(monkeypatch):
                               instrumentation="reduced"))
     slow(w, monkeypatch, 0.1)
     tp = w.run()
-    assert tp["status"] == "incomplete" and "(warm-up;" in tp["reason"] and tp["window"] is None
+    assert tp["status"] == "incomplete" and "(warm-up) was in flight" in tp["reason"] and tp["window"] is None
 
 
 def test_realtime_deadline_between_frames():

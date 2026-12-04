@@ -451,12 +451,26 @@ Containers and constrained experiments are launched OUTSIDE the simulator by `sc
     Process CPU uses the interval between its own two CPU readings. It is source-limited.
   - `max_duration_s` (both modes) bounds warm-up + measurement from the moment the input is open; start-up and
     result writing are outside it. Reaching it before the target is `incomplete` with the partial window kept.
-    One monotonic deadline is checked between frames, after every frame (OpenCV is never interrupted) and before
-    the outcome is committed (Phase 5B.2): a frame completing after the deadline never satisfies the target, even
-    the last one, and real-time membership ends at the deadline. `duration` records `processing_elapsed_s`,
-    `deadline_exceeded`, `deadline_overshoot_s` (processing past the deadline, e.g. an in-flight frame),
-    `frame_completed_after_deadline` and `teardown_s` (closing the input, not budgeted) separately. Cancellation and
-    failures keep their own outcomes.
+    Real-time membership ends at the deadline. `duration` records `processing_elapsed_s`, `deadline_exceeded`,
+    `deadline_overshoot_s` (processing past the deadline, e.g. an in-flight frame), `frame_completed_after_deadline`
+    and `teardown_s` (closing the input, not budgeted) separately.
+  - **Terminal outcome (Phase 5B.3, `embedded.Events`, shared by both modes).** The loops only record monotonic
+    event times (`duration.events_s`: measurement start, scheduled measurement end, deadline, cancellation and its
+    basis, success, input end, processing end, terminal commitment). The outcome is selected once, after processing
+    has stopped, from their order:
+    - an operational failure is `failed` whatever else happened (existing semantics);
+    - success counts only if at or before the deadline. Throughput success = the last frame completed. Real-time
+      success = the scheduled measurement end if no frame was in flight then, otherwise the completion of the frame
+      that was in flight. A scheduled end alone is not success while required processing is outstanding;
+    - the deadline is an event only if processing was still running after it;
+    - cancellation counts at its RECEIPT time. The container entry point timestamps SIGTERM/SIGINT through a
+      wakeup-fd watcher thread, because Python's own handler would only run after an in-flight OpenCV call. When the
+      receipt time is unknown, only the time processing stopped is used (`cancel_basis`), never an invented earlier
+      time;
+    - finite input exhaustion is `incomplete` (`input_ended`);
+    - the earliest event wins. Equal timestamps resolve as success, then deadline, then cancellation, then input
+      end: success exactly at the deadline is within budget, and a cancel received exactly at the deadline does not
+      precede it. A cancel received after the deadline, after success, or after terminal commitment changes nothing.
   - Complete simulator: the Laboratory's own `processing_fps`.
   - Latency: embedded = per-frame total (pipeline + classify + export + V1 encode); simulator = the vision pipeline
     total only. They are not the same work: compare stage rows (Canny, DIS) instead.
