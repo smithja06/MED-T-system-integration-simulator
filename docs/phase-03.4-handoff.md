@@ -120,6 +120,30 @@ PASS  Scenario B: start=CommsStartRollbackIncomplete; failed child still owned b
 - **Frontend types.** The frontend TypeScript union does not list the new `start_failed` state. The UI shows the state verbatim and offers Stop (its existing behaviour for non-idle states), so the UI can retry cleanup, but no dedicated failed-startup view was added (frontend out of scope).
 - **Truthful, not forced.** A resource that never releases (for example a child that survives kill) keeps the subsystem in `start_failed`/`retiring` indefinitely. This is intended.
 
+## Phase 3.8 closure: exact native execution invariants and transactional transport accounting (2026-12-03)
+
+Codex's review of `dd4e90d` found three problems:
+- **(A)** the RUN clock was checked against a one-loop range, not exactly (52001 was accepted), and decoded state could change with no consumed delimiter, because the queue tracked arrival times but not byte values;
+- **(B)** `_tick` accounted UART deliveries in the success path **and** again in its failure handler, so one 15-byte delivery counted twice;
+- **(C)** `_wait_reply` caught only `ValueError`, so a deeply nested reply raised a raw `RecursionError`, and the reader accumulated unbounded lines.
+
+**Correction** (`native-firmware-host.md` §10):
+- the exact integer clock, with exact loop and event counts and a deterministic setup baseline;
+- a FIFO of byte values with the sketch's parser bookkeeping replayed;
+- a single transport commit with planned receiver outcomes for both profiles;
+- a bounded strict-UTF-8 reader and a catch-all decoding boundary;
+- immutable confirmed state.
+
+No change to the C++ host or the sketch was needed.
+
+**Evidence:**
+- `scripts/repro_phase38.py`: all 6 cases (A1, A2, B ×3, C) FAIL on `dd4e90d` and PASS after. The authentic partial-frame case stays accepted (pending 1, input_index 14, depth 0).
+- `test_comms_phase38.py`: 58 tests.
+- IPC and ownership suites: 466 passed, 2 skipped, 5/5 runs.
+- Full backend: 761 passed, 2 skipped.
+- **Leftovers:** no `medt_fw_host` processes, `fw-*` reader threads or `comms-tx-*` worker threads remain after shutdown.
+- **One Phase 3.5 test changed.** Its reader-fault injection moved from `__iter__` to the bounded `readline` the reader now uses; its assertions are unchanged.
+
 ## Phase 3.7 closure: native IPC semantic integrity and atomic application accounting (2026-12-03)
 
 Codex's review of `399a457` found two problems:

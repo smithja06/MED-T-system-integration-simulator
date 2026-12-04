@@ -84,6 +84,9 @@ This guidance applies to every coding agent (Claude Code, Codex, others) working
     - (Phase 3.5) `host.released` also requires both IPC reader threads (registered before `start()`, owned until `is_alive()` is False) to have terminated;
     - (Phase 3.6) native IPC requests carry `@<id>`; a reply is accepted only if it is a JSON object with the same id, the operation's `cmd` and exactly the `REPLY_SCHEMAS` fields; anything else fails the host closed (`NativeProtocolError`). Never resynchronise by discarding replies;
     - (Phase 3.7) every reply is also checked against the host's firmware model (`_FwModel`: clock, FIFO of byte arrivals, last confirmed outputs; see native-firmware-host.md §9), and numeric validation must be total (no `math.isfinite` on ints, no bool-as-number). The runtime commits receiver outcomes only after validation and never overwrites genuine transport stages on failure;
+    - (Phase 3.8) RUN is checked against the exact integer clock (`t0 + 4000·ceil((h−t0)/4000)`, exact loop and event counts, setup baseline); the queue keeps byte values and replays the sketch's parser bookkeeping (decoded state changes only after a consumed complete-frame delimiter);
+    - replies are read with a bound (`MAX_REPLY_CHARS`) in strict UTF-8, and any decoder exception fails closed. Confirmed state is immutable;
+    - UART deliveries are accounted ONCE, right after `uart.advance` — never in a failure handler;
     - (Phase 3.4) `CommsEngine.start()` publishes the provisional session (`starting`) before acquiring anything, and native startup is `launch()` + `handshake()`, which never clean up themselves;
     - a failed start is rolled back with `close()` + `released`, and anything unreleased stays owned in `start_failed` (Start refused, Stop retries). Never drop a session whose host is not `released`;
     - the packet inspector renders a record only when its `(session_id, packet_seq)` matches, with dimensions taken from the packet.

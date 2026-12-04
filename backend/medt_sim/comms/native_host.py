@@ -45,6 +45,21 @@ Numeric validation is total: types are checked before any conversion (bool is ne
 with exact bounds, floats must be finite); any exception raised while validating fails the host closed.
 Trust boundary: these checks reject structurally valid but impossible replies; a child that fabricates an entirely
 self-consistent execution history is outside the threat model. Nothing here proves firmware execution.
+
+Phase 3.8 (exact invariants):
+  * exact clock: RUN from confirmed time t0 to horizon h runs N = max(0, ceil((h - t0) / LOOP_US)) loops (integer
+    arithmetic) and must report now_us = t0 + N*LOOP_US, window_us = N*LOOP_US, loops = N, Δpca = 16N,
+    Δgpio in [20N, 24N], Δfreq = 0. The setup() event baseline (gpio 4, pca 4, freq 1) is known at the handshake.
+  * FIFO with byte values: the host keeps (arrival, value) for every queued byte and replays the sketch's
+    receiveDepthData() bookkeeping over the consumed prefix (0x00: applyPacket() only if not discarding; then index 0,
+    discard false; other bytes: store while inputIndex < 14, else discard). That predicts input_index and
+    discarding exactly, and whether applyPacket() can have changed the decoded state (a delimiter while not
+    discarding with inputIndex == 14). Without such a delimiter, depth and blink must be unchanged. A consumed
+    delimiter is necessary for a new application, not proof that the firmware accepted the frame.
+  * reply boundary: lines are read with a bound (MAX_REPLY_CHARS) in strict UTF-8; an oversized line is drained in
+    bounded chunks and reported as oversized; any decoding failure (malformed JSON, RecursionError, numeric limits,
+    undecodable text) fails the host closed, like every later validation stage.
+  * confirmed state is held in immutable tuples; replies returned to callers never alias it.
 """
 from __future__ import annotations
 
@@ -61,7 +76,9 @@ from typing import Optional
 ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_EXE = ROOT / "build" / "native" / ("medt_fw_host.exe" if os.name == "nt" else "medt_fw_host")
 MAX_REPLY_QUEUE = 64
-MAX_LINE_CHARS = 1 << 16
+MAX_REPLY_CHARS = 16384  # largest valid reply is < 3 KB (16-element arrays, at most 32 trace entries); 5x headroom
+_OVERSIZE = object()  # reader markers (never valid replies)
+_UNDECODABLE = object()
 
 
 class NativeHostError(RuntimeError):
@@ -77,6 +94,7 @@ _OPS = {"RX": "rx", "RXV": "rxv", "RUN": "run", "STATE": "state"}  # request op 
 
 
 INT64_MAX = 2**63 - 1
+SETUP_EVENTS = {"gpio": 4, "pca": 4, "freq": 1}  # sketch setup(): 4x digitalWrite(LOW), 4x setPin, 1x setPWMFreq
 LOOP_US = 4000  # sketch loop(): 4 rows x delayMicroseconds(1000); the mock advances time only in delays
 LED_ON_MAX = 0.25 + 1e-6  # an LED is lit only while its row is HIGH (1000 us of each 4000 us loop); %.6f rounding
 ENCODED_PACKET_SIZE = 14  # sketch inputBuffer for 16 patches
@@ -131,10 +149,11 @@ class _FwModel:
                  "discarding")
 
     def __init__(self, now: int):
-        self.now, self.pending = now, ()  # arrival times of bytes queued in the firmware, FIFO
-        self.depth, self.blink = [0] * N_LED, [0] * N_LED  # sketch globals are zero-initialised
-        self.window, self.led_on, self.tail = 0, [0.0] * N_LED, []  # window reset after setup()
-        self.events = None  # setup() writes are not reported by the handshake
+        # every field is immutable (tuples / ints); replies returned to callers never alias the confirmed state
+        self.now, self.pending = now, ()  # ((arrival_us, byte), ...) queued in the firmware, FIFO
+        self.depth, self.blink = (0,) * N_LED, (0,) * N_LED  # sketch globals are zero-initialised
+        self.window, self.led_on, self.tail = 0, (0.0,) * N_LED, ()  # window reset after setup()
+        self.events = tuple(sorted(SETUP_EVENTS.items()))  # setup()'s writes: a deterministic baseline
         self.input_index, self.discarding = 0, False
 
     def copy(self) -> "_FwModel":
@@ -145,20 +164,38 @@ class _FwModel:
 
 
 def _parse_rx(line: str):
-    """Arrival times the C++ host will assign for an RX/RXV request, or None if it cannot be modelled."""
+    """((arrival_us, byte), ...) the C++ host will queue for an RX/RXV request, or None if it cannot be modelled."""
     parts = line.split()
     try:
         if parts[0] == "RXV":
             data, ts = bytes.fromhex(parts[1]), [int(t) for t in parts[2:]]
             if len(ts) != len(data) or any(t < 0 for t in ts):
                 return None
-            return list(ts)
+            return tuple(zip(ts, data))
         t0, bu, data = int(parts[1]), float(parts[2]), bytes.fromhex(parts[3])  # same text the C++ host parses
         if t0 < 0 or len(parts) != 4 or not math.isfinite(bu) or bu < 0:
             return None
-        return [t0 + int((i + 1) * bu + 0.5) for i in range(len(data))]  # C++: (uint64)((i+1)*byte_us + 0.5)
+        return tuple((t0 + int((i + 1) * bu + 0.5), b) for i, b in enumerate(data))  # C++: (uint64)((i+1)*bu + 0.5)
     except (ValueError, IndexError):
         return None
+
+
+def _replay_parser(index: int, discarding: bool, data) -> tuple[int, bool, bool]:
+    """The sketch's receiveDepthData() bookkeeping (not the decoder) over consumed bytes. Returns
+    (input_index, discarding, apply_possible): apply_possible is True if applyPacket() reached past its first guard
+    (a 0x00 while not discarding with inputIndex == ENCODED_PACKET_SIZE), the only way the decoded state can change."""
+    apply_possible = False
+    for b in data:
+        if b == 0:
+            if not discarding and index == ENCODED_PACKET_SIZE:
+                apply_possible = True
+            index, discarding = 0, False
+        elif not discarding:
+            if index < ENCODED_PACKET_SIZE:
+                index += 1
+            else:
+                discarding = True
+    return index, discarding, apply_possible
 
 
 _COMMON = {"ok": lambda v: v is True, "cmd": lambda v: type(v) is str, "id": _nonneg_int}
@@ -244,7 +281,8 @@ class NativeFirmwareHost:
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         try:
             proc = subprocess.Popen([str(self.exe)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                    stderr=subprocess.PIPE, text=True, bufsize=1, creationflags=flags)
+                                    stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="strict",
+                                    bufsize=1, creationflags=flags)
         except OSError as e:  # nothing was acquired
             raise NativeHostError(f"could not start native host: {type(e).__name__}") from e
         self.proc = proc  # ownership of the child and its three pipes is established before anything else can fail
@@ -317,8 +355,19 @@ class NativeFirmwareHost:
     def _read_stdout(self):
         rec = self.readers["stdout"]
         try:
-            for line in self.proc.stdout:
-                self._publish(line[:MAX_LINE_CHARS])
+            f = self.proc.stdout
+            while True:  # bounded: never accumulates more than MAX_REPLY_CHARS + 1 characters of one line
+                chunk = f.readline(MAX_REPLY_CHARS + 1)
+                if not chunk:
+                    break
+                if chunk.endswith("\n") or len(chunk) <= MAX_REPLY_CHARS:
+                    self._publish(chunk)
+                    continue
+                while chunk and not chunk.endswith("\n"):  # oversized: drain the rest of the line in bounded chunks
+                    chunk = f.readline(MAX_REPLY_CHARS + 1)
+                self._publish(_OVERSIZE)
+        except UnicodeDecodeError:
+            self._publish(_UNDECODABLE)  # the stream can no longer be decoded: the host will fail closed
         except (ValueError, OSError):  # the pipe was closed by close() after the child exited
             pass
         except Exception as e:  # never lets cleanup be bypassed: recorded, the thread still ends
@@ -356,11 +405,16 @@ class NativeFirmwareHost:
             code = self.proc.poll()
             self.failed = f"native host exited unexpectedly (code {code})"
             raise NativeHostError(self.failed)
+        if line is _OVERSIZE:
+            self._fail(f"malformed native reply (exceeds {MAX_REPLY_CHARS} characters)")
+        if line is _UNDECODABLE:
+            self._fail("malformed native reply (not valid UTF-8)")
+        if len(line) > MAX_REPLY_CHARS + 1:  # defence in depth: the reader already bounds every line
+            self._fail(f"malformed native reply (exceeds {MAX_REPLY_CHARS} characters)")
         try:
             return json.loads(line)
-        except ValueError as e:  # a malformed reply desynchronises request/reply pairing: fail the host truthfully
-            self.failed = f"malformed native reply ({type(e).__name__})"
-            raise NativeHostError(self.failed) from e
+        except Exception as e:  # JSONDecodeError, RecursionError, numeric-limit ValueError, ...: fail closed
+            self._fail(f"malformed native reply ({type(e).__name__}: {str(e)[:80]})", e)
 
     @property
     def alive(self) -> bool:
@@ -421,72 +475,72 @@ class NativeFirmwareHost:
         return reply
 
     def _semantics(self, op: str, line: str, r: dict) -> _FwModel:
-        """Operation semantics against the known firmware model. Returns the NEW model; mutates nothing."""
+        """Exact operation semantics against the confirmed firmware model (Phase 3.7/3.8). Returns the NEW model and
+        mutates nothing; the caller commits it only if this returns."""
         m = self._model
         if m is None:
             raise NativeProtocolError("no firmware model (handshake missing)")
         new = m.copy()
         bad = []
         if op in ("RX", "RXV"):
-            arrivals = _parse_rx(line)
-            if arrivals is None:
+            items = _parse_rx(line)
+            if items is None:
                 bad.append("the host accepted a byte-delivery request that the host cannot model")
             else:
-                if r["queued"] != len(arrivals):
-                    bad.append(f"queued {r['queued']} bytes, the request carried {len(arrivals)}")
-                if r["rx_pending"] != len(m.pending) + len(arrivals):
-                    bad.append(f"rx_pending {r['rx_pending']}, expected {len(m.pending) + len(arrivals)}")
-                new.pending = m.pending + tuple(arrivals)
+                if r["queued"] != len(items):
+                    bad.append(f"queued {r['queued']} bytes, the request carried {len(items)}")
+                if r["rx_pending"] != len(m.pending) + len(items):
+                    bad.append(f"rx_pending {r['rx_pending']}, expected {len(m.pending) + len(items)}")
+                new.pending = m.pending + items
         else:
             now, win, loops = r["now_us"], r["window_us"], r["loops"]
-            if now < m.now:
-                bad.append(f"firmware time moved backward ({now} < {m.now} us)")
+            depth, blink, led_on = tuple(r["depth"]), tuple(r["blink"]), tuple(r["led_on"])
+            tail = tuple(tuple(e) for e in r["tail"])
+            events = tuple(sorted(r["events"].items()))
             if op == "RUN":
                 until = int(line.split()[1])
-                if until > m.now:
-                    if not until <= now < until + LOOP_US:
-                        bad.append(f"RUN {until} from {m.now} us must end in [{until}, {until + LOOP_US}) us, got {now}")
-                    if win != now - m.now:
-                        bad.append(f"window_us {win} != advance {now - m.now}")
-                    if not 1 <= loops <= max(win, 1):
-                        bad.append(f"loops {loops} inconsistent with a {win} us window")
-                elif (now, win, loops) != (m.now, 0, 0):
-                    bad.append("a RUN to a time not after the firmware clock must not run anything")
+                n = max(0, -(-(until - m.now) // LOOP_US))  # exact integer ceil
+                if (now, win, loops) != (m.now + n * LOOP_US, n * LOOP_US, n):
+                    bad.append(f"RUN {until} from {m.now} us runs exactly {n} loop(s) and ends at "
+                               f"{m.now + n * LOOP_US} us (window {n * LOOP_US}); reply: now {now}, window {win}, "
+                               f"loops {loops}")
                 consumed = 0
-                if loops >= 1:
-                    while consumed < len(m.pending) and m.pending[consumed] <= now:
+                if n >= 1:  # the last Serial read happens at the loop-ending time
+                    end = m.now + n * LOOP_US
+                    while consumed < len(m.pending) and m.pending[consumed][0] <= end:
                         consumed += 1
                 if r["rx_pending"] != len(m.pending) - consumed:
-                    bad.append(f"rx_pending {r['rx_pending']}, but by {now} us exactly {consumed} of "
-                               f"{len(m.pending)} queued bytes can have been read")
-                if consumed == 0 and (r["depth"] != m.depth or r["blink"] != m.blink
-                                      or r["input_index"] != m.input_index or r["discarding"] != m.discarding):
-                    bad.append("firmware outputs changed although no byte was consumed")
-                if m.events is not None:
-                    d = {k: r["events"][k] - m.events[k] for k in ("gpio", "pca", "freq")}
-                    if d["freq"] != 0 or d["pca"] != 16 * loops or not 20 * loops <= d["gpio"] <= 24 * loops:
-                        bad.append(f"event counters {d} impossible for {loops} loop(s)")
-                if loops >= 1 and not r["tail"]:
+                    bad.append(f"rx_pending {r['rx_pending']}, but exactly {consumed} of {len(m.pending)} queued "
+                               "bytes can have been read")
+                idx, disc, apply_possible = _replay_parser(m.input_index, m.discarding,
+                                                           (b for _, b in m.pending[:consumed]))
+                if (r["input_index"], r["discarding"]) != (idx, disc):
+                    bad.append(f"parser state ({r['input_index']}, {r['discarding']}) is not what the consumed bytes "
+                               f"produce ({idx}, {disc})")
+                if not apply_possible and (depth != m.depth or blink != m.blink):
+                    bad.append("decoded packet state changed without a consumed complete-frame delimiter")
+                d = {k: v - dict(m.events)[k] for k, v in r["events"].items()}
+                if d["freq"] != 0 or d["pca"] != 16 * n or not 20 * n <= d["gpio"] <= 24 * n:
+                    bad.append(f"event counters {d} impossible for {n} loop(s)")
+                if n >= 1 and not tail:
                     bad.append("no GPIO/PWM trace although loop() ran")
                 new.pending = m.pending[consumed:]
-            else:  # STATE runs nothing: it repeats the last confirmed state
+            else:  # STATE runs nothing: it repeats the last confirmed state exactly
                 same = (now == m.now and loops == 0 and win == m.window and r["rx_pending"] == len(m.pending)
-                        and r["depth"] == m.depth and r["blink"] == m.blink and r["input_index"] == m.input_index
-                        and r["discarding"] == m.discarding and r["led_on"] == m.led_on and r["tail"] == m.tail
-                        and (m.events is None or r["events"] == m.events))
+                        and depth == m.depth and blink == m.blink and r["input_index"] == m.input_index
+                        and r["discarding"] == m.discarding and led_on == m.led_on and tail == m.tail
+                        and events == m.events)
                 if not same:
                     bad.append("STATE differs from the last confirmed firmware state")
-            if win > now:
-                bad.append("window longer than the firmware clock")
-            if win == 0 and any(x != 0 for x in r["led_on"]):
+            if win == 0 and any(x != 0 for x in led_on):
                 bad.append("LED drive reported for an empty window")
-            ts = [e[0] for e in r["tail"]]
+            ts = [e[0] for e in tail]
             if ts != sorted(ts) or any(not now - win <= t <= now for t in ts):
                 bad.append("trace timestamps outside the window or out of order")
-            if any(dv == 0 and bv != 0 for dv, bv in zip(r["depth"], r["blink"])):
+            if any(dv == 0 and bv != 0 for dv, bv in zip(depth, blink)):
                 bad.append("an unset depth with a non-zero blink level")
-            new.now, new.window, new.depth, new.blink = now, win, list(r["depth"]), list(r["blink"])
-            new.led_on, new.events, new.tail = list(r["led_on"]), dict(r["events"]), list(r["tail"])
+            new.now, new.window, new.depth, new.blink, new.led_on = now, win, depth, blink, led_on
+            new.events, new.tail = events, tail
             new.input_index, new.discarding = r["input_index"], r["discarding"]
         if bad:
             self._fail(f"IPC semantic violation: {op} reply: {'; '.join(bad[:4])}")

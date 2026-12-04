@@ -605,6 +605,11 @@ class CommsEngine:
             host_ns = time.perf_counter_ns()
             rec = self._generate(s, cfg, t0, host_ns) if generate else None
             arrivals = s.uart.advance(horizon)
+            # Phase 3.8: THE single transport commit. The UART has delivered these bytes (a virtual-transport fact);
+            # they are accounted exactly once here, before and independently of any receiver processing, and no
+            # failure path ever accounts them again.
+            with s.lock:
+                self._on_arrivals(s, arrivals)
             try:
                 if s.host is not None:
                     self._hook("comms_before_ipc")
@@ -613,7 +618,6 @@ class CommsEngine:
                     out = s.receiver.run_until(horizon)
                     ipc_ms = round((time.perf_counter() - ipc0) * 1000, 3)
                     with s.lock:
-                        self._on_arrivals(s, arrivals)
                         for idx, a, v in verdicts:
                             s.awaiting.append((idx, a.packet_seq, v))
                         self._resolve_native(s, out, horizon)
@@ -622,9 +626,7 @@ class CommsEngine:
                 else:
                     verdicts = s.receiver.feed(arrivals, cfg.uart.baud)
                     with s.lock:
-                        self._on_arrivals(s, arrivals)
-                        for a, v in verdicts:
-                            self._resolve_experimental(s, a.packet_seq, v)
+                        self._resolve_experimental_batch(s, verdicts)
             except Exception as e:
                 # Phase 3.7: nothing from the failed operation has been committed (validation precedes commit).
                 # Genuine virtual-transport events are kept; every unresolved receiver outcome becomes an explicit
@@ -634,13 +636,13 @@ class CommsEngine:
                     if s.host is not None and not s.host.failed:
                         s.host.failed = f"receiver processing failure: {type(e).__name__}: {e}"
                     e = NativeHostError(f"receiver processing failure: {type(e).__name__}: {e}")
-                with s.lock:
-                    self._on_arrivals(s, arrivals)  # what the UART actually delivered stays recorded
+                with s.lock:  # transport was committed once above; it is never replayed here
                     s.counts["failed"] += 1
                     s.state, s.error = "error", f"native firmware host failed: {e}"
+                    outcome = "native_host_failed" if s.host is not None else "receiver_failed"
                     for r in list(s.records.values()):
                         if r["result"] is None:
-                            r["result"], r["reason"], r["applied"] = "native_host_failed", str(e), None
+                            r["result"], r["reason"], r["applied"] = outcome, str(e), None
                             r["receiver_time_basis"] = None  # stage keeps the genuine transport stage reached
                     s.in_flight.clear()
                     s.awaiting.clear()
@@ -726,6 +728,35 @@ class CommsEngine:
             rec["decoded_frame_id"] = v.decoded.frame_id
         if v.accepted:
             rec["decoded_states"] = list(v.decoded.states)
+
+    def _resolve_experimental_batch(self, s: CommsSession, verdicts) -> None:
+        """Phase 3.8: plan every experimental-receiver outcome first, then commit them together."""
+        plan, deltas = [], {}
+        last_acc, last_app = s.last_accepted_seq, s.last_applied_seq
+        for a, v in verdicts:
+            rec = s.records.get(a.packet_seq)
+            if rec is None or rec["result"] == "incomplete":
+                continue
+            upd = {"reason_basis": v.reason_basis, "vt_receiver_us": v.complete_at_us,
+                   "receiver_time_basis": "exact_delimiter_arrival"}
+            if v.decoded is not None and v.decoded.frame_id is not None:
+                upd["decoded_frame_id"] = v.decoded.frame_id
+            if v.accepted:
+                upd.update(decoded_states=list(v.decoded.states), result="accepted", reason=None, stage="applied",
+                           applied=True, vt_applied_us=v.complete_at_us)
+                deltas["accepted"] = deltas.get("accepted", 0) + 1
+                deltas["applied"] = deltas.get("applied", 0) + 1
+                last_acc = last_app = a.packet_seq
+            else:
+                upd.update(result="rejected", reason=v.reason, stage="decoded", applied=False)
+                deltas["rejected"] = deltas.get("rejected", 0) + 1
+            plan.append((rec, upd))
+        for rec, upd in plan:  # commit: plain assignments only
+            rec.update(upd)
+            self._maybe_release(s, rec)
+        for k, n in deltas.items():
+            s.counts[k] += n
+        s.last_accepted_seq, s.last_applied_seq = last_acc, last_app
 
     def _resolve_experimental(self, s: CommsSession, seq: int, v) -> None:
         rec = s.records.get(seq)

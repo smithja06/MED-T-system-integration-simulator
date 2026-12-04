@@ -135,3 +135,15 @@ Codex's review of `399a457` raised B-03G.1 (an impossible correlated RUN reply p
 | 6 | Native output traces observable | **Pass**: traces must be time-ordered inside the reported window, with exact per-loop event counts |
 | 14 | Fault injection produces testable outcomes | **Pass**: structural, numeric and semantic violations all fail closed with diagnostics; transport history is kept |
 | 20 | Automated validation | **Pass**: IPC/ownership suites 408 passed / 2 skipped, 5/5 runs; full backend 655 passed / 2 skipped |
+
+## Phase 3.8 update (2026-12-03)
+
+Codex's review of `dd4e90d` raised three blockers: an inexact RUN clock and missing delimiter causality, duplicate UART accounting after a late failure, and decoder exceptions bypassing fail-closed handling. All three are resolved (`native-firmware-host.md` §10; Phase 3.8 closure in `phase-03.4-handoff.md`). **Phase 3 is not declared approved until Codex verifies this.**
+
+| # | Criterion | Phase 3.8 result |
+|---|---|---|
+| 2 | No application before complete scheduled delivery | **Pass**: exact consumption prefix and delimiter causality via the sketch's parser bookkeeping |
+| 6 | Native output traces observable and truthful | **Pass**: exact clock, loop and event counts (including the setup baseline); telemetry returned to callers never aliases confirmed state |
+| 13 | Packet history and counters accurate | **Pass**: exactly-once transport accounting; conservation identities hold under late and early failures |
+| 14 | Fault injection produces testable outcomes | **Pass**: every decoding/validation failure fails closed with a bounded reader |
+| 20 | Automated validation | **Pass**: IPC/ownership suites 466 passed / 2 skipped, 5/5 runs; full backend 761 passed / 2 skipped |

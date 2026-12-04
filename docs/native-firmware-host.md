@@ -172,3 +172,68 @@ Trace retrieval is part of the `RUN`/`STATE` replies (`tail`, `events`); there i
 - **Transport kept:** on any native failure, the virtual-transport events that genuinely happened stay recorded (`stage` keeps `delivered` / `transmitting` / `queued`, along with delivery times and byte counts).
 - **Outcomes marked failed:** each unresolved receiver outcome becomes `native_host_failed` (never accepted, rejected or applied), and no success counter moves.
 - **Health:** the session goes to `error`, the published output is withheld, and a non-protocol exception in receiver processing also fails the host closed.
+
+## 10. Exact execution invariants and exactly-once accounting (Phase 3.8)
+
+**Source identity.** Everything below is derived from the pinned sketch (blob `dcaea93`) and the simulator's mock HAL. Changing the sketch means re-deriving these constants and updating `native_host.py`.
+
+### Exact clock
+
+RUN from the confirmed time `t0` to the horizon `h` runs `N = max(0, ceil((h − t0) / 4000))` loops, computed in integer arithmetic. The reply must report exactly all of these:
+- `now_us = t0 + 4000·N`;
+- `window_us = 4000·N`;
+- `loops = N`;
+- Δpca = 16N, Δgpio ∈ [20N, 24N], Δfreq = 0.
+
+The `setup()` event baseline is deterministic: gpio 4 (`digitalWrite(LOW)` ×4; `pinMode` emits nothing), pca 4 (`setPin` ×4) and freq 1 (`setPWMFreq`). So the first window is validated too, and a genuine STATE right after start matches it.
+
+### FIFO and delimiter causality
+
+- **Tracked queue.** The host keeps every accepted queued byte as `(arrival_us, value)`. An RX/RXV acknowledgement must report exactly the bytes submitted, and a rejected RX/RXV leaves the queue unchanged.
+- **Consumption.** After RUN, the consumed bytes are exactly the longest FIFO prefix with arrival ≤ the loop-ending time, because that is when the last Serial read happens.
+- **Parser replay.** The sketch's `receiveDepthData()` bookkeeping (not its decoder) is replayed over the consumed prefix:
+  - a `0x00` calls `applyPacket()` only if not discarding, then resets the index to 0 and clears discard;
+  - any other byte is stored while `inputIndex < 14`, and sets discard otherwise.
+
+  This predicts `input_index` and `discarding` exactly, and whether `applyPacket()` can have changed the decoded state: that requires a delimiter, while not discarding, with `inputIndex == 14`.
+- **What it checks.** Without such an event, `depth` and `blink` must be unchanged. Parser bookkeeping (index, discard) and time-dependent LED drive and blink may still change. A consumed delimiter is **necessary** for an application, not proof that the firmware accepted the frame (a CRC failure is still possible).
+
+### Complete reply boundary
+
+The stages run in order:
+1. **Framing:** the reader uses `readline(16385)`; an oversized line is drained in bounded chunks and reported as oversized, never accumulated.
+2. **Size:** `MAX_REPLY_CHARS = 16384`. The largest valid reply is under 3 KB (16-element arrays and at most 32 trace entries, regardless of the RUN window, which is capped at 10 s); a line-length check at decode adds defence in depth.
+3. **Text:** strict UTF-8.
+4. **JSON:** any decoder exception fails closed (`JSONDecodeError`, `RecursionError`, the int-digit `ValueError`, …).
+5. **Object shape, request id, operation, exact fields and total numeric checks** (§8, §9).
+6. **Exact semantics** (above).
+7. **Commit** of the confirmed state.
+
+Every failure raises `NativeProtocolError` and marks the host failed, keeping the last confirmed state. Later requests are refused, ownership is unchanged, and a replacement host gets a fresh queue and id scope.
+
+### Confirmed-state ownership
+
+The confirmed state is held in tuples. Replies returned to callers are separate objects, so mutating them (including nested trace entries) cannot affect later validation.
+
+### Exactly-once transport accounting (runtime)
+
+- **One commit point.** `_tick` commits the UART's deliveries (`_on_arrivals`) **once**, immediately after `uart.advance(horizon)` and before any receiver processing.
+- **Failure handler.** It never re-accounts transport; it only marks unresolved receiver outcomes `native_host_failed` (or `receiver_failed` for the in-process experimental receiver).
+- **Receiver outcomes** are planned first and committed together, for both profiles.
+- **Conservation identities** (asserted in tests):
+  - `counts.delivered == uart.frames_delivered` = the number of records with a delivery time;
+  - `counts.bytes_delivered == uart.bytes_delivered`;
+  - `applied ≤ accepted ≤ delivered`;
+  - no failed record is also applied.
+
+### Test methodology
+
+`test_comms_phase38.py` tests properties over deterministic, seeded, bounded workloads on real children. Authentic replies must be **accepted**, which proves the model matches the real firmware; targeted mutations must be **rejected** and leave the host failed closed. It covers:
+- the clock oracle over boundary-adjacent horizons;
+- the setup baseline;
+- seeded frame schedules: complete, partial, malformed, empty, oversized/discarding and split across RUNs, with delimiters exactly on and 1 µs after a read boundary;
+- queue and parser contradictions;
+- a 14-case decoding and validation boundary table, plus real-reader UTF-8 and oversize faults;
+- aliasing;
+- exactly-once accounting under late and early failures, across manual, continuous, batch and both profiles, plus a seeded conservation property;
+- runtime recovery with a held reader.

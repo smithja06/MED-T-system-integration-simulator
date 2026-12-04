@@ -213,11 +213,15 @@ def test_g_reader_exception_is_recorded_and_cleanup_completes(env, monkeypatch):
     real_popen = native_host.subprocess.Popen
 
     class FirstLineThenBoom:
-        def __init__(self, real):
-            self._real = real
+        """Phase 3.8: the reader uses bounded readline(); the fault is injected on that primitive."""
 
-        def __iter__(self):
-            yield next(iter(self._real))  # the real "ready" line
+        def __init__(self, real):
+            self._real, self._calls = real, 0
+
+        def readline(self, *a):
+            self._calls += 1
+            if self._calls == 1:
+                return self._real.readline(*a)  # the real "ready" line
             raise RuntimeError("reader boom")
 
         def __getattr__(self, n):
