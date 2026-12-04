@@ -98,7 +98,10 @@ class EmbeddedSpec(BaseModel):
     measure_frames: int = Field(300, ge=2, le=100_000, description="throughput mode")
     warmup_s: float = Field(2.0, ge=0, le=600, description="realtime mode")
     measure_s: float = Field(10.0, gt=0, le=3600, description="realtime mode")
-    max_duration_s: float = Field(900.0, gt=0, le=7200, description="hard bound on the whole run")
+    max_duration_s: float = Field(900.0, gt=0, le=7200,
+                                  description="hard bound on the mode's execution from the moment the input is open "
+                                              "(warm-up + measurement; start-up and result writing excluded). "
+                                              "Reaching it before the target is 'incomplete', never 'completed'")
     cv_threads: Optional[int] = Field(None, ge=0, le=64, description="None = OpenCV default (recorded)")
     instrumentation: Literal["full", "reduced"] = "full"
     trace_frames: int = Field(24, ge=0, le=500, description="per-frame correctness trace (full instrumentation)")
@@ -340,7 +343,7 @@ class Workload:
                 if measured:
                     b_ns = time.perf_counter_ns()
             if a_ns is not None:
-                cpu_b = proc.cpu_times()
+                cpu_b, cpu_b_ns = proc.cpu_times(), time.perf_counter_ns()
                 phase("measure_end")
         finally:
             src.close()
@@ -351,14 +354,15 @@ class Workload:
             proc_s = sum(self.series["total_ms"].a) / 1000 if "total_ms" in self.series else None
             win = {"definition": "A = before acquiring the first measured frame; B = after the last measured frame "
                                  "completed (perf_counter, host monotonic)",
-                   "elapsed_s": round(el, 6), "warmup_frames": sp.warmup_frames,
+                   "elapsed_s": round(el, 6), "requested_measure_frames": sp.measure_frames,
+                   "warmup_frames": sp.warmup_frames,
                    "rates": {"completed_fps_acquisition_inclusive": round(done / el, 3) if el > 0 else None,
                              "processing_only_fps": round(done / proc_s, 3) if proc_s else None,
                              "packets_prepared_per_s": round(self.counts["packets_prepared"] / el, 3) if el > 0 else None,
                              "source_nominal_fps": getattr(src, "nominal_fps", None),
                              "note": "processing_only_fps = completed / sum(per-frame processing time); it excludes "
                                      "acquisition. Neither is a camera input rate."},
-                   "cpu": _cpu(cpu_a, cpu_b, el)}
+                   "cpu": _cpu(cpu_a, cpu_b, (cpu_b_ns - a_ns) / 1e9)}
         return {"status": status, "reason": reason, "window": win}
 
     def run_realtime(self) -> dict:
@@ -368,8 +372,10 @@ class Workload:
         slot: list = []  # at most one (frame, frame_id, capture_ns, acquire_ms)
         state = {"done": False, "occupied_on_capture": 0, "captures": 0, "error": None}
         t_start = time.perf_counter_ns()
-        a_ns = t_start + int(sp.warmup_s * 1e9)
+        deadline_ns = t_start + int(sp.max_duration_s * 1e9)
+        a_ns = t_start + int(sp.warmup_s * 1e9)  # scheduled boundaries (membership)
         b_ns = a_ns + int(sp.measure_s * 1e9)
+        end = {"ns": None}  # ACTUAL end of the run (monotonic), set under the lock when the processing loop stops
         stop = threading.Event()
 
         def capture():
@@ -393,6 +399,8 @@ class Workload:
                         break
                     in_win = a_ns <= now <= b_ns
                     with lock:
+                        if end["ns"] is not None:  # the run has ended: later captures are not offered
+                            break
                         state["captures"] += 1
                         if in_win:
                             self.counts["offered"] += 1
@@ -413,25 +421,34 @@ class Workload:
 
         proc = psutil.Process()
         cpu_a = cpu_b = None
+        cpu_a_ns = cpu_b_ns = None
         status, reason = "completed", None
+        end_kind = "window_end"
         th = threading.Thread(target=capture, name="rt-capture", daemon=True)
         th.start()
         try:
             while True:
-                if self.cancel.is_set():
-                    status, reason = "cancelled", "cancelled during the run"
-                    break
                 now = time.perf_counter_ns()
+                if self.cancel.is_set():
+                    status, reason, end_kind = "cancelled", "cancelled during the run", "cancelled"
+                    break
+                if now > deadline_ns:
+                    end_kind = "max_duration"
+                    status, reason = "incomplete", (
+                        f"max_duration_s {sp.max_duration_s} reached before the target (warm-up {sp.warmup_s} s + "
+                        f"measurement {sp.measure_s} s)")
+                    break
                 if cpu_a is None and now >= a_ns:
                     phase("measure_start")
-                    cpu_a = proc.cpu_times()
+                    cpu_a, cpu_a_ns = proc.cpu_times(), time.perf_counter_ns()
                 if now > b_ns:
                     break
                 with lock:
                     if not slot:
                         if state["done"]:
+                            end_kind = "input_ended"
                             break
-                        lock.wait(0.05)
+                        lock.wait(max(0.001, min(0.05, (deadline_ns - now) / 1e9)))
                         if not slot:
                             continue
                     frame, fid, cap_ns, acq = slot.pop()
@@ -446,30 +463,41 @@ class Workload:
                     self._add("wait_in_slot_ms", (t_take - cap_ns) / 1e6)
                 if t_done > b_ns:
                     break
-            cpu_b = proc.cpu_times()
-            phase("measure_end")
         finally:
+            with lock:
+                end["ns"] = time.perf_counter_ns()
+            if cpu_a is not None:
+                cpu_b, cpu_b_ns = proc.cpu_times(), time.perf_counter_ns()
+                phase("measure_end")
             stop.set()
             th.join(5)
             src.close()
         if state["error"]:
-            status, reason = "failed", state["error"]
-        elif status == "completed" and time.perf_counter_ns() < b_ns:
+            status, reason, end_kind = "failed", state["error"], "error"
+        elif status == "completed" and end["ns"] < b_ns:
             status, reason = "incomplete", "input ended before the end of the measurement window"
-        el = sp.measure_s
+        # ACTUAL measurement interval: [A, min(B, actual end)]; 0 when the run ended during warm-up
+        started = end["ns"] >= a_ns
+        el = max(0.0, (min(b_ns, end["ns"]) - a_ns) / 1e9) if started else 0.0
         c = self.counts
-        win = {"definition": "A = start + warmup_s, B = A + measure_s (perf_counter). Offered = captures in [A, B]; "
-                             "completed = frames whose processing completed in [A, B].",
-               "elapsed_s": el, "warmup_s": sp.warmup_s,
-               "rates": {"input_fps": round(c["offered"] / el, 3), "completed_fps": round(c["completed"] / el, 3),
-                         "classification_fps": round((c["actionable"] + c["not_actionable"]) / el, 3),
-                         "packets_prepared_per_s": round(c["packets_prepared"] / el, 3),
+
+        def rate(x):
+            return round(x / el, 3) if el > 0 else None
+        win = {"definition": "A = start + warmup_s (scheduled), B = min(A + measure_s, actual end of the run) "
+                             "(perf_counter, monotonic). Offered = captures in [A, B]; completed = frames whose "
+                             "processing completed in [A, B]. Rates divide by the ACTUAL B - A.",
+               "elapsed_s": round(el, 6), "requested_measure_s": sp.measure_s, "warmup_s": sp.warmup_s,
+               "measurement_started": started, "end": end_kind,
+               "run_elapsed_s": round((end["ns"] - t_start) / 1e9, 6), "max_duration_s": sp.max_duration_s,
+               "rates": {"input_fps": rate(c["offered"]), "completed_fps": rate(c["completed"]),
+                         "classification_fps": rate(c["actionable"] + c["not_actionable"]),
+                         "packets_prepared_per_s": rate(c["packets_prepared"]),
                          "superseded_fraction": round(c["superseded"] / c["offered"], 4) if c["offered"] else None,
                          "slot_occupied_at_capture": state["occupied_on_capture"],
                          "source_nominal_fps": getattr(src, "nominal_fps", None),
                          "note": "Real-time playback is source-limited: completed_fps at the source fps is not "
                                  "maximum processing capacity."},
-               "cpu": _cpu(cpu_a, cpu_b, el)}
+               "cpu": _cpu(cpu_a, cpu_b, (cpu_b_ns - cpu_a_ns) / 1e9) if cpu_a_ns is not None else None}
         return {"status": status, "reason": reason, "window": win}
 
     def run(self) -> dict:
@@ -528,7 +556,9 @@ def _cpu(a, b, elapsed_s: float) -> Optional[dict]:
         return None
     used = (b.user - a.user) + (b.system - a.system)
     return {"process_cpu_s": round(used, 4), "cpu_equivalents_used": round(used / elapsed_s, 4),
-            "note": "this process's user+system CPU time over the window / elapsed time (1.0 = one CPU busy)"}
+            "interval_s": round(elapsed_s, 6),
+            "note": "this process's user+system CPU time / the monotonic interval between the two CPU readings "
+                    "(1.0 = one CPU busy)"}
 
 
 def _ru_maxrss_mb() -> Optional[float]:
