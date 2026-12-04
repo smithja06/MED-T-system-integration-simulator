@@ -357,7 +357,8 @@ def test_i_application_shutdown_uses_ownership_aware_cleanup(env):
     h.proc.stdin.fail = 0
     r = e.shutdown()
     assert r == {"released": True, "retired": True, "accounting_outstanding": 0, "error": None,
-                 "outstanding": None}  # Phase 3.10: retirement reported separately and released_everything(h)
+                 "outstanding": None}  # Phase 3.10: retirement reported separately
+    assert released_everything(h)  # physical release verified directly (restored in Phase 3.11)
 
 
 def test_i_api_reports_rollback_and_refuses_replacement(env):

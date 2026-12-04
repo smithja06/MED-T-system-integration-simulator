@@ -74,6 +74,11 @@ Phase 3.9 (complete framing and EOF):
     ``_closing``: an unexpected EOF (not during close()) marks the host FAILED at once (no further reply is possible)
     and calls ``on_unexpected_eof(why)`` so the owner stops advertising a healthy host; EOF during close() is normal.
 
+Phase 3.11 (failure state vs promotion): ``failed`` is written under ``health_lock`` (the reader's EOF record
+included), and the owner's promotion decision reads it under the same lock (session.lock -> health_lock). A failure
+recorded before the decision prevents promotion; one recorded after it is delivered by ``on_unexpected_eof``, which is
+always invoked with no host lock held, and moves the already-running session to error.
+
 Phase 3.10 (ACTUAL terminators): universal-newline translation is gone from the reply path, because it turned a lone
 CR (e.g. the first half of a CRLF followed by EOF) into a complete line. The stdout text wrapper is reconfigured with
 ``newline="\n"`` before the reader starts: lines then end ONLY at LF and come back UNTRANSLATED (a CRLF stays "\r\n",
@@ -288,7 +293,11 @@ class NativeFirmwareHost:
         self._replies: "queue.Queue[Optional[str]]" = queue.Queue(MAX_REPLY_QUEUE)
         self._stderr: deque[str] = deque(maxlen=50)
         self._lock = threading.Lock()
-        self.failed: Optional[str] = None
+        # Phase 3.11: the native FAILURE STATE and the owner's promotion decision share this lock. Lock order:
+        # session.lock -> health_lock (never the reverse). It is held only for plain reads/assignments: no IO, no
+        # callback, no other lock is ever acquired under it, so it cannot take part in a deadlock.
+        self.health_lock = threading.Lock()
+        self._failed: Optional[str] = None
         self.ready: Optional[dict] = None
         self.exit_info: Optional[str] = None
         self.requests = 0
@@ -301,6 +310,28 @@ class NativeFirmwareHost:
         self._closing = threading.Event()  # readers stop blocking on the reply queue once cleanup begins
         self.test_hooks: dict = {}  # tests only: "reader_before_exit"(stream) runs in the reader just before it ends
         self.on_unexpected_eof = None  # Phase 3.9: owner callback(why), from the reader thread, never under its locks
+
+    @property
+    def failed(self) -> Optional[str]:
+        return self._failed  # a single reference read (callable with or without health_lock held)
+
+    @failed.setter
+    def failed(self, why: Optional[str]) -> None:
+        with self.health_lock:
+            self._failed = why
+
+    def health_failure_locked(self) -> Optional[str]:
+        """Phase 3.11: why this host cannot become (or stay) operational; None = healthy. The caller HOLDS
+        ``health_lock``: a failure the reader has recorded is therefore always seen, and one it has not recorded yet
+        is recorded strictly after the caller's decision (its callback then reports it to the owner)."""
+        if self._failed:
+            return self._failed
+        if not self.alive:
+            return f"native process exited (code {self.proc.poll() if self.proc is not None else None})"
+        rec = self.readers.get("stdout")
+        if rec is None or not rec.alive or rec.body_done:  # body_done: the reader has already seen the stream end
+            return "native stdout reader is not running"
+        return None
 
     # ------------------------------------------------------------------ lifecycle
     # Phase 3.4: two-stage, transactional startup. Neither stage ever releases what it acquired: on failure the
@@ -424,13 +455,15 @@ class NativeFirmwareHost:
         finally:
             rec.body_done = True
             unexpected = not self._closing.is_set()
-            if unexpected and self.failed is None:  # no further reply can ever arrive: fail closed now
-                self.failed = end
+            with self.health_lock:  # Phase 3.11: recorded atomically w.r.t. the owner's promotion decision
+                if unexpected and self._failed is None:  # no further reply can ever arrive: fail closed now
+                    self._failed = end
+                why = self._failed
             self._publish(None)  # EOF marker (wakes a pending request; earlier complete replies stay ahead of it)
             cb = self.on_unexpected_eof
-            if unexpected and cb is not None:
+            if unexpected and cb is not None:  # never under health_lock: the callback takes the session lock
                 try:
-                    cb(self.failed)
+                    cb(why)
                 except Exception as e:  # the owner's callback must never break reader termination
                     rec.error = rec.error or f"EOF callback failed: {type(e).__name__}: {e}"
             hook = self.test_hooks.get("reader_before_exit")

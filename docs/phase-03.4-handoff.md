@@ -120,6 +120,33 @@ PASS  Scenario B: start=CommsStartRollbackIncomplete; failed child still owned b
 - **Frontend types.** The frontend TypeScript union does not list the new `start_failed` state. The UI shows the state verbatim and offers Stop (its existing behaviour for non-idle states), so the UI can retry cleanup, but no dedicated failed-startup view was added (frontend out of scope).
 - **Truthful, not forced.** A resource that never releases (for example a child that survives kill) keeps the subsystem in `start_failed`/`retiring` indefinitely. This is intended.
 
+## Phase 3.11 closure: focused operational closure (2026-12-04)
+
+Codex's review of `7a8a710` raised two operational P1 blockers. Both are fixed without any further architectural change (`native-firmware-host.md` §13).
+
+| | Root cause | Correction |
+|---|---|---|
+| **1. Stop vs ledger-confirmed deliveries** | `_abandon_pending` (and the accounting-failure path) inferred delivery from the packet record and the uncommitted journal only. A delivery the ledger had committed but not yet projected was therefore called `not_delivered`/`abandoned`. A retried Stop restored the timestamp, but the wrong terminal outcome stayed | Both classifiers consult the ledger's unprojected deliveries first: `incomplete` if the frame lacked its delimiter, otherwise `receiver_unresolved`. `unreconciled` ownership is unchanged |
+| **2. Native failure vs promotion** | The reader wrote `host.failed` with no lock shared with Start. Start checked liveness, the child then exited, the reader recorded EOF and blocked in its callback (still alive), and Start promoted a session with a known failed host | `health_lock`: every failure write and the promotion decision take it (`session.lock` → `health_lock`); the EOF callback runs with no host lock held |
+
+**Restored assertions.** `test_comms_phase34.py::test_i_application_shutdown_uses_ownership_aware_cleanup` (`released_everything(h)`) and `test_comms_phase35.py::test_c_d_shutdown_with_live_reader` (`fully_released(h)`) had their direct physical-release checks folded into comments in Phase 3.10. They are real assertions again, next to the new shutdown fields.
+
+**Evidence:**
+- **Reproductions.** `scripts/repro_phase311.py`: 5 of 5 fail at `7a8a710` (four packets `not_delivered`/`abandoned` after the retry, or 2 of 4 in the partial variant; Start returned a session promoted to `running` with `host.failed` set). All 5 pass now.
+- **Tests.** `test_comms_phase311.py`: 22 tests, 18 of which fail at `7a8a710`. They cover:
+  - both profiles × projection failing before the first record or after two;
+  - Stop twice while the fault persists, then retried Stop, with replacement Start before and after reconciliation;
+  - the complete history checked, with an earlier genuine outcome preserved;
+  - ledger-confirmed incomplete frames, and undelivered packets still abandoned;
+  - Codex's startup timing with the real process ×10;
+  - a pre-recorded failure, a genuinely later failure (running → error, no deadlock), no host lock held in the callback, and setter/decision serialization.
+- **Runs.** Comms, native and API suites: 631 passed / 2 skipped on 5 of 5 runs. Race and lifecycle subset: 32 passed on 5 of 5. Reproductions 3.1 to 3.11 all pass. Full backend: 1425 passed / 2 skipped. Chromium comms: 8 passed. No native process, open pipe or reader/worker thread remains (fixture and `released(h)` checks).
+- **Unchanged.** V1, UART timing, the pinned sketch, vision, tactile (Phase 4A.6 `176df39`), API and frontend.
+
+**Deferred** (recorded in `technical-debt.md`, not expanded here): TD-12 (oversize diagnostic at exactly 16,385 non-CR characters), TD-13 (unbounded open-frame source provenance during sustained truncation; **must be revisited before unrestricted endurance or resource-constrained testing**), TD-14 (simulated allocation failure inside the final enqueue assignment block). TD-04 to TD-08, TD-10 and TD-11 are unchanged. TD-09 is closed.
+
+**Phase 3 is not declared accepted until Codex verifies this checkpoint.** Phase 4B is not started.
+
 ## Phase 3.10 closure: communications transaction integrity and lifecycle consistency (2026-12-04)
 
 Codex's review of `19924cf` confirmed the Phase 3.9 guarantees and raised five P1 blockers plus two P2 findings. Phase 3.10 resolves them with one transaction model (`native-firmware-host.md` §12, including the transaction-boundary inventory).

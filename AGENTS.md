@@ -98,6 +98,8 @@ This guidance applies to every coding agent (Claude Code, Codex, others) working
     - (Phase 3.10) stdout keeps its actual terminators (`newline="\n"`): only LF or a complete CRLF ends a frame, and a lone CR is never a terminator. Never reintroduce universal-newline reads;
     - a session is promoted to `running` only in one session-lock section that re-checks host health. The EOF callback records `host_failure` in every state;
     - transport accounting is the immutable `TransportLedger`: prepare (pure), commit (one assignment), project (idempotent), acknowledge. Never add a separate progress flag or increment delivery counters elsewhere;
+    - (Phase 3.11) a delivery committed in the `TransportLedger` takes precedence over its packet-record projection: never classify it `not_delivered` (use `_ledger_deliveries`);
+    - (Phase 3.11) every native `failed` write and the promotion decision take `host.health_lock`; lock order `session.lock` -> `health_lock`; never acquire anything, do IO or invoke a callback under `health_lock`;
     - physical release is not retirement: a session with outstanding events stays current in `unreconciled` (Start refused, Stop retries);
     - enqueue = sequence allocation + UART enqueue + record/counters in one `s.lock` section, rolled back on failure. The stage only moves forward (`_raise_stage`), and decoder events carry frame `sources`;
     - (Phase 3.4) `CommsEngine.start()` publishes the provisional session (`starting`) before acquiring anything, and native startup is `launch()` + `handshake()`, which never clean up themselves;

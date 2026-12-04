@@ -168,7 +168,8 @@ def test_c_d_shutdown_with_live_reader(env, stream):
     join_reader(h, stream)
     r = e.shutdown()
     assert r == {"released": True, "retired": True, "accounting_outstanding": 0, "error": None,
-                 "outstanding": None}  # Phase 3.10: retirement reported separately and fully_released(h)
+                 "outstanding": None}  # Phase 3.10: retirement reported separately
+    assert fully_released(h)  # physical release verified directly (restored in Phase 3.11)
 
 
 # ------------------------------------------------------------------------------------------------------------ E

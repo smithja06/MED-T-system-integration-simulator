@@ -429,3 +429,29 @@ This updates the Phase 3.9 matrix above. Rows not listed here are unchanged.
 
 - **Diagnostics UI.** Presenting outstanding event counts, unresolved totals, receiver-event details, accounting recovery and mixed-frame provenance is deferred to Phase 4B. Phase 3.10 shows only a notice for `unreconciled` and keeps the Stop button available.
 - **Tactile output.** A Phase 4B tactile output fed by comms results must treat `mixed` and `host_inferred` evidence as non-authoritative. It must not act on `receiver_unresolved`, `incomplete` or failed outcomes.
+
+## 13. Operational closure: ledger precedence at Stop and synchronized promotion (Phase 3.11)
+
+Phase 3.11 fixes only the two operational P1 findings from Codex's review of `7a8a710`. Nothing else is redesigned.
+
+**Stop respects ledger-confirmed deliveries.** The `TransportLedger` is authoritative. A delivery it has committed is genuine even while the projection onto the packet record is pending or has failed. `_ledger_deliveries(s)` lists those unprojected deliveries. Both terminal classifiers consult it before choosing an outcome: `_abandon_pending` at Stop, and the accounting-failure path in `_advance_transport`.
+- A ledger-confirmed packet is never `not_delivered`/`abandoned`.
+- If its frame ended without a delimiter, it is `incomplete` (a transport fact that needs no receiver).
+- Otherwise it is `receiver_unresolved`. No receiver evidence existed, so none is fabricated.
+- Genuine earlier receiver outcomes are never touched.
+- The session still stays `unreconciled` while projection is pending, and Start is refused. A retried Stop projects the timestamps and stages (forward-only) and retires the session. The outcomes, counters (`abandoned`, `unresolved`, `incomplete`, `delivered`) and history agree.
+
+**Native failure and promotion share one synchronization boundary.** `NativeFirmwareHost.health_lock` protects the failure state:
+- Every `failed` write takes it, including the reader's EOF record.
+- Start's promotion decision holds `session.lock` and then `health_lock` while it checks `host_failure`, `failed`, process liveness and the stdout reader, and sets `running` (`health_failure_locked()`).
+- A reader whose body has already ended (`body_done`) also counts as failed, so a reader that has seen EOF but not yet recorded it cannot be mistaken for healthy.
+
+The outcome is one of two orderings:
+- **The failure was recorded first.** Promotion is refused and Start rolls back with the usual cleanup contract.
+- **The failure is recorded later.** The reader waits for `health_lock`, records the failure after the decision, then invokes `on_unexpected_eof` with **no host lock held**. That callback takes `session.lock` and moves the running session to `error`.
+
+**Lock order:** `session.lock` → `health_lock`. Nothing is acquired under `health_lock`, and no IO or callback runs under it, so it cannot deadlock. The `failed` getter is a single reference read and takes no lock.
+
+**Evidence:**
+- `scripts/repro_phase311.py`: 5 cases (four ledger cases across both profiles × projection failing at the first record or after two, plus Codex's startup timing with the real native process). All 5 fail at `7a8a710` and pass now.
+- `test_comms_phase311.py`: 22 tests; 18 fail at `7a8a710`.

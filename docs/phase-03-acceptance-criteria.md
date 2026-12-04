@@ -172,3 +172,13 @@ Codex's review of `19924cf` raised five P1 blockers: (A) a partial CRLF, (B) sta
 | 14 | Fault injection produces testable outcomes | **Pass**: a 13-point accounting matrix and 6-point enqueue matrix, both against untouched controls |
 | 18 | Clean lifecycle | **Pass**: physical release, reconciliation and retirement are distinct; Start is refused while unreconciled |
 | 20 | Automated validation | **Pass**: targeted suite 609 passed / 2 skipped on 5/5 runs; full backend 1252 passed / 2 skipped; Chromium comms 8 passed |
+
+## Phase 3.11 update (2026-12-04)
+
+Codex's review of `7a8a710` raised two operational P1 blockers: ledger-confirmed deliveries classified `not_delivered` at Stop, and a startup promotion racing the native failure record. Both are fixed (`native-firmware-host.md` §13; Phase 3.11 closure in `phase-03.4-handoff.md`). **Phase 3 is not declared accepted until Codex verifies this.**
+
+| # | Criterion | Phase 3.11 result |
+|---|---|---|
+| 6 | Native output traces observable and truthful | **Pass**: a failure recorded before the promotion decision prevents promotion (shared `health_lock`); a later one moves the session to `error` |
+| 13 | Packet history and counters accurate | **Pass**: a ledger-confirmed delivery is never `not_delivered`; a retried Stop reconciles timestamps, stages, outcomes and counters |
+| 20 | Automated validation | **Pass**: comms suites 631 passed / 2 skipped on 5/5 runs; full backend 1425 passed / 2 skipped; Chromium comms 8 passed |

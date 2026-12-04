@@ -104,6 +104,7 @@ Phase 3.10 (one transaction model; see docs/native-firmware-host.md section 12 f
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 import logging
@@ -372,7 +373,10 @@ class CommsEngine:
                 else:
                     s.receiver = Experimental24Receiver()
                 self._hook("comms_before_promotion", s)
-                with s.lock:  # Phase 3.10: the promotion transaction (the EOF callback takes this lock too)
+                # Phase 3.10/3.11: the promotion transaction. session.lock (the EOF callback takes it too) and then
+                # the host's health_lock (under which the reader records its failure): the checks and the state
+                # change are one decision that a native failure is either fully before or fully after.
+                with s.lock, (s.host.health_lock if s.host is not None else contextlib.nullcontext()):
                     why = self._startup_failure(s)
                     if why is None:
                         s.state = "running"
@@ -398,20 +402,14 @@ class CommsEngine:
 
     @staticmethod
     def _startup_failure(s: CommsSession) -> Optional[str]:
-        """Phase 3.10: every condition a session needs to become operational, checked at the promotion boundary
-        (under s.lock). None = healthy."""
+        """Phase 3.10/3.11: every condition a session needs to become operational, checked at the promotion boundary
+        (under s.lock AND the host's health_lock). None = healthy."""
         h = s.host
         if h is None:
             return None
         if s.host_failure:
             return s.host_failure
-        if h.failed:
-            return h.failed
-        if not h.alive:
-            return f"native process exited (code {h.proc.poll() if h.proc is not None else None})"
-        if "stdout" not in h.alive_readers():
-            return "native stdout reader is not running"
-        return None
+        return h.health_failure_locked()
 
     def _rollback_start(self, s: CommsSession, cause: Exception) -> None:
         """Release a failed startup with the verified Phase 3.3 contract. Always raises."""
@@ -857,9 +855,10 @@ class CommsEngine:
                              "delivery event(s) remain outstanding and owned (Stop retries)")
             s.counts["failed"] += 1
             why = f"transport accounting failed ({type(first).__name__}: {first})"
-            for r in s.records.values():
-                if r["result"] is None and r["vt_delivered_us"] is not None:  # delivered, never given to a receiver
-                    if r["frame_incomplete"]:
+            confirmed = self._ledger_deliveries(s)  # Phase 3.11: committed deliveries whose projection is pending
+            for q, r in s.records.items():
+                if r["result"] is None and (r["vt_delivered_us"] is not None or q in confirmed):
+                    if r["frame_incomplete"] or confirmed.get(q):  # delivered, never given to a receiver
                         self._set_incomplete(s, r)
                         continue
                     r["result"], r["applied"] = "receiver_unresolved", None
@@ -1184,18 +1183,27 @@ class CommsEngine:
             if rec is not None and rec["stage"] == "queued" and r.delivered > 0:
                 rec["stage"] = "transmitting"
 
+    @staticmethod
+    def _ledger_deliveries(s: CommsSession) -> dict:
+        """Phase 3.11: packet_seq -> frame_incomplete for every delivery the AUTHORITATIVE ledger has committed but not
+        yet projected onto its packet record. These are genuine deliveries even while the record does not show them."""
+        return {q: inc for q, at, inc in s.ledger.unprojected if at is not None}
+
     def _abandon_pending(self, s: CommsSession, why: str) -> None:
-        """Classify packets left without an outcome at Stop. A packet whose delivery is KNOWN (accounted, or its last
-        byte is an outstanding journaled event) is never called not_delivered (Phase 3.9). A packet whose frame is
-        known to be transport-incomplete gets that outcome (it needs no receiver). Records stay reachable through the
-        history, so a later reconciliation still projects its transport facts onto them (Phase 3.10)."""
+        """Classify packets left without an outcome at Stop. A packet whose delivery is KNOWN is never called
+        not_delivered: projected onto its record, committed in the ledger but not yet projected (Phase 3.11: the
+        ledger takes precedence over an incomplete projection), or its last byte is an outstanding journaled event
+        (Phase 3.9). A packet whose frame is known to be transport-incomplete gets that outcome (it needs no
+        receiver); every other delivered packet is receiver_unresolved (no receiver evidence is fabricated). Records
+        stay reachable through the history, so a later reconciliation projects the timestamps and stages onto them."""
         journaled_last = {a.packet_seq for a in s.uart.unacknowledged() if a.last and a.seq >= s.ledger.accounted}
+        confirmed = self._ledger_deliveries(s)
         for seq, rec in list(s.records.items()):
             if rec["result"] is not None:
                 continue
-            if rec["frame_incomplete"]:
+            if rec["frame_incomplete"] or confirmed.get(seq):
                 self._set_incomplete(s, rec)
-            elif rec["vt_delivered_us"] is not None or seq in journaled_last:
+            elif rec["vt_delivered_us"] is not None or seq in confirmed or seq in journaled_last:
                 rec["result"], rec["applied"] = "receiver_unresolved", None
                 rec["reason"] = "delivered; the session ended before a receiver outcome was established"
                 s.counts["unresolved"] += 1
