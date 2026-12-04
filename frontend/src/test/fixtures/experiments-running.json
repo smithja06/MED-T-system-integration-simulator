@@ -1,0 +1,77 @@
+{
+ "active": {
+  "id": "exp-20261204-154603-24b4d6",
+  "name": "w160",
+  "phase": "measuring",
+  "warmup_s": 1.0,
+  "measure_s": 4.0,
+  "batch": "d1c3e551",
+  "measured_s": 2.39,
+  "frames_measured": 73,
+  "phase_elapsed_s": 2.44
+ },
+ "queue": [
+  {
+   "id": "exp-20261204-154603-c2de76",
+   "name": "w320",
+   "warmup_s": 1.0,
+   "measure_s": 4.0
+  }
+ ],
+ "planned_remaining_s_upper": 10.0,
+ "max_queue": 10,
+ "results_dir_name": "res_fx",
+ "defaults": {
+  "name": "experiment",
+  "source_kind": "synthetic",
+  "synthetic": {
+   "scene": "global_translation",
+   "width": 640,
+   "height": 480,
+   "fps": 30.0,
+   "speed_px_per_frame": 2.0,
+   "seed": 1234,
+   "frame_count": null
+  },
+  "video_file": null,
+  "video_loop": true,
+  "webcam_device": 0,
+  "playback": "realtime",
+  "process_width": 320,
+  "canny_low": 60,
+  "canny_high": 150,
+  "dis_preset": "ultrafast",
+  "compensation": "none",
+  "profile": "experimental24",
+  "strategy": "combined_table",
+  "experimental_mapping": null,
+  "legacy_mapping": null,
+  "normalization": null,
+  "send_hz": 20.0,
+  "delivery_delay_us": 0,
+  "drop_probability": 0.0,
+  "corrupt_probability": 0.0,
+  "truncate_probability": 0.0,
+  "uart_seed": 1,
+  "motor_command_timeout_us": 250000,
+  "warmup_s": 2.0,
+  "measure_s": 15.0,
+  "measure_frames": null,
+  "instrumentation": "full",
+  "resource_sample_s": 0.5
+ },
+ "options": {
+  "strategies": [
+   "combined_table",
+   "combined_weighted",
+   "edge_only",
+   "motion_only"
+  ],
+  "profiles": [
+   "experimental24",
+   "legacy16"
+  ],
+  "truncate_limit": 0.2
+ },
+ "history": []
+}

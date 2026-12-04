@@ -1,6 +1,7 @@
 import type { CommsConfig, EngineStatus, SimulatorConfig } from "../contracts/generated";
 import type { PacketRecord } from "../contracts/comms";
 import type { IntegratedMessage, IntegrationConfig } from "../contracts/integrated";
+import type { Comparison, ExperimentSpec, ExperimentsStatus, PerfLive } from "../contracts/perf";
 
 export interface SourcesInfo {
   synthetic_scenes: string[];
@@ -106,4 +107,17 @@ export const api = {
   patchIntegrated: (patch: DeepPartial<IntegrationConfig>) => request<IntegrationConfig>("PATCH", "/api/integrated/config", patch),
   integratedControl: (action: "start" | "stop" | "restart" | "pause" | "resume") =>
     request<IntegratedMessage>("POST", `/api/integrated/${action}`),
+  // Phase 5A performance laboratory
+  perfLive: () => request<PerfLive>("GET", "/api/perf/live"),
+  experiments: () => request<ExperimentsStatus>("GET", "/api/experiments"),
+  runExperiments: (runs: Partial<ExperimentSpec>[]) => request<ExperimentsStatus & { queued: string[] }>("POST", "/api/experiments/run", { runs }),
+  cancelExperiments: () => request<{ cancelled_active: string | null; removed_from_queue: string[] }>("POST", "/api/experiments/cancel"),
+  deleteExperiment: (id: string) => request<{ deleted: boolean }>("DELETE", `/api/experiments/${encodeURIComponent(id)}`),
+  compareExperiments: (ids: string[]) => request<Comparison>("GET", `/api/experiments/compare?ids=${ids.map(encodeURIComponent).join(",")}`),
+};
+
+export const exportUrls = {
+  json: (id: string) => `/api/experiments/${encodeURIComponent(id)}/export.json`,
+  csv: (ids: string[], table: "summary" | "stages" | "samples" | "timeline") =>
+    `/api/experiments/export.csv?ids=${ids.map(encodeURIComponent).join(",")}&table=${table}`,
 };

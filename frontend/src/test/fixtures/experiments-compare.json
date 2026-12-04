@@ -1,0 +1,785 @@
+{
+ "baseline": "exp-20261204-154603-24b4d6",
+ "experiments": [
+  {
+   "id": "exp-20261204-154603-24b4d6",
+   "name": "w160",
+   "status": "completed",
+   "complete": true,
+   "reason": null,
+   "started_utc": "2026-12-04T15:46:03+00:00",
+   "batch": "d1c3e551",
+   "source_kind": "synthetic",
+   "input_identity": "synthetic:c65d075df2e6381c",
+   "profile": "experimental24",
+   "process_width": 160,
+   "strategy": "combined_table",
+   "compensation": "none",
+   "send_hz": 20.0,
+   "instrumentation": "full",
+   "elapsed_s": 4.018,
+   "processing_fps": 30.114,
+   "apply_hz": 19.91,
+   "processing_total_mean_ms": 2.9468,
+   "processing_total_p95_ms": 4.0556,
+   "cpu_backend_pct_one_cpu": 125.3,
+   "rss_peak_mb": 98.08
+  },
+  {
+   "id": "exp-20261204-154603-c2de76",
+   "name": "w320",
+   "status": "completed",
+   "complete": true,
+   "reason": null,
+   "started_utc": "2026-12-04T15:46:09+00:00",
+   "batch": "d1c3e551",
+   "source_kind": "synthetic",
+   "input_identity": "synthetic:c65d075df2e6381c",
+   "profile": "experimental24",
+   "process_width": 320,
+   "strategy": "combined_table",
+   "compensation": "none",
+   "send_hz": 20.0,
+   "instrumentation": "full",
+   "elapsed_s": 4.0348,
+   "processing_fps": 30.237,
+   "apply_hz": 19.58,
+   "processing_total_mean_ms": 2.9521,
+   "processing_total_p95_ms": 3.9369,
+   "cpu_backend_pct_one_cpu": 91.38,
+   "rss_peak_mb": 107.29
+  }
+ ],
+ "metrics": [
+  {
+   "key": "capture_fps",
+   "unit": "fps",
+   "values": [
+    30.114,
+    30.237
+   ],
+   "diffs": [
+    {
+     "abs": 0.0,
+     "pct": 0.0
+    },
+    {
+     "abs": 0.123,
+     "pct": 0.41
+    }
+   ]
+  },
+  {
+   "key": "processing_fps",
+   "unit": "fps",
+   "values": [
+    30.114,
+    30.237
+   ],
+   "diffs": [
+    {
+     "abs": 0.0,
+     "pct": 0.0
+    },
+    {
+     "abs": 0.123,
+     "pct": 0.41
+    }
+   ]
+  },
+  {
+   "key": "classification_hz",
+   "unit": "Hz",
+   "values": [
+    28.87,
+    29.741
+   ],
+   "diffs": [
+    {
+     "abs": 0.0,
+     "pct": 0.0
+    },
+    {
+     "abs": 0.871,
+     "pct": 3.02
+    }
+   ]
+  },
+  {
+   "key": "send_hz",
+   "unit": "Hz",
+   "values": [
+    19.661,
+    19.58
+   ],
+   "diffs": [
+    {
+     "abs": 0.0,
+     "pct": 0.0
+    },
+    {
+     "abs": -0.081,
+     "pct": -0.41
+    }
+   ]
+  },
+  {
+   "key": "apply_hz",
+   "unit": "Hz",
+   "values": [
+    19.91,
+    19.58
+   ],
+   "diffs": [
+    {
+     "abs": 0.0,
+     "pct": 0.0
+    },
+    {
+     "abs": -0.33,
+     "pct": -1.66
+    }
+   ]
+  },
+  {
+   "key": "processing_total_mean_ms",
+   "unit": "ms",
+   "values": [
+    2.9468,
+    2.9521
+   ],
+   "diffs": [
+    {
+     "abs": 0.0,
+     "pct": 0.0
+    },
+    {
+     "abs": 0.0053,
+     "pct": 0.18
+    }
+   ]
+  },
+  {
+   "key": "processing_total_p50_ms",
+   "unit": "ms",
+   "values": [
+    2.4501,
+    2.7897
+   ],
+   "diffs": [
+    {
+     "abs": 0.0,
+     "pct": 0.0
+    },
+    {
+     "abs": 0.3396,
+     "pct": 13.86
+    }
+   ]
+  },
+  {
+   "key": "processing_total_p95_ms",
+   "unit": "ms",
+   "values": [
+    4.0556,
+    3.9369
+   ],
+   "diffs": [
+    {
+     "abs": 0.0,
+     "pct": 0.0
+    },
+    {
+     "abs": -0.1187,
+     "pct": -2.93
+    }
+   ]
+  },
+  {
+   "key": "processing_total_p99_ms",
+   "unit": "ms",
+   "values": [
+    21.1383,
+    6.6455
+   ],
+   "diffs": [
+    {
+     "abs": 0.0,
+     "pct": 0.0
+    },
+    {
+     "abs": -14.4928,
+     "pct": -68.56
+    }
+   ]
+  },
+  {
+   "key": "acquire_mean_ms",
+   "unit": "ms",
+   "values": [
+    2.4445,
+    2.3616
+   ],
+   "diffs": [
+    {
+     "abs": 0.0,
+     "pct": 0.0
+    },
+    {
+     "abs": -0.0829,
+     "pct": -3.39
+    }
+   ]
+  },
+  {
+   "key": "resize_mean_ms",
+   "unit": "ms",
+   "values": [
+    0.6385,
+    0.1829
+   ],
+   "diffs": [
+    {
+     "abs": 0.0,
+     "pct": 0.0
+    },
+    {
+     "abs": -0.4556,
+     "pct": -71.35
+    }
+   ]
+  },
+  {
+   "key": "grayscale_mean_ms",
+   "unit": "ms",
+   "values": [
+    0.0815,
+    0.0607
+   ],
+   "diffs": [
+    {
+     "abs": 0.0,
+     "pct": 0.0
+    },
+    {
+     "abs": -0.0208,
+     "pct": -25.52
+    }
+   ]
+  },
+  {
+   "key": "canny_mean_ms",
+   "unit": "ms",
+   "values": [
+    0.8307,
+    1.0496
+   ],
+   "diffs": [
+    {
+     "abs": 0.0,
+     "pct": 0.0
+    },
+    {
+     "abs": 0.2189,
+     "pct": 26.35
+    }
+   ]
+  },
+  {
+   "key": "edge_aggregation_mean_ms",
+   "unit": "ms",
+   "values": [
+    0.1792,
+    0.0798
+   ],
+   "diffs": [
+    {
+     "abs": 0.0,
+     "pct": 0.0
+    },
+    {
+     "abs": -0.0994,
+     "pct": -55.47
+    }
+   ]
+  },
+  {
+   "key": "dis_flow_mean_ms",
+   "unit": "ms",
+   "values": [
+    0.1955,
+    0.4293
+   ],
+   "diffs": [
+    {
+     "abs": 0.0,
+     "pct": 0.0
+    },
+    {
+     "abs": 0.2338,
+     "pct": 119.59
+    }
+   ]
+  },
+  {
+   "key": "flow_aggregation_mean_ms",
+   "unit": "ms",
+   "values": [
+    0.6154,
+    0.7526
+   ],
+   "diffs": [
+    {
+     "abs": 0.0,
+     "pct": 0.0
+    },
+    {
+     "abs": 0.1372,
+     "pct": 22.29
+    }
+   ]
+  },
+  {
+   "key": "motion_compensation_mean_ms",
+   "unit": "ms",
+   "values": [
+    null,
+    null
+   ],
+   "diffs": [
+    {
+     "abs": null,
+     "pct": null
+    },
+    {
+     "abs": null,
+     "pct": null
+    }
+   ]
+  },
+  {
+   "key": "classify_mean_ms",
+   "unit": "ms",
+   "values": [
+    3.6213,
+    3.4333
+   ],
+   "diffs": [
+    {
+     "abs": 0.0,
+     "pct": 0.0
+    },
+    {
+     "abs": -0.188,
+     "pct": -5.19
+    }
+   ]
+  },
+  {
+   "key": "export_mean_ms",
+   "unit": "ms",
+   "values": [
+    1.3802,
+    1.228
+   ],
+   "diffs": [
+    {
+     "abs": 0.0,
+     "pct": 0.0
+    },
+    {
+     "abs": -0.1522,
+     "pct": -11.03
+    }
+   ]
+  },
+  {
+   "key": "packet_encode_mean_ms",
+   "unit": "ms",
+   "values": [
+    0.0509,
+    0.052
+   ],
+   "diffs": [
+    {
+     "abs": 0.0,
+     "pct": 0.0
+    },
+    {
+     "abs": 0.0011,
+     "pct": 2.16
+    }
+   ]
+  },
+  {
+   "key": "motor_apply_mean_ms",
+   "unit": "ms",
+   "values": [
+    1.3601,
+    1.2506
+   ],
+   "diffs": [
+    {
+     "abs": 0.0,
+     "pct": 0.0
+    },
+    {
+     "abs": -0.1095,
+     "pct": -8.05
+    }
+   ]
+  },
+  {
+   "key": "jpeg_encode_mean_ms",
+   "unit": "ms",
+   "values": [
+    0.4006,
+    2.6793
+   ],
+   "diffs": [
+    {
+     "abs": 0.0,
+     "pct": 0.0
+    },
+    {
+     "abs": 2.2787,
+     "pct": 568.82
+    }
+   ]
+  },
+  {
+   "key": "cpu_backend_pct_one_cpu",
+   "unit": "%",
+   "values": [
+    125.3,
+    91.38
+   ],
+   "diffs": [
+    {
+     "abs": 0.0,
+     "pct": 0.0
+    },
+    {
+     "abs": -33.92,
+     "pct": -27.07
+    }
+   ]
+  },
+  {
+   "key": "cpu_backend_equivalents",
+   "unit": "CPUs",
+   "values": [
+    1.253,
+    0.9138
+   ],
+   "diffs": [
+    {
+     "abs": 0.0,
+     "pct": 0.0
+    },
+    {
+     "abs": -0.3392,
+     "pct": -27.07
+    }
+   ]
+  },
+  {
+   "key": "rss_peak_mb",
+   "unit": "MiB",
+   "values": [
+    98.08,
+    107.29
+   ],
+   "diffs": [
+    {
+     "abs": 0.0,
+     "pct": 0.0
+    },
+    {
+     "abs": 9.21,
+     "pct": 9.39
+    }
+   ]
+  },
+  {
+   "key": "superseded_fraction",
+   "unit": "fraction",
+   "values": [
+    0.0,
+    0.0
+   ],
+   "diffs": [
+    {
+     "abs": 0.0,
+     "pct": null
+    },
+    {
+     "abs": 0.0,
+     "pct": null
+    }
+   ]
+  },
+  {
+   "key": "packets_generated",
+   "unit": "count",
+   "values": [
+    79,
+    79
+   ],
+   "diffs": [
+    {
+     "abs": 0,
+     "pct": 0.0
+    },
+    {
+     "abs": 0,
+     "pct": 0.0
+    }
+   ]
+  },
+  {
+   "key": "packets_accepted",
+   "unit": "count",
+   "values": [
+    79,
+    79
+   ],
+   "diffs": [
+    {
+     "abs": 0,
+     "pct": 0.0
+    },
+    {
+     "abs": 0,
+     "pct": 0.0
+    }
+   ]
+  },
+  {
+   "key": "packets_rejected",
+   "unit": "count",
+   "values": [
+    0,
+    0
+   ],
+   "diffs": [
+    {
+     "abs": 0,
+     "pct": null
+    },
+    {
+     "abs": 0,
+     "pct": null
+    }
+   ]
+  },
+  {
+   "key": "packets_dropped",
+   "unit": "count",
+   "values": [
+    0,
+    0
+   ],
+   "diffs": [
+    {
+     "abs": 0,
+     "pct": null
+    },
+    {
+     "abs": 0,
+     "pct": null
+    }
+   ]
+  },
+  {
+   "key": "packets_incomplete",
+   "unit": "count",
+   "values": [
+    0,
+    0
+   ],
+   "diffs": [
+    {
+     "abs": 0,
+     "pct": null
+    },
+    {
+     "abs": 0,
+     "pct": null
+    }
+   ]
+  },
+  {
+   "key": "packets_unresolved",
+   "unit": "count",
+   "values": [
+    0,
+    0
+   ],
+   "diffs": [
+    {
+     "abs": 0,
+     "pct": null
+    },
+    {
+     "abs": 0,
+     "pct": null
+    }
+   ]
+  },
+  {
+   "key": "virtual_enqueue_to_applied_p50_us",
+   "unit": "us",
+   "values": [
+    1649.3056,
+    1649.3056
+   ],
+   "diffs": [
+    {
+     "abs": 0.0,
+     "pct": 0.0
+    },
+    {
+     "abs": 0.0,
+     "pct": 0.0
+    }
+   ]
+  },
+  {
+   "key": "virtual_enqueue_to_applied_p95_us",
+   "unit": "us",
+   "values": [
+    1649.3056,
+    1649.3056
+   ],
+   "diffs": [
+    {
+     "abs": 0.0,
+     "pct": 0.0
+    },
+    {
+     "abs": 0.0,
+     "pct": 0.0
+    }
+   ]
+  }
+ ],
+ "conditions": [
+  {
+   "field": "input",
+   "values": [
+    "synthetic:c65d075df2e6381c",
+    "synthetic:c65d075df2e6381c"
+   ],
+   "equal": true
+  },
+  {
+   "field": "receiver_profile",
+   "values": [
+    "experimental24",
+    "experimental24"
+   ],
+   "equal": true
+  },
+  {
+   "field": "process_width",
+   "values": [
+    160,
+    320
+   ],
+   "equal": false
+  },
+  {
+   "field": "strategy",
+   "values": [
+    "combined_table",
+    "combined_table"
+   ],
+   "equal": true
+  },
+  {
+   "field": "compensation",
+   "values": [
+    "none",
+    "none"
+   ],
+   "equal": true
+  },
+  {
+   "field": "dis_preset",
+   "values": [
+    "ultrafast",
+    "ultrafast"
+   ],
+   "equal": true
+  },
+  {
+   "field": "send_hz",
+   "values": [
+    20.0,
+    20.0
+   ],
+   "equal": true
+  },
+  {
+   "field": "playback",
+   "values": [
+    "realtime",
+    "realtime"
+   ],
+   "equal": true
+  },
+  {
+   "field": "warmup_s",
+   "values": [
+    1.0,
+    1.0
+   ],
+   "equal": true
+  },
+  {
+   "field": "measure_s",
+   "values": [
+    4.0,
+    4.0
+   ],
+   "equal": true
+  },
+  {
+   "field": "instrumentation",
+   "values": [
+    "full",
+    "full"
+   ],
+   "equal": true
+  },
+  {
+   "field": "faults",
+   "values": [
+    {
+     "delivery_delay_us": 0,
+     "drop_probability": 0.0,
+     "corrupt_probability": 0.0,
+     "truncate_probability": 0.0
+    },
+    {
+     "delivery_delay_us": 0,
+     "drop_probability": 0.0,
+     "corrupt_probability": 0.0,
+     "truncate_probability": 0.0
+    }
+   ],
+   "equal": true
+  },
+  {
+   "field": "host",
+   "values": [
+    "AMD Ryzen AI 9 HX 370 w/ Radeon 890M",
+    "AMD Ryzen AI 9 HX 370 w/ Radeon 890M"
+   ],
+   "equal": true
+  }
+ ],
+ "warnings": [],
+ "note": "Differences are relative to the first (baseline) experiment; percentages are omitted for zero or unavailable baselines. Performance only: a faster configuration is not a better tactile mapping."
+}

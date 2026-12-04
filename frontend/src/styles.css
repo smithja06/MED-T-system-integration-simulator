@@ -162,3 +162,29 @@ tr.dim td { color: var(--muted); opacity: .6; }
 .integrated .led.sel { box-shadow: 0 0 0 2px var(--accent-2); }
 .trace { margin: 6px 0; }
 .trace figcaption { margin-top: 2px; }
+
+/* Phase 5A performance laboratory */
+.perf-ws { display: flex; flex-direction: column; gap: 10px; }
+.perf-ws .side-by-side { margin-top: 0; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.metric .unit { font-size: 10.5px; color: var(--muted); }
+.metric .mv.na { color: var(--muted); font-size: 12px; font-family: var(--sans); }
+.metric .kind { font-size: 9.5px; opacity: .75; }
+.bar { height: 8px; background: var(--accent); border-radius: 0 4px 4px 0; min-width: 2px; }
+.spark-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; margin-top: 6px; }
+.spark { background: var(--surface-2); border: 1px solid var(--line); border-radius: 6px; padding: 6px; }
+.spark-head { display: flex; justify-content: space-between; gap: 6px; font-size: 11px; color: var(--muted); }
+.spark-head .mono { color: var(--text); }
+.spark svg { width: 100%; height: 64px; display: block; cursor: crosshair; }
+.spark .line { fill: none; stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.spark .axis { stroke: var(--line-2); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.spark .cross { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 2 2; vector-effect: non-scaling-stroke; }
+.spark .pt { fill: var(--accent); }
+.spark .dot { fill: var(--accent); stroke: var(--surface-2); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.progress { height: 8px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 4px; margin: 6px 0; overflow: hidden; }
+.progress > div { height: 100%; background: var(--accent-2); transition: width .4s linear; }
+.table-scroll { overflow: auto; max-height: 340px; }
+.flag.warn { color: var(--warn); border-color: #5b4a17; }
+.flag.err { color: var(--err); border-color: #6b2b2b; }
+button.link { background: none; border: 0; color: var(--accent); padding: 0 4px; cursor: pointer; }
+.nowrap { white-space: nowrap; }
+.exp-form label { display: flex; flex-direction: column; gap: 2px; font-size: 11.5px; color: var(--muted); }

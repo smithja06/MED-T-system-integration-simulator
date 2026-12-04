@@ -9,12 +9,13 @@ import { CommsWorkspace } from "./workspaces/CommsWorkspace";
 import { useCommsStream, type CommsStream } from "./hooks/useCommsStream";
 import { IntegratedWorkspace } from "./workspaces/IntegratedWorkspace";
 import { useIntegratedStream, type IntegratedStream } from "./hooks/useIntegratedStream";
+import { PerformanceWorkspace } from "./workspaces/PerformanceWorkspace";
 
 const WORKSPACES = [
   { id: "live", label: "Live simulation", phase: null },
   { id: "comms", label: "Communications", phase: null },
   { id: "integrated", label: "Integrated pipeline", phase: null },
-  { id: "performance", label: "Performance lab", phase: "Phase 5" },
+  { id: "performance", label: "Performance lab", phase: null },
   { id: "experiments", label: "Experiments", phase: "Phase 6" },
 ];
 
@@ -26,7 +27,7 @@ export function App() {
 
 const NO_COMMS: CommsStream = { connection: "closed", synced: false, message: null };
 const NO_INTEGRATED: IntegratedStream = { connection: "closed", synced: false, message: null };
-type WorkspaceId = "live" | "comms" | "integrated";
+type WorkspaceId = "live" | "comms" | "integrated" | "performance";
 
 export function Shell({ live, decoder, comms = NO_COMMS, integrated = NO_INTEGRATED }:
   { live: LiveStream; decoder?: ImageDecoder; comms?: CommsStream; integrated?: IntegratedStream }) {
@@ -135,7 +136,9 @@ export function Shell({ live, decoder, comms = NO_COMMS, integrated = NO_INTEGRA
             ? <LiveWorkspace message={live.message} onGridMode={setGrid} decoder={decoder} mirror={config?.visualization.mirror_display ?? false} synced={live.synced} publisherError={!!live.publisherError} />
             : workspace === "comms"
               ? <CommsWorkspace stream={comms} />
-              : <IntegratedWorkspace stream={integrated} live={live.message} liveSynced={live.synced} decoder={decoder} mirror={config?.visualization.mirror_display ?? false} />}
+              : workspace === "performance"
+                ? <PerformanceWorkspace videos={sources?.video_files ?? []} />
+                : <IntegratedWorkspace stream={integrated} live={live.message} liveSynced={live.synced} decoder={decoder} mirror={config?.visualization.mirror_display ?? false} />}
         </main>
 
         <aside className="aside">

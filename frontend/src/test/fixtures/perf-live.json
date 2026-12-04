@@ -1,0 +1,615 @@
+{
+ "enabled": true,
+ "period_s": 1.0,
+ "rolling_window_s": 10.0,
+ "current": {
+  "vision_session": "70943cec686e4a5eabfb6cbb0e83fc83",
+  "vision_state": "running",
+  "integrated_session": "48c5d2dfe2b84f15916c3ab766fe4b17",
+  "integrated_state": "running",
+  "comms_session": "0f664089f42f4590a22bda3b40fc13cb",
+  "comms_state": "running",
+  "experiment_id": "exp-20261204-154603-24b4d6"
+ },
+ "live": true,
+ "vision": {
+  "session_id": "70943cec686e4a5eabfb6cbb0e83fc83",
+  "snapshot_ns": 3600996100,
+  "throughput": {
+   "start_ns": 1600996100,
+   "end_ns": 3600996100,
+   "duration_s": 2.0,
+   "nominal_window_s": 2.0,
+   "partial": false,
+   "frozen": false,
+   "captured": 60,
+   "completed": 60,
+   "published_unique": 20,
+   "capture_fps": 30.0,
+   "processing_fps": 30.0,
+   "publish_fps": 10.0
+  },
+  "accounting": {
+   "captured": 103,
+   "completed": 103,
+   "superseded": 0,
+   "discarded": 0,
+   "failed": 0,
+   "queued": 0,
+   "in_flight": 0,
+   "discarded_by_reason": {},
+   "publications_unique": 31,
+   "publications_repeat": 0,
+   "publication_failures": 0,
+   "publications_discarded": 0
+  },
+  "latency_window_s": 10.0,
+  "stage_ms": {
+   "preprocess": {
+    "count": 103,
+    "last": 0.3064,
+    "mean": 0.5644,
+    "p50": 0.3722,
+    "p95": 1.0587,
+    "p99": 2.4676,
+    "max": 2.5275
+   },
+   "edge_density": {
+    "count": 103,
+    "last": 0.954,
+    "mean": 1.104,
+    "p50": 0.8986,
+    "p95": 1.1616,
+    "p99": 1.6354,
+    "max": 21.8326
+   },
+   "dis_flow": {
+    "count": 102,
+    "last": 0.1789,
+    "mean": 0.1904,
+    "p50": 0.1848,
+    "p95": 0.2481,
+    "p99": 0.3278,
+    "max": 0.5068
+   },
+   "flow_aggregation": {
+    "count": 102,
+    "last": 0.6313,
+    "mean": 0.6263,
+    "p50": 0.5977,
+    "p95": 0.7609,
+    "p99": 1.0519,
+    "max": 2.6837
+   },
+   "motion_compensation": {
+    "count": 0,
+    "last": null,
+    "mean": null,
+    "p50": null,
+    "p95": null,
+    "p99": null,
+    "max": null
+   },
+   "combined_strategy": {
+    "count": 0,
+    "last": null,
+    "mean": null,
+    "p50": null,
+    "p95": null,
+    "p99": null,
+    "max": null
+   },
+   "total": {
+    "count": 103,
+    "last": 2.5665,
+    "mean": 2.8695,
+    "p50": 2.5468,
+    "p95": 3.7226,
+    "p99": 4.938,
+    "max": 25.0837
+   },
+   "resize": {
+    "count": 103,
+    "last": 0.2783,
+    "mean": 0.4956,
+    "p50": 0.3053,
+    "p95": 1.0047,
+    "p99": 2.4326,
+    "max": 2.4766
+   },
+   "grayscale": {
+    "count": 103,
+    "last": 0.0138,
+    "mean": 0.0449,
+    "p50": 0.0156,
+    "p95": 0.1004,
+    "p99": 0.5043,
+    "max": 0.5362
+   },
+   "canny": {
+    "count": 103,
+    "last": 0.8855,
+    "mean": 0.8937,
+    "p50": 0.8073,
+    "p95": 1.081,
+    "p99": 1.5413,
+    "max": 10.0239
+   },
+   "edge_aggregation": {
+    "count": 103,
+    "last": 0.0625,
+    "mean": 0.2032,
+    "p50": 0.07,
+    "p95": 0.2007,
+    "p99": 0.2654,
+    "max": 11.7915
+   },
+   "acquire": {
+    "count": 103,
+    "last": 0.4984,
+    "mean": 2.7927,
+    "p50": 1.3295,
+    "p95": 8.8046,
+    "p99": 32.893,
+    "max": 35.7128
+   },
+   "jpeg_encode": {
+    "count": 31,
+    "last": 0.3316,
+    "mean": 0.4403,
+    "p50": 0.4096,
+    "p95": 0.6754,
+    "p99": 0.8887,
+    "max": 0.9599
+   },
+   "publish_serialize": {
+    "count": 31,
+    "last": 0.1754,
+    "mean": 0.1798,
+    "p50": 0.1669,
+    "p95": 0.2562,
+    "p99": 0.3263,
+    "max": 0.3477
+   }
+  },
+  "frame_age_ms_at_processing": {
+   "count": 103,
+   "last": 0.0372,
+   "mean": 0.4358,
+   "p50": 0.0607,
+   "p95": 2.0457,
+   "p99": 2.8892,
+   "max": 13.749
+  },
+  "frame_age_ms_at_publish": {
+   "count": 31,
+   "last": 33.7701,
+   "mean": 32.7643,
+   "p50": 32.9275,
+   "p95": 54.5757,
+   "p99": 64.2144,
+   "max": 65.0817
+  },
+  "latency_note": "Pipeline processing time on the host. NOT camera-to-motor end-to-end latency.",
+  "queue_occupancy": {
+   "capture_to_processing": 0
+  },
+  "queue_capacity": {
+   "capture_to_processing": 1
+  },
+  "process_cpu_percent": 184.4,
+  "process_rss_mb": 95.8,
+  "provenance": {
+   "measurement_class": "desktop_measured",
+   "host_platform": "fixture-host",
+   "host_cpu": "fixture-host",
+   "logical_cpus": 24,
+   "python": "3.14.2",
+   "opencv": "5.1.0",
+   "opencv_threads": 24,
+   "note": "Measured on this host by the running engine. Not a Raspberry Pi CM4 measurement."
+  },
+  "hardware_profile": "desktop_host",
+  "hardware_profile_note": "Desktop host profile: figures are measurements of this machine."
+ },
+ "classification": {
+  "classify": {
+   "count": 99,
+   "last": 3.4503,
+   "mean": 3.8527,
+   "p50": 3.8218,
+   "p95": 4.7596,
+   "p99": 5.11,
+   "max": 5.517
+  },
+  "export": {
+   "count": 99,
+   "last": 1.3355,
+   "mean": 1.4422,
+   "p50": 1.4769,
+   "p95": 1.5283,
+   "p99": 1.6117,
+   "max": 2.1372
+  },
+  "classification_total": {
+   "count": 99,
+   "last": 4.7858,
+   "mean": 5.2949,
+   "p50": 5.2647,
+   "p95": 6.2077,
+   "p99": 6.5934,
+   "max": 7.0532
+  }
+ },
+ "virtual": {
+  "virtual_transport": {
+   "count": 66,
+   "last": 1650.0,
+   "mean": 1650.0,
+   "p50": 1650.0,
+   "p95": 1650.0,
+   "p99": 1650.0,
+   "max": 1650.0
+  },
+  "virtual_receiver": {
+   "count": 0,
+   "last": null,
+   "mean": null,
+   "p50": null,
+   "p95": null,
+   "p99": null,
+   "max": null
+  },
+  "virtual_enqueue_to_applied": {
+   "count": 66,
+   "last": 1649.3056,
+   "mean": 1649.3056,
+   "p50": 1649.3056,
+   "p95": 1649.3056,
+   "p99": 1649.3056,
+   "max": 1649.3056
+  }
+ },
+ "motors": {
+  "motor_apply": {
+   "count": 66,
+   "last": 1.2662,
+   "mean": 1.4789,
+   "p50": 1.2931,
+   "p95": 2.1802,
+   "p99": 2.4564,
+   "max": 2.7113
+  },
+  "motor_advance": {
+   "count": 69,
+   "last": 0.0666,
+   "mean": 0.0896,
+   "p50": 0.0953,
+   "p95": 0.1065,
+   "p99": 0.1172,
+   "max": 0.1309
+  }
+ },
+ "integrated": {
+  "state": "running",
+  "counts": {
+   "frames_classified": 99,
+   "actionable": 98,
+   "not_actionable": 1,
+   "classification_failed": 0,
+   "superseded_unsent": 31,
+   "frames_skipped": 4,
+   "sent": 66,
+   "no_new_command_ticks": 3,
+   "motor_applications": 66,
+   "applications_skipped": 0,
+   "rx_events_lost": 0
+  },
+  "trajectory_complete": true
+ },
+ "comms": {
+  "state": "running",
+  "counts": {
+   "generated": 66,
+   "enqueued": 66,
+   "dropped": 0,
+   "overflow": 0,
+   "bytes_enqueued": 1254,
+   "delivered": 66,
+   "bytes_delivered": 1254,
+   "accepted": 66,
+   "rejected": 0,
+   "incomplete": 0,
+   "applied": 66,
+   "not_observed": 0,
+   "failed": 0,
+   "abandoned": 0,
+   "unresolved": 0,
+   "no_command": 3
+  },
+  "fifo_bytes": 0,
+  "fifo_capacity": 256,
+  "in_flight": 0,
+  "packet_encode": {
+   "unit": "ms",
+   "count": 66,
+   "min": 0.0289,
+   "max": 0.098,
+   "mean": 0.0535,
+   "p50": 0.0539,
+   "p95": 0.0822,
+   "p99": 0.0919,
+   "std": 0.0192
+  }
+ },
+ "resources": {
+  "t_ns": 3237127160500,
+  "available": true,
+  "cpu_pct_one_cpu": 184.7,
+  "cpu_equivalents": 1.847,
+  "cpu_pct_host": 7.7,
+  "rss_mb": 95.77,
+  "threads": 66,
+  "native_processes": 0,
+  "native_cpu_pct_one_cpu": null,
+  "native_rss_mb": null
+ },
+ "resources_note": "Backend process (all threads) and native firmware children separately; the browser is not measured. cpu_pct_one_cpu: percent of ONE logical CPU (psutil convention; can exceed 100 on several cores). cpu_equivalents = cpu_pct_one_cpu / 100. cpu_pct_host = cpu_pct_one_cpu / logical CPUs (share of total host capacity).",
+ "series": [
+  {
+   "t_wall": 1796399164.995591,
+   "vision_session": "70943cec686e4a5eabfb6cbb0e83fc83",
+   "integrated_session": "48c5d2dfe2b84f15916c3ab766fe4b17",
+   "live": true,
+   "capture_fps": 28.26,
+   "processing_fps": 28.26,
+   "processing_total_ms": 2.718,
+   "classification_hz": null,
+   "send_hz": null,
+   "apply_hz": null,
+   "cpu_pct_one_cpu": 64.5,
+   "rss_mb": 96.11,
+   "native_rss_mb": null,
+   "fifo_bytes": 0,
+   "virtual_enqueue_to_applied_us": 1649.3056
+  },
+  {
+   "t_wall": 1796399166.037705,
+   "vision_session": "70943cec686e4a5eabfb6cbb0e83fc83",
+   "integrated_session": "48c5d2dfe2b84f15916c3ab766fe4b17",
+   "live": true,
+   "capture_fps": 30.0,
+   "processing_fps": 30.0,
+   "processing_total_ms": 3.0627,
+   "classification_hz": 28.717,
+   "send_hz": 20.102,
+   "apply_hz": 20.102,
+   "cpu_pct_one_cpu": 112.2,
+   "rss_mb": 93.05,
+   "native_rss_mb": null,
+   "fifo_bytes": 0,
+   "virtual_enqueue_to_applied_us": 1649.3056
+  },
+  {
+   "t_wall": 1796399167.0895941,
+   "vision_session": "70943cec686e4a5eabfb6cbb0e83fc83",
+   "integrated_session": "48c5d2dfe2b84f15916c3ab766fe4b17",
+   "live": true,
+   "capture_fps": 30.5,
+   "processing_fps": 30.5,
+   "processing_total_ms": 2.9233,
+   "classification_hz": 29.062,
+   "send_hz": 19.375,
+   "apply_hz": 19.375,
+   "cpu_pct_one_cpu": 184.7,
+   "rss_mb": 95.77,
+   "native_rss_mb": null,
+   "fifo_bytes": 0,
+   "virtual_enqueue_to_applied_us": 1649.3056
+  }
+ ],
+ "definitions": {
+  "metrics": {
+   "acquire": {
+    "what": "source frame acquisition (source.read(): decode / synthesis / camera grab)",
+    "clock": "wall clock: time.perf_counter_ns (monotonic, host)",
+    "start": "before source.read()",
+    "end": "after it returns",
+    "unit": "ms",
+    "per": "captured frame"
+   },
+   "preprocess": {
+    "what": "rotation + resize + grayscale",
+    "clock": "wall clock: time.perf_counter_ns (monotonic, host)",
+    "start": "pipeline stage start",
+    "end": "grayscale ready",
+    "unit": "ms",
+    "per": "processed frame"
+   },
+   "resize": {
+    "what": "rotation (if any) + resize (sub-stage of preprocess)",
+    "clock": "wall clock: time.perf_counter_ns (monotonic, host)",
+    "start": "input image",
+    "end": "resized BGR",
+    "unit": "ms",
+    "per": "processed frame"
+   },
+   "grayscale": {
+    "what": "BGR to grayscale (sub-stage of preprocess)",
+    "clock": "wall clock: time.perf_counter_ns (monotonic, host)",
+    "start": "resized BGR",
+    "end": "grayscale",
+    "unit": "ms",
+    "per": "processed frame"
+   },
+   "edge_density": {
+    "what": "Canny + per-patch edge density",
+    "clock": "wall clock: time.perf_counter_ns (monotonic, host)",
+    "start": "grayscale",
+    "end": "patch densities",
+    "unit": "ms",
+    "per": "processed frame"
+   },
+   "canny": {
+    "what": "cv2.Canny (sub-stage of edge_density)",
+    "clock": "wall clock: time.perf_counter_ns (monotonic, host)",
+    "start": "grayscale",
+    "end": "edge map",
+    "unit": "ms",
+    "per": "processed frame"
+   },
+   "edge_aggregation": {
+    "what": "per-patch edge-density aggregation (sub-stage of edge_density)",
+    "clock": "wall clock: time.perf_counter_ns (monotonic, host)",
+    "start": "edge map",
+    "end": "patch densities",
+    "unit": "ms",
+    "per": "processed frame"
+   },
+   "dis_flow": {
+    "what": "DIS optical flow calc (frames with flow history only)",
+    "clock": "wall clock: time.perf_counter_ns (monotonic, host)",
+    "start": "flow calc call",
+    "end": "flow field",
+    "unit": "ms",
+    "per": "frame with flow"
+   },
+   "flow_aggregation": {
+    "what": "per-patch motion aggregation",
+    "clock": "wall clock: time.perf_counter_ns (monotonic, host)",
+    "start": "flow field",
+    "end": "patch motion",
+    "unit": "ms",
+    "per": "frame with flow"
+   },
+   "motion_compensation": {
+    "what": "optional ORB+RANSAC homography compensation (enabled and flow available)",
+    "clock": "wall clock: time.perf_counter_ns (monotonic, host)",
+    "start": "compensate call",
+    "end": "residual aggregated",
+    "unit": "ms",
+    "per": "frame with compensation"
+   },
+   "combined_strategy": {
+    "what": "optional combined strategy extension",
+    "clock": "wall clock: time.perf_counter_ns (monotonic, host)",
+    "start": "strategy call",
+    "end": "strategy output",
+    "unit": "ms",
+    "per": "frame with strategy"
+   },
+   "total": {
+    "what": "complete per-frame vision processing (all stages above except acquire)",
+    "clock": "wall clock: time.perf_counter_ns (monotonic, host)",
+    "start": "pipeline.process entry",
+    "end": "FeatureFrame ready",
+    "unit": "ms",
+    "per": "processed frame"
+   },
+   "frame_age_at_processing": {
+    "what": "capture timestamp to processing start (queueing in the latest-frame slot)",
+    "clock": "wall clock: time.perf_counter_ns (monotonic, host)",
+    "start": "capture timestamp",
+    "end": "processing start",
+    "unit": "ms",
+    "per": "processed frame"
+   },
+   "jpeg_encode": {
+    "what": "JPEG preview encoding of all views for one publication",
+    "clock": "wall clock: time.perf_counter_ns (monotonic, host)",
+    "start": "encode start",
+    "end": "base64 images ready",
+    "unit": "ms",
+    "per": "publication"
+   },
+   "publish_serialize": {
+    "what": "live message build + JSON serialization",
+    "clock": "wall clock: time.perf_counter_ns (monotonic, host)",
+    "start": "message build",
+    "end": "JSON text ready",
+    "unit": "ms",
+    "per": "publication"
+   },
+   "classify": {
+    "what": "normalization + classification (classify_feature_frame; normalization is not separable without changing the tactile component)",
+    "clock": "wall clock: time.perf_counter_ns (monotonic, host)",
+    "start": "classifier call",
+    "end": "TactileFrameResult",
+    "unit": "ms",
+    "per": "classified frame"
+   },
+   "export": {
+    "what": "canonical whole-batch export (actionability check + wire states)",
+    "clock": "wall clock: time.perf_counter_ns (monotonic, host)",
+    "start": "result ready",
+    "end": "states or non-actionable reason",
+    "unit": "ms",
+    "per": "classified frame"
+   },
+   "classification_total": {
+    "what": "classify + export",
+    "clock": "wall clock: time.perf_counter_ns (monotonic, host)",
+    "start": "classifier call",
+    "end": "decision recorded",
+    "unit": "ms",
+    "per": "classified frame"
+   },
+   "packet_encode": {
+    "what": "V1 raw frame + COBS encoding",
+    "clock": "wall clock: time.perf_counter_ns (monotonic, host)",
+    "start": "raw_frame call",
+    "end": "COBS frame",
+    "unit": "ms",
+    "per": "generated packet"
+   },
+   "virtual_transport": {
+    "what": "UART enqueue to last byte delivered to the receiver (vt_delivered_us is the first INTEGER microsecond at which the byte is readable: rounded up, <= 1 us)",
+    "clock": "comms virtual time (starts at 0 per comms session; advances one send period per tick)",
+    "start": "vt_enqueue_us",
+    "end": "vt_delivered_us",
+    "unit": "us",
+    "per": "receiver-applied packet"
+   },
+   "virtual_receiver": {
+    "what": "delivery to receiver application, NATIVE legacy profile only: the host observation window (firmware_consumed_by_window_end), NOT physical firmware latency. Not reported for the experimental receiver, which applies at the exact delimiter arrival (= delivery; the difference to the rounded-up vt_delivered_us is quantization only)",
+    "clock": "comms virtual time (starts at 0 per comms session; advances one send period per tick)",
+    "start": "vt_delivered_us",
+    "end": "vt_applied_us",
+    "unit": "us",
+    "per": "receiver-applied packet"
+   },
+   "virtual_enqueue_to_applied": {
+    "what": "UART enqueue to receiver application",
+    "clock": "comms virtual time (starts at 0 per comms session; advances one send period per tick)",
+    "start": "vt_enqueue_us",
+    "end": "vt_applied_us",
+    "unit": "us",
+    "per": "receiver-applied packet"
+   },
+   "motor_apply": {
+    "what": "ErmArray.apply_wire_states for one receiver-authorized command",
+    "clock": "wall clock: time.perf_counter_ns (monotonic, host)",
+    "start": "call",
+    "end": "return",
+    "unit": "ms",
+    "per": "motor application"
+   },
+   "motor_advance": {
+    "what": "ErmArray.advance_to the settled receiver horizon",
+    "clock": "wall clock: time.perf_counter_ns (monotonic, host)",
+    "start": "call",
+    "end": "return",
+    "unit": "ms",
+    "per": "coordinator poll with progress"
+   }
+  },
+  "rates": {
+   "capture_fps": "captured frames / actual measurement seconds (wall)",
+   "processing_fps": "processed (completed) frames / actual measurement seconds (wall)",
+   "publish_fps": "unique (new-frame) publications / actual measurement seconds (wall); repeats excluded",
+   "classification_hz": "classified frames / actual measurement seconds (wall)",
+   "send_hz": "generated V1 packets / actual measurement seconds (wall)",
+   "apply_hz": "receiver-authorized applications / actual measurement seconds (wall)"
+  }
+ }
+}
