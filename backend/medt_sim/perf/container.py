@@ -397,7 +397,7 @@ class ContainerRun:
     def __init__(self, *, workload: str, profile: dict, out_root: Path, name: str, spec: dict,
                  media_dir: Optional[Path] = None, image: str = IMAGE, interval_s: float = 1.0,
                  deadline_s: float = 1200.0, platform_: Optional[str] = None, api: Optional[DockerAPI] = None):
-        assert workload in ("embedded_workload", "complete_simulator", "limit_check")
+        assert workload in ("embedded_workload", "complete_simulator", "limit_check", "truncation_endurance")
         self.workload, self.profile, self.name, self.spec = workload, profile, name, spec
         self.image, self.interval, self.deadline_s, self.platform = image, interval_s, deadline_s, platform_
         self.media_dir = media_dir
@@ -427,6 +427,9 @@ class ContainerRun:
                    "--spec", "/data/out/spec.json", "--out", "/data/out/result.json"]
         elif self.workload == "limit_check":
             cmd = ["--network", "none", self.image, "python", "-m", "medt_sim.perf.limitcheck",
+                   *self.spec["args"], "--out", "/data/out/result.json"]
+        elif self.workload == "truncation_endurance":  # deliberately faulted; separate from algorithm benchmarks
+            cmd = ["--network", "none", self.image, "python", "-m", "medt_sim.perf.endurance",
                    *self.spec["args"], "--out", "/data/out/result.json"]
         else:
             self.token = secrets.token_urlsafe(24)

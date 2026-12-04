@@ -26,7 +26,8 @@ MAX_RECORDS = 500
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
 WORKLOAD_LABELS = {"embedded_workload": "Isolated embedded workload (CM4-intended boundary)",
                    "complete_simulator": "Complete simulator container",
-                   "limit_check": "Resource-limit verification workload"}
+                   "limit_check": "Resource-limit verification workload",
+                   "truncation_endurance": "Sustained-truncation fault experiment (deliberately faulted)"}
 
 
 def constrained_dir() -> Path:

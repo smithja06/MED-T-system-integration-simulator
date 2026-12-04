@@ -220,7 +220,16 @@ def test_cgroup_parse():
 
 
 def test_container_bind_mode_is_refused_outside_a_container(monkeypatch, capsys):
+    import medt_sim.__main__ as m
     from medt_sim.__main__ import main
+
+    class NoMarker:  # behave as a host without container marker files, even when the suite runs in a container
+        def __init__(self, *_):
+            pass
+
+        def exists(self):
+            return False
+    monkeypatch.setattr(m, "Path", NoMarker)
     monkeypatch.delenv("MEDT_SIM_CONTAINER", raising=False)
     assert main(["--container"]) == 2
     monkeypatch.setenv("MEDT_SIM_CONTAINER", "1")  # the variable alone is not enough: no container marker file here

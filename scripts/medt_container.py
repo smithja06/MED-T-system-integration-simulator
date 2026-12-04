@@ -7,6 +7,7 @@ Run on the HOST (Windows or Linux) with the Docker CLI available. Never mounts t
     python scripts/medt_container.py embedded --profile cm4_budget --mode throughput --measure-frames 600
     python scripts/medt_container.py embedded --profile reduced --mode realtime --measure-s 20 --process-width 640
     python scripts/medt_container.py simulator --profile cm4_ceiling --measure-s 20      # Mode A (complete simulator)
+    python scripts/medt_container.py endurance --profile severe --receiver-profile legacy16 --packets 20000
     python scripts/medt_container.py embedded --profile custom --cpus 3 --memory-mib 600 --name trial
     python scripts/medt_container.py embedded --local --mode throughput          # native desktop baseline
 
@@ -75,6 +76,9 @@ def main(argv=None) -> int:
         if k != "name":  # the spec's receiver "profile" is --receiver-profile (--profile is the RESOURCE profile)
             opt = "--receiver-profile" if k == "profile" else "--" + k.replace("_", "-")
             e.add_argument(opt, dest="spec_" + k, default=None)
+    en = sub.add_parser("endurance", parents=[common], help="bounded sustained-truncation fault experiment (TD-13)")
+    en.add_argument("--receiver-profile", default="experimental24", choices=["experimental24", "legacy16"])
+    en.add_argument("--packets", type=int, default=20000)
     s = sub.add_parser("simulator", parents=[common])
     s.add_argument("--run", default="{}", help="Performance Laboratory run spec (JSON) for /api/experiments/run")
     s.add_argument("--measure-s", type=float, default=20.0)
@@ -110,6 +114,11 @@ def main(argv=None) -> int:
             print(json.dumps({"id": rec["id"], "status": rec["status"], "reason": rec["reason"], "rates": rates}, indent=1))
             return 0
         _run(C.ContainerRun(workload="embedded_workload", name=spec["name"], spec=spec, **kw))
+        return 0
+    if a.cmd == "endurance":
+        args = ["--profile", a.receiver_profile, "--packets", str(a.packets), "--checkpoints", "20"]
+        _run(C.ContainerRun(workload="truncation_endurance", name=a.name or f"endurance-{a.receiver_profile}-{a.profile}",
+                            spec={"args": args}, **kw))
         return 0
     run = {"name": a.name or f"simulator-{a.profile}", "warmup_s": a.warmup_s, "measure_s": a.measure_s,
            **json.loads(a.run)}

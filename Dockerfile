@@ -9,7 +9,7 @@
 ARG PYTHON_IMAGE=python:3.14.2-slim-trixie
 ARG NODE_IMAGE=node:24.13.0-trixie-slim
 
-FROM ${NODE_IMAGE} AS frontend
+FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS frontend
 WORKDIR /src/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
