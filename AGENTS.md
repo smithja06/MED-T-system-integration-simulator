@@ -73,8 +73,12 @@ This guidance applies to every coding agent (Claude Code, Codex, others) working
   - the experimental receiver nibble set is pinned to the mapping's wire states for integrated sessions only; never change the V1 frame format, CRC or COBS;
   - classifiers, mappings and motor parameters are examples and must stay labelled as such.
 - Phase 5A performance laboratory (`backend/medt_sim/perf/`, `docs/performance-lab.md`):
-  - experiments run on the REAL integrated session, started with `configure_and_start(..., owner)`. While an experiment owns it, integrated mutations without the owner return `409 experiment_active`. Never add a separate benchmark engine;
-  - warm-up is never in the statistics; rates use the actual measured elapsed time; cancelled, failed or trajectory-incomplete runs are never `completed`;
+  - experiments run on the REAL integrated session, started with `configure_and_start(..., owner)`. Never add a separate benchmark engine;
+  - Phase 5A.1 ownership: the runner holds `acquire_experiment` ownership from queue admission until the last run has stopped AND restored the configuration (vision, standalone comms, integrated), then `release_experiment`. While held, every standalone and integrated mutation without the owner returns `409 experiment_active`. `stop(owner)` never releases it. Restore is verified; `config_restored` is true only on an exact match;
+  - window membership is by PRODUCER timestamp and session id, assigned after Stop (`MEMBERSHIP_RULE`); never gate statistics on callback delivery time;
+  - warm-up is never in the statistics; rates use the actual measured elapsed time; cancelled, failed or trajectory-incomplete runs (losses in ANY phase, `trajectory.lost_*`) are never `completed`;
+  - per-run cancellation events; a Run during an acknowledged cancellation is refused. Records store the `applied` configuration read back from the runtime; chronology is `order.started_ns`, never the id suffix;
+  - live coordinator rolling statistics belong to one integrated session (reset on change, other sessions ignored, labelled historical when not current); `jpeg_encode` is timed only when encoding is performed;
   - unavailable metrics are `null` (count 0), never 0; percentiles are numpy linear (type 7); bounded reservoirs, series, store and queue;
   - wall-clock and comms virtual-time metrics stay separate; no end-to-end latency; `virtual_receiver` only for the native legacy profile (host observation window);
   - CPU is `% of one logical CPU` (plus equivalents and % of host). The backend process and native children are measured separately, and the browser is not measured;

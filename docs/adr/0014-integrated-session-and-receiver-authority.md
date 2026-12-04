@@ -35,3 +35,14 @@
 - The session then records an **experiment owner**. Integrated mutations without that owner are refused (`409 experiment_active`), and the existing standalone exclusion is unchanged.
 - The runner stops the session with its owner id and restores the previous configuration through the gated routes.
 - Observation (status, live metrics, experiment status) never takes the gate.
+
+**Amendment (Phase 5A.1): experiment ownership through restoration.**
+- Ownership is explicit coordinator state, acquired with `acquire_experiment(owner, precheck)` under the operation
+  gate when the runner admits a queue and released with `release_experiment(owner)` after the queue's last run has
+  stopped AND restored the workstation configuration. `stop(owner)` no longer releases it; `shutdown` does.
+- While held, `standalone`, `route_vision_config`, `update_config`, `start`, `restart`, `pause`, `resume`,
+  `update_vision` and `stop` refuse every caller but the owner (`409 experiment_active`). The runner restores the
+  configuration through these same routes with its owner id, so no edit is accepted between Stop and restore and no
+  accepted edit can be overwritten.
+- The gate is held only per operation, never for a whole run. Lock order is unchanged (runner lock → gate →
+  lifecycle → engine/comms).

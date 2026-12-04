@@ -1,6 +1,8 @@
-# Performance and Experimentation Laboratory (Phase 5A)
+# Performance and Experimentation Laboratory (Phase 5A, corrected in 5A.1)
 
-**Status:** implemented and tested locally. Not independently approved.
+**Status:** implemented and tested locally. Not independently approved. Phase 5A.1 corrected the measurement window,
+trajectory reporting, live-metric session scoping, JPEG timing, bounded packet statistics, configuration restore,
+experiment ownership, cancellation, result provenance and ordering (§5.5, `phase-05a1-handoff.md`).
 **Scope:** performance only. Nothing here measures perceptual or tactile effectiveness, and a faster configuration is
 not a better tactile mapping. All measurements are **desktop measurements of the host that ran them**. They are never
 Raspberry Pi CM4 performance; Phase 5B adds container resource limits.
@@ -17,7 +19,7 @@ Code:
 |---|---|---|
 | Vision | `stage_ms`: preprocess, edge_density, dis_flow, flow_aggregation, motion_compensation, combined_strategy, total. Frame age at processing/publish. Accounting (captured/completed/superseded/discarded/failed). Throughput window. | Sub-stages: `resize`, `grayscale` (within preprocess) and `canny`, `edge_aggregation` (within edge_density). `acquire` (source read: decode, synthesis or grab). `jpeg_encode` and `publish_serialize` per publication. All are carried on the engine events and kept in the session's 10 s rolling stats. |
 | Classification | Counters: frames classified, actionable/non-actionable, failed, superseded, transmitted. | Per-frame `classify` (normalization + classification; normalization is **not separable** without changing the tactile component), `export` (actionability check + wire states) and `classification_total`. Category and wire-state distributions per experiment. |
-| Communications | Full packet accounting (generated, enqueued, delivered, accepted, rejected, dropped, incomplete, unresolved, applied, bytes, FIFO). | `packet_encode` (V1 raw frame + COBS) per generated packet, in a bounded 4096-entry deque. `vt_enqueue_us`/`vt_delivered_us` on receiver-applied entries. |
+| Communications | Full packet accounting (generated, enqueued, delivered, accepted, rejected, dropped, incomplete, unresolved, applied, bytes, FIFO). | `packet_encode` (V1 raw frame + COBS) per generated packet, in a bounded 4096-entry history. 5A.1: each entry carries a sequence number and the session counts every encode (`encode_count`), so a reader detects entries that left the history unread. `vt_enqueue_us`/`vt_delivered_us` on receiver-applied entries. |
 | Virtual time | `vt_applied_us`. | Derived virtual components: transport (enqueue → delivered), receiver window (delivered → applied, **native legacy only**) and enqueue → applied. |
 | ERM | Applications, skipped, expiry, segments. | `motor_apply` (apply_wire_states) and `motor_advance` (advance_to) wall time. Committed segments, max expired channels and explicit-off applications per experiment. |
 | Resources | psutil process CPU/RSS (1 Hz). | Backend and native children measured separately, thread count, `cpu_times` window averages and the experiment environment record. |
@@ -37,6 +39,12 @@ No end-to-end camera-to-motor latency is computed: the two clocks are not relate
 
 Rates are counts divided by the **actual** measured elapsed time, never the configured duration (`definitions.rates`).
 
+**`jpeg_encode`** (5A.1) is a sample only when JPEG preview encoding was actually performed. With
+`visualization.send_images` off nothing is encoded, so nothing is timed. Experiment stage statistics carry a
+`status`: `measured`, `disabled` (switched off by the applied configuration: JPEG previews, motion compensation, combined
+strategy), `not_applicable` (for example `virtual_receiver` on the experimental profile) or `not_observed` (enabled but no
+sample in the window).
+
 ## 3. Statistics
 
 - **Statistics reported:** count, min, max, mean, p50, p95, p99 and std.
@@ -50,6 +58,16 @@ Rates are counts divided by the **actual** measured elapsed time, never the conf
   - Beyond that it comes from a uniform sample and is labelled `approximate: true`; `offered` keeps the true count.
   - At 30 fps a 120 s run produces 3600 frames, so the default limits stay exact.
 - **Live views** use the existing 10 s rolling windows (`RollingStat`). These are rolling, not cumulative, and are labelled as such.
+- **Live session scope (5A.1).** The coordinator-side rolling statistics (classification, virtual time, motors) belong
+  to ONE integrated session. They reset when a new session's first event arrives; late events of any other session are
+  ignored (`ignored_events`). When that session is no longer current, `/api/perf/live` reports
+  `rolling_session.current = false` with a note, and the workspace labels them **historical (previous session)**.
+  Idle series points carry no classification or virtual timing.
+- **Packet encode population (5A.1).** `offered` is the number of encodes in the window (encode-counter delta between
+  the marks). `count` is what was retained. `approximate` is true when the reservoir sampled OR entries left the
+  bounded producer history before the runner read them (`observed < offered`, `history_missed`). The runner reads the
+  history every ~50 ms, so at accepted send rates (≤ 60 Hz) nothing is missed. A retained subset is never labelled
+  exact; `population` says what the statistics describe.
 
 ## 4. Resource measurement and CPU conventions
 
@@ -92,23 +110,33 @@ preparing -> warmup -> measuring -> stopping -> completed | incomplete | cancell
 1. **Prepare.**
    - The spec is validated against the real contracts (`SimulatorConfig`, `IntegrationConfig`) when it is queued, not mid-run.
    - A video input is resolved and hashed (SHA-256 of the content).
-2. **Start.**
-   - `IntegrationCoordinator.configure_and_start(vision_patch, integration_patch, owner=experiment_id)` configures the vision engine and the integrated session and starts it. All of this is one operation-gate section.
-   - The experiment then **owns** the integrated session: integrated and standalone controls are refused (`409 experiment_active`, or `integrated_session_active` for standalone routes) until it stops.
-3. **Warm-up.** Nothing is recorded; warm-up frames are excluded from all statistics.
-4. **Measure.**
-   - The collector records only events of **this run's sessions** between mark A and mark B.
-   - Counters are deltas of the sessions' cumulative counters between the marks. The cumulative session totals are reported separately (`cumulative_at_end`).
-5. **Stop.** `stop(owner)` stops through the accepted integrated lifecycle. Cleanup is recorded in `cleanup`.
-6. **Restore.** The user's previous vision and integration configuration is restored through the gated routes (`cleanup.config_restored`). An experiment's settings never persist as the workstation configuration.
+2. **Admission and ownership (5A.1).** When a queue is admitted the runner acquires **experiment ownership** from
+   the coordinator (`acquire_experiment`, decided under the operation gate together with the idle precheck). It holds
+   it through preparation, every run, every Stop and every configuration restore, and releases it only when the
+   queue's last run has restored the workstation. While held, every standalone and integrated state change is
+   refused with `409 experiment_active` (vision, comms and integrated config; vision/comms/integrated start, stop,
+   pause, resume, restart). Observation is never blocked. The gate itself is not held for the run.
+3. **Start.** The workstation configuration (vision, standalone comms, integrated) is captured. Then
+   `configure_and_start(vision_patch, integration_patch, owner)` configures and starts the session in one
+   operation-gate section. The **applied** configuration is read back from the runtime immediately afterwards.
+4. **Warm-up.** Excluded from all statistics.
+5. **Measure.** Mark A and mark B are taken (each while the vision session's accounting lock is held, so counters
+   and the membership boundary agree to within one in-flight frame). Counters are deltas between the marks; the
+   cumulative session totals are reported separately (`cumulative_at_end`).
+6. **Stop.** `stop(owner)` stops through the accepted integrated lifecycle and joins every producer. A start
+   failure that left a retained session is stopped too. Cleanup is recorded in `cleanup`.
+7. **Finalize.** Buffered observations are assigned to the window by producer timestamp (§5.5).
+8. **Restore and verify.** The captured configuration is put back through the gated routes (still under ownership)
+   and compared with what was captured. `cleanup.config_restored` is `true` only if all three parts match;
+   otherwise `config_restore.mismatched` and `errors` say what did not.
 
 **Statuses:**
 
 | Status | Meaning |
 |---|---|
 | `completed` | The full window was measured and the trajectory authority is complete. |
-| `incomplete` | A window was measured, but one of the following happened: receiver-event history was lost (TD-15); the source ended or the vision session left `running`; or the integrated session errored. An incomplete trajectory is never reported as completed. |
-| `cancelled` | User cancel. Partial data is kept and flagged; the remaining queue is cleared. |
+| `incomplete` | A window was measured, but one of the following happened: receiver-event history was lost anywhere in the session, including warm-up (TD-15, §5.5); the source ended or the vision session left `running`; the integrated session errored; or collection could not be confirmed complete. An incomplete trajectory is never reported as completed; valid performance statistics are kept. |
+| `cancelled` | User cancel. Partial data is kept and flagged; the remaining queue is cleared. A new Run is refused (`409 experiment_busy`) until the cancelled run has stopped and restored. |
 | `failed` | Could not start or could not clean up. |
 
 One experiment runs at a time. Experiments are refused (`409 experiment_busy`) while a manual integrated, vision or comms session runs.
@@ -143,14 +171,14 @@ One experiment runs at a time. Experiments are refused (`409 experiment_busy`) w
 
 The workspace's sweep varies **one** field over a list of values and queues one run per value. There is no Cartesian product.
 
-Each run is an independent experiment with its own id, sessions, warm-up and result. The queue holds at most 10 runs. Cancel stops the active run and clears the queue.
+Each run is an independent experiment with its own id, sessions, warm-up and result. The queue holds at most 10 runs. Cancel stops the active run and clears the queue. Ownership is held across the whole sweep: no manual operation can slip in between two runs.
 
 ### 5.4 Comparison
 
 Select two or more stored experiments.
 
 **Differences:**
-- They are computed against the first (oldest, baseline) experiment: absolute difference and percentage.
+- They are computed against the chronologically oldest selected experiment (the baseline), whatever order the ids were given in: absolute difference and percentage. Chronology is `order.started_ns` (run start, `time.time_ns`) plus a process sequence; the random id suffix never decides it.
 - Percentages are omitted when the baseline is zero or unavailable.
 - An unavailable value gives no difference.
 
@@ -162,15 +190,58 @@ Select two or more stored experiments.
 
 The comparison never declares a winner.
 
+### 5.5 Measurement integrity (Phase 5A.1)
+
+**Window membership.** An observation is in the measurement window iff it belongs to this run's sessions and its
+PRODUCER timestamp lies in [mark A, mark B] (wall clock, `time.perf_counter_ns`, both ends inclusive):
+
+| Observation | Timestamp used |
+|---|---|
+| vision frame stages, frame age | frame completion (`end_ns`) |
+| acquisition | read completion (`t_ns`) |
+| JPEG / publish serialization | publication commit (`t_ns`) |
+| classification, motor application, motor advance | coordinator completion (`t_ns`) |
+| packet encode | encode completion |
+
+Callback delivery time never decides membership. The collector buffers this run's observations (bounded at 250 000;
+overflow makes collection incomplete) and assigns them to the window only after Stop has joined every producer.
+Event sinks are synchronous, so everything produced before Stop has been delivered by then. A late-delivered eligible
+sample is included; a late warm-up or teardown sample is excluded. `measurement.window_ns` records A and B, and
+`measurement.collection` records the rule, buffered / in-window / excluded counts and `complete`. Counters (rates) are
+deltas between the marks; `frames_in_window_by_membership` is the membership count, and the two agree to within one
+in-flight frame per boundary. Resource samples: `resources.sampling_window` gives the count and first/last sample
+offsets. `cpu_from_cpu_times` covers exactly [A, B].
+
+**Trajectory.** `measurement.trajectory` keeps the integrated `complete` contract (whole-session authority: no lost
+receiver-applied history) and splits losses by the phase in which the coordinator detected them: `lost_warmup`,
+`lost_measurement`, `lost_teardown`, `lost_session_total` (`lost_events` is the Phase 5A name for the session
+total). Any loss makes the run `incomplete`; lost applications are never fabricated; the valid performance
+statistics are kept.
+
+**Cancellation.** Each run has its own cancellation event. Cancel sets it and clears the queue; nothing can reset
+it. A Run submitted while an acknowledged cancellation is still being carried out is refused (`409 experiment_busy`).
+
+**Provenance.** The configuration validation before queueing uses the runtime's own merges (`Engine` deep merge,
+`merge_integration_config`, which is also what `PATCH /api/integrated/config` uses). The record stores what the
+runtime actually applied. Note: the integrated merge is one level deep, so an experiment's
+`normalization: {"edge": {...}}` replaces the whole `edge` range, and fields it omits take their defaults. The
+`applied` record shows exactly that.
+
 ## 6. Results: storage, export, deletion
 
 - **Location.** Results are JSON files `exp-<UTC time>-<id>.json` in `results/experiments/` at the repository root.
   - Set `MEDT_SIM_RESULTS_DIR` to use another directory.
   - `results/` is **gitignored**: experiment outputs are never committed.
-- **Bounds.** The store is bounded to 100 results, with the oldest pruned automatically.
+- **Bounds.** The store is bounded to 100 results; the chronologically oldest are pruned automatically.
+- **Ordering (5A.1).** History, pruning and comparison all use the same key: `order.started_ns` + sequence.
+  Results written before 5A.1 have no `order`; they stay readable and are ordered by `started_utc` (second
+  resolution) with the result file's modification time as tie-breaker (`order_effective.basis` says which).
 - **Writes.** Each result is written atomically (temporary file + replace).
 - **Contents of a record:**
-  - spec and resolved vision and integration configuration;
+  - spec (fields of other source kinds omitted), the `requested` patches and the **`applied`** configuration read
+    back from the runtime after start: vision (active source only), integrated (with the session's normalization)
+    and comms. Identities (classifier, normalization, mapping, motor, vision config ids) come from the session and
+    agree with `applied`;
   - input identity;
   - environment;
   - measurement policy;
@@ -187,7 +258,7 @@ The comparison never declares a winner.
 - `GET /api/experiments/{id}/export.json` returns the full record.
 - `GET /api/experiments/export.csv?ids=a,b&table=summary|stages|samples|timeline` returns a CSV:
   - `summary`: one row per experiment;
-  - `stages`: one row per metric with unit, clock and all statistics;
+  - `stages`: one row per metric with unit, clock, `status`, `offered`, all statistics, `approximate` and `population`;
   - `samples`: resource samples;
   - `timeline`: per-second frame counts and mean processing time.
 
@@ -221,16 +292,21 @@ No new WebSocket was added: the workspace polls at 1 Hz.
 
 | Section | Content |
 |---|---|
-| A Live cards | Capture/processing fps, vision mean, classification/send/application Hz, backend CPU (% of one CPU), backend and native RSS, superseded, packet outcomes, FIFO, virtual enqueue→applied. Each card says **rolling**, **cumulative (session)** or **latest sample**; missing values say **unavailable**. Header: live or "nothing running", experiment id, integrated session id, "desktop measured · not CM4". |
+| A Live cards | Capture/processing fps, vision mean, classification/send/application Hz, backend CPU (% of one CPU), backend and native RSS, superseded, packet outcomes, FIFO, virtual enqueue→applied. Each card says **rolling**, **cumulative (session)**, **latest sample** or (5A.1) **historical (previous session)** for rolling statistics of a session that is no longer current; missing values say **unavailable**. Header: live or "nothing running", experiment id, integrated session id, "desktop measured · not CM4". |
 | B Stage timing | n, mean, p50, p95, p99 and max per stage, sub-stages indented, a relative bar of the mean, and unavailable stages dimmed. Virtual components are on a separate line labelled comms clock. |
 | C Time series | Small multiples, one metric and one axis each (no dual axes). Bounded 300-point 1 Hz series. Gaps for unavailable values; hover crosshair with value and time. Labelled historical when nothing runs. |
 | D Configuration | All experiment settings and a one-field sequential sweep. |
 | E Controls and progress | Phase (warm-up marked as excluded), measured time and frames, progress bar, queue, cancel. |
 | F History | Stored results with status, conditions, key metrics, JSON export and delete. |
-| G Comparison | Values per experiment, differences against the baseline, differing conditions and warnings. |
+| G Comparison | Values per experiment, differences against the baseline (the chronologically oldest selected run, in the backend's history order), differing conditions and warnings. |
 | H Export | CSV export for the selected experiments (summary, stages, samples, timeline). |
 
-## 9. Desktop baselines (measured 2026-12-04)
+## 9. Desktop baselines (measured 2026-12-04, PRELIMINARY: before the 5A.1 corrections)
+
+> **Preliminary, before 5A.1 corrections.** These figures were produced with the Phase 5A window, which admitted
+> observations by callback delivery time. On this host the effect on the vision statistics was small (in the
+> delayed-callback reproduction the mean moved by about 0.03 ms), but no general contamination percentage is
+> claimed. The corrected comparison is in `phase-05a1-handoff.md` §6.
 
 **Host: AMD Ryzen AI 9 HX 370 w/ Radeon 890M · 24 logical CPUs · Windows 11 · Python 3.14.2 · OpenCV 5.1.0 (24 threads).**
 - Run with `scripts/run_baselines.py --warmup 2 --measure 15 --repeats 3`, in-process, sequentially in one backend process.
