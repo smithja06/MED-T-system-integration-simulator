@@ -12,6 +12,11 @@ Layout integrity (C-02): ``check_layout`` is the single canonical check (support
   row-major patch identity and order) used at every public boundary.
 Wire-state integrity (C-01): within one experimental mapping every wire state has exactly one command meaning;
   ``command_for_wire_state`` recovers it.
+Result integrity (Phase 4A.2): a TactileFrameResult embeds immutable snapshots of the classifier, normalisation,
+  experimental mapping and legacy mapping that produced it. Validation recomputes every patch from its raw values
+  (normalised values, category, experimental command, legacy state) and requires the stored fields and every
+  identity/name/label to equal what those snapshots derive. A deserialized or copied result therefore cannot carry a
+  command that differs from the canonical command for its wire state under its mapping, nor a stale identity.
 """
 from __future__ import annotations
 
@@ -75,21 +80,38 @@ def Frozen(value_type):  # noqa: N802  (type factory)
     return Annotated[dict[str, value_type], AfterValidator(_frozen), PlainSerializer(_plain)]
 
 
-class _M(BaseModel):
-    """Frozen, extra-forbidding, finite-only base for configurations and results."""
-    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
-    _id_exclude: ClassVar[frozenset] = frozenset()
+def _canonical(v):
+    """Canonical JSON value for identity: -0.0 and 0.0 are the same number (signed-zero canonicalisation)."""
+    if isinstance(v, float) and v == 0.0:
+        return 0.0
+    if isinstance(v, dict):
+        return {k: _canonical(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_canonical(x) for x in v]
+    return v
 
-    def config_id(self) -> str:
-        data = self.model_dump(mode="json", exclude=set(self._id_exclude))
-        text = json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False)
-        return hashlib.sha256(text.encode()).hexdigest()[:16]
 
+class _Revalidating:
     def model_copy(self, *, update: Optional[dict] = None, deep: bool = False):
         """Always produces a NEW, fully validated instance (pydantic's default copy would skip validation)."""
         data = self.model_dump()
         data.update(update or {})
         return type(self).model_validate(data)
+
+    def revalidated(self):
+        """A fully re-validated copy (defeats objects built with the unvalidated ``model_construct``)."""
+        return type(self).model_validate(self.model_dump())
+
+
+class _M(_Revalidating, BaseModel):
+    """Frozen, extra-forbidding, finite-only base for configurations and results."""
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+    _id_exclude: ClassVar[frozenset] = frozenset()
+
+    def config_id(self) -> str:
+        data = _canonical(self.model_dump(mode="json", exclude=set(self._id_exclude)))
+        text = json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
 def _finite(*xs: float) -> bool:
@@ -234,6 +256,12 @@ class WireCommand(_M):
     pattern_spec: Optional[PatternSpec]
     categories: tuple[str, ...] = Field(description="All categories (aliases) that export this state")
 
+    @model_validator(mode="after")
+    def _check(self):
+        if self.off != (self.pattern_spec is None) or (self.off and self.duty != 0.0):
+            raise ValueError("an off command has duty 0 and no pattern; an active command needs a pattern_spec")
+        return self
+
 
 class ExperimentalMapping(_M):
     """Category -> experimental tactile command. Separate from, and incompatible with, the legacy firmware states.
@@ -365,7 +393,7 @@ class SourceIdentity(_M):
         return self
 
 
-class PatchInput(BaseModel):
+class PatchInput(_Revalidating, BaseModel):
     """One patch's raw input. Raw values may be invalid (NaN/inf/out of domain): normalisation reports them.
     Availability must be coherent: a value is present exactly when no unavailability reason is given."""
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -437,14 +465,18 @@ class TactileFrameResult(_M):
     grid_mode: Literal["6x4", "4x4"]
     grid_rows: int
     grid_cols: int
+    classifier: ClassifierConfig = Field(description="Snapshot of the classifier that produced this result")
     classifier_strategy: Strategy
     classifier_revision: int
     classifier_id: str
     normalization: NormalizationConfig
     normalization_id: str
+    mapping: Optional[ExperimentalMapping] = Field(None, description="Snapshot of the experimental mapping (authority "
+                                                   "for every experimental command); None = no experimental commands")
     mapping_name: Optional[str]
     mapping_label: Optional[str]
     mapping_id: Optional[str]
+    legacy_mapping: Optional[LegacyMapping] = Field(None, description="Snapshot of the legacy mapping; None = no states")
     legacy_mapping_name: Optional[str]
     legacy_mapping_id: Optional[str]
     patches: tuple[PatchResult, ...]
@@ -454,11 +486,16 @@ class TactileFrameResult(_M):
         if grid_mode_for(self.grid_rows, self.grid_cols) != self.grid_mode:
             raise ValueError(f"grid_mode {self.grid_mode} contradicts {self.grid_rows}x{self.grid_cols}")
         check_layout(self.grid_rows, self.grid_cols, self.patches, "classification result")
+        from .classify import verify_result  # recompute every patch from the embedded configuration snapshots
+        verify_result(self)
         return self
 
     def experimental_wire_states(self) -> list[int]:
-        """Experimental 4-bit states in canonical patch order (raises if any patch has no command)."""
-        check_layout(self.grid_rows, self.grid_cols, self.patches, "experimental export")
+        """Experimental 4-bit states in canonical patch order (raises if any patch has no command). The result is
+        fully re-validated first, and experimental states are exportable only with their mapping snapshot."""
+        self = self.revalidated()
+        if self.mapping is None:
+            raise ValueError("no experimental mapping: experimental states are not exportable without mapping context")
         out = []
         for p in self.patches:
             if p.experimental is None:
@@ -473,6 +510,9 @@ class TactileFrameResult(_M):
         (a 6x4 grid is never truncated) and every patch must be classified (no off exists to substitute)."""
         if (self.grid_rows, self.grid_cols, self.grid_mode) != (4, 4, "4x4"):
             raise ValueError("legacy firmware takes exactly the 4x4 grid; classify the 4x4 grid instead of truncating")
+        self = self.revalidated()
+        if self.legacy_mapping is None:
+            raise ValueError("no legacy mapping: legacy states are not exportable without mapping context")
         check_layout(4, 4, self.patches, "legacy export")
         out = []
         for p in self.patches:

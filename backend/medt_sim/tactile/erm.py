@@ -32,6 +32,12 @@ Command semantics (Phase 4A.1; PROVISIONAL simulator behaviour, not an approved 
                         expired), or with a DIFFERENT pattern: a new pattern cycle starts at t.
   expired               after command_t + timeout the target is 0 (inactive) until a new command arrives.
 Timestamps are integers (microseconds); fractional or non-integer values are rejected, never rounded.
+
+Atomicity (Phase 4A.2): every public ErmArray operation validates EVERYTHING first (time type and range, every
+channel's time against the target, the work bound, every command), then executes under a snapshot of all channels;
+if anything still fails, every channel is restored. A rejected operation leaves no channel with any change.
+Work bound: ``work_bound`` is a conservative upper bound on analytic segments, computed only for non-negative deltas
+(a channel ahead of the target is a rejection, never a negative contribution); ``max_segments`` must be an int >= 1.
 """
 from __future__ import annotations
 
@@ -41,7 +47,7 @@ from typing import Optional, Sequence
 
 from pydantic import Field
 
-from .contracts import PatternSpec, TactileCommand, _M, check_layout
+from .contracts import ExperimentalMapping, PatternSpec, TactileCommand, WireCommand, _M, check_layout
 
 CONTINUOUS = PatternSpec(kind="continuous")
 
@@ -54,22 +60,57 @@ class ErmParams(_M):
                                               "last command (standalone model option only)")
 
 
+MAX_TIME_US = 2**63 - 1  # virtual time is a non-negative int64 (future runtime / trace interchange)
+
+
 def _time(t_us) -> int:
     if isinstance(t_us, bool) or not isinstance(t_us, numbers.Integral):
         raise TypeError(f"virtual time must be an integer number of microseconds, got {t_us!r}")
-    return int(t_us)
+    t = int(t_us)
+    if not 0 <= t <= MAX_TIME_US:
+        raise ValueError(f"virtual time {t} us is outside 0..{MAX_TIME_US}")
+    return t
+
+
+def _cap(max_segments) -> Optional[int]:
+    if max_segments is None:
+        return None
+    if isinstance(max_segments, bool) or not isinstance(max_segments, numbers.Integral):
+        raise TypeError(f"max_segments must be an integer, got {max_segments!r}")
+    if max_segments < 1:
+        raise ValueError(f"max_segments must be >= 1, got {max_segments}")
+    return int(max_segments)
 
 
 def segments_bound(pattern: PatternSpec, dt_us: int) -> int:
-    """Upper bound on the analytic segments needed to advance a pulsed channel by dt_us (2 edges per period)."""
+    """Upper bound on the analytic segments needed to advance a channel by dt_us >= 0 (pulse: 2 edges per period,
+    plus partial periods and a possible expiry boundary)."""
+    if dt_us < 0:
+        raise ValueError("work bounds are defined only for non-negative advances")
     if pattern.kind != "pulse":
         return 2
     period = (pattern.on_ms + pattern.off_ms) * 1000
     return 2 * (dt_us // period) + 4
 
 
+def _plan_command(cmd) -> tuple[bool, float, Optional[PatternSpec]]:
+    """Validate a command completely (re-validating models built with model_construct) and reduce it to
+    (off, duty, pattern_spec). Raises before anything is mutated."""
+    if cmd is None:
+        return True, 0.0, None
+    if not isinstance(cmd, (TactileCommand, WireCommand)):
+        raise TypeError(f"commands must be TactileCommand, WireCommand or None, got {type(cmd).__name__}")
+    cmd = type(cmd).model_validate(cmd.model_dump())
+    if cmd.off:
+        return True, 0.0, None
+    if not isinstance(cmd.pattern_spec, PatternSpec):
+        raise TypeError("an active command needs an explicit PatternSpec")
+    return False, cmd.duty, cmd.pattern_spec
+
+
 class ErmChannel:
     """One motor. Times are integer microseconds of virtual time; they must never decrease."""
+    _STATE = ("t_us", "omega_rpm", "duty", "off", "pattern", "pattern_t0_us", "command_t_us")
 
     def __init__(self, params: ErmParams, t_us: int = 0):
         self.p = params
@@ -80,6 +121,20 @@ class ErmChannel:
         self.pattern: PatternSpec = CONTINUOUS
         self.pattern_t0_us = self.t_us
         self.command_t_us: Optional[int] = None
+        self.segments = 0  # analytic segments computed so far (diagnostic; checks the work bound)
+
+    def _snapshot(self) -> tuple:
+        return tuple(getattr(self, k) for k in self._STATE)
+
+    def _restore(self, snap: tuple) -> None:
+        for k, v in zip(self._STATE, snap):
+            setattr(self, k, v)
+
+    def work_bound(self, t_us: int) -> int:
+        t_us = _time(t_us)
+        if t_us < self.t_us:
+            raise ValueError(f"time must not decrease ({t_us} < {self.t_us} us)")
+        return 1 if self.off else segments_bound(self.pattern, t_us - self.t_us)
 
     # ---------------------------------------------------------------- commands
     def active(self, t_us: int) -> bool:
@@ -87,12 +142,14 @@ class ErmChannel:
 
     def command(self, t_us: int, duty: float, pattern: PatternSpec = CONTINUOUS, off: bool = False) -> None:
         """Apply a command at an explicit event time (the motor is first advanced exactly to that time).
-        See the module docstring for refresh / re-arm / off semantics."""
+        See the module docstring for refresh / re-arm / off semantics. Everything is validated before any change."""
         t_us = _time(t_us)
         if isinstance(duty, bool) or not (isinstance(duty, (int, float)) and math.isfinite(duty) and 0.0 <= duty <= 1.0):
             raise ValueError("duty must be a finite value in 0..1")
         if not isinstance(pattern, PatternSpec):
             raise TypeError("pattern must be an explicit, validated PatternSpec (no implicit continuous drive)")
+        if t_us < self.t_us:
+            raise ValueError(f"time must not decrease ({t_us} < {self.t_us} us)")
         self.advance_to(t_us)
         if off:
             self.off, self.duty = True, 0.0
@@ -103,12 +160,13 @@ class ErmChannel:
         self.off, self.duty, self.pattern = False, float(duty), pattern
         self.command_t_us = self.t_us  # refresh extends expiry; an unchanged active pattern keeps its phase
 
-    def apply(self, t_us: int, cmd: Optional[TactileCommand]) -> None:
-        """Apply a tactile command (None = explicit zero drive)."""
-        if cmd is None or cmd.off:
+    def apply(self, t_us: int, cmd) -> None:
+        """Apply a TactileCommand / WireCommand (None = explicit zero drive), fully validated first."""
+        off, duty, spec = _plan_command(cmd)
+        if off:
             self.command(t_us, 0.0, off=True)
         else:
-            self.command(t_us, cmd.duty, cmd.pattern_spec)  # validated: an active command always has a pattern_spec
+            self.command(t_us, duty, spec)
 
     # ---------------------------------------------------------------- model
     def _expired(self, t_us: int) -> bool:
@@ -143,10 +201,10 @@ class ErmChannel:
         """Exact advance. ``max_segments`` (optional) refuses, before doing any work, an advance whose pulse edges
         would exceed the bound (cost grows with the number of pattern edges in the interval)."""
         t_us = _time(t_us)
-        if t_us < self.t_us:
-            raise ValueError(f"time must not decrease ({t_us} < {self.t_us} us)")
-        if max_segments is not None and segments_bound(self.pattern, t_us - self.t_us) > max_segments:
-            raise ValueError(f"advance of {t_us - self.t_us} us needs more than {max_segments} pattern segments")
+        cap = _cap(max_segments)
+        bound = self.work_bound(t_us)  # also rejects a decreasing time
+        if cap is not None and bound > cap:
+            raise ValueError(f"advance of {t_us - self.t_us} us needs up to {bound} pattern segments (> max_segments {cap})")
         while self.t_us < t_us:
             nb = self._next_boundary(self.t_us)
             end = t_us if nb is None else min(t_us, nb)
@@ -158,6 +216,7 @@ class ErmChannel:
         if dt_us <= 0 or w0 == target:
             return
         tau = self.p.tau_up_s if target > w0 else self.p.tau_down_s
+        self.segments += 1
         w = target + (w0 - target) * math.exp(-(dt_us / 1e6) / tau)
         lo, hi = (w0, target) if target > w0 else (target, w0)
         self.omega_rpm = min(max(w, lo), hi)  # monotonic toward target: never overshoots, never negative
@@ -170,42 +229,94 @@ class ErmChannel:
 
 
 class ErmArray:
-    """Independent motor state per patch (canonical patch order)."""
+    """Independent motor state per patch (canonical patch order). Every public operation is atomic."""
 
     def __init__(self, n: int, params: ErmParams, t_us: int = 0):
-        if n <= 0:
-            raise ValueError("need at least one channel")
+        if isinstance(n, bool) or not isinstance(n, int) or n <= 0:
+            raise ValueError("need a positive integer number of channels")
         self.channels = [ErmChannel(params, t_us) for _ in range(n)]
 
     @property
     def t_us(self) -> int:
-        return self.channels[0].t_us
+        """The latest channel time (channels may differ if they were driven individually)."""
+        return max(c.t_us for c in self.channels)
 
-    def advance_to(self, t_us: int, max_segments: Optional[int] = None) -> None:
+    # ---------------------------------------------------------------- validation (no mutation)
+    def work_bound(self, t_us: int) -> int:
+        """Conservative total segments to advance every channel to t_us. Raises if any channel is ahead of t_us."""
         t_us = _time(t_us)
-        if t_us < self.t_us:
-            raise ValueError(f"time must not decrease ({t_us} < {self.t_us} us)")
-        if max_segments is not None:
-            total = sum(segments_bound(c.pattern, t_us - c.t_us) for c in self.channels)
-            if total > max_segments:
-                raise ValueError(f"advance needs more than {max_segments} pattern segments across channels")
-        for c in self.channels:
-            c.advance_to(t_us)
+        ahead = [i for i, c in enumerate(self.channels) if c.t_us > t_us]
+        if ahead:
+            raise ValueError(f"channel(s) {ahead} are already past {t_us} us; time must not decrease")
+        return sum(c.work_bound(t_us) for c in self.channels)
 
-    def apply(self, t_us: int, commands: Sequence[Optional[TactileCommand]]) -> None:
-        if len(commands) != len(self.channels):
-            raise ValueError(f"{len(commands)} commands for {len(self.channels)} channels")
-        for c, cmd in zip(self.channels, commands):
-            c.apply(t_us, cmd)
+    def _check(self, t_us: int, max_segments) -> int:
+        t_us = _time(t_us)
+        cap = _cap(max_segments)
+        bound = self.work_bound(t_us)
+        if cap is not None and bound > cap:
+            raise ValueError(f"advance needs up to {bound} pattern segments across channels (> max_segments {cap})")
+        return t_us
 
-    def apply_result(self, t_us: int, result) -> None:
-        """Apply a TactileFrameResult by CANONICAL PATCH ID (never by unchecked list position). The layout is
-        re-validated first; a patch without a command gets explicit zero drive (off)."""
-        check_layout(result.grid_rows, result.grid_cols, result.patches, "motor application")
-        if result.grid_rows * result.grid_cols != len(self.channels):
-            raise ValueError(f"a {result.grid_rows}x{result.grid_cols} result does not match {len(self.channels)} motors")
-        by_id = {p.patch_id: p.experimental for p in result.patches}
-        self.apply(t_us, [by_id[i] for i in range(len(self.channels))])
+    def _atomic(self, fn) -> None:
+        snaps = [c._snapshot() for c in self.channels]
+        try:
+            fn()
+        except BaseException:
+            for c, snap in zip(self.channels, snaps):
+                c._restore(snap)
+            raise
+
+    # ---------------------------------------------------------------- operations
+    def advance_to(self, t_us: int, max_segments: Optional[int] = None) -> None:
+        t_us = self._check(t_us, max_segments)
+
+        def run():
+            for c in self.channels:
+                c.advance_to(t_us)
+        self._atomic(run)
+
+    def apply(self, t_us: int, commands: Sequence, max_segments: Optional[int] = None) -> None:
+        """Apply one command per channel (TactileCommand, WireCommand or None) at t_us: all or nothing."""
+        if isinstance(commands, (str, bytes)) or len(commands) != len(self.channels):
+            raise ValueError(f"need exactly one command per channel ({len(self.channels)})")
+        plan = [_plan_command(c) for c in commands]  # every command validated before any mutation
+        t_us = self._check(t_us, max_segments)
+
+        def run():
+            for c, (off, duty, spec) in zip(self.channels, plan):
+                if off:
+                    c.command(t_us, 0.0, off=True)
+                else:
+                    c.command(t_us, duty, spec)
+        self._atomic(run)
+
+    def apply_wire_states(self, t_us: int, states: Sequence[int], mapping: ExperimentalMapping,
+                          max_segments: Optional[int] = None) -> None:
+        """Receiver-side application: decode every wire state under ``mapping`` first, then apply (all or nothing)."""
+        if not isinstance(mapping, ExperimentalMapping):
+            raise TypeError("an ExperimentalMapping is required to decode wire states")
+        mapping = mapping.revalidated()
+        if isinstance(states, (str, bytes)) or len(states) != len(self.channels):
+            raise ValueError(f"need exactly one wire state per channel ({len(self.channels)})")
+        self.apply(t_us, [mapping.command_for_wire_state(s) for s in states], max_segments)
+
+    def apply_result(self, t_us: int, result, max_segments: Optional[int] = None) -> None:
+        """Direct application of a TactileFrameResult. The result is fully re-validated (layout, identities and every
+        command against its embedded mapping); commands are then taken from the CANONICAL mapping meaning of each
+        patch's wire state, assigned by canonical patch id. Equivalent to apply_wire_states(result states)."""
+        r = result.revalidated()
+        if r.grid_rows * r.grid_cols != len(self.channels):
+            raise ValueError(f"a {r.grid_rows}x{r.grid_cols} result does not match {len(self.channels)} motors")
+        if r.mapping is None:
+            raise ValueError("no experimental mapping: the result's commands are not actionable without mapping context")
+        check_layout(r.grid_rows, r.grid_cols, r.patches, "motor application")
+        by_id = {p.patch_id: p for p in r.patches}
+        cmds = []
+        for i in range(len(self.channels)):
+            e = by_id[i].experimental
+            cmds.append(None if e is None else r.mapping.command_for_wire_state(e.wire_state))
+        self.apply(t_us, cmds, max_segments)
 
     def snapshot(self) -> list[dict]:
         return [c.sample() for c in self.channels]

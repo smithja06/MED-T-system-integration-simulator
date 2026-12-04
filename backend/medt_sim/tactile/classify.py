@@ -163,10 +163,47 @@ def _finite_or_none(x: Optional[float]) -> Optional[float]:
 
 
 # ------------------------------------------------------------------------------------------------- frame-level
+def verify_result(r) -> None:
+    """Phase 4A.2 authority check: every stored field of a TactileFrameResult must be exactly what its embedded
+    configuration snapshots derive from its raw values. Raises ValueError on any contradiction."""
+    clf, norm, m, legacy = r.classifier, r.normalization, r.mapping, r.legacy_mapping
+    if (r.classifier_id, r.classifier_strategy, r.classifier_revision) != (clf.config_id(), clf.strategy, clf.revision):
+        raise ValueError("classifier identity/strategy/revision do not match the embedded classifier configuration")
+    if r.normalization_id != norm.config_id():
+        raise ValueError("normalization_id is stale: it does not identify the embedded normalization configuration")
+    want = (m.config_id(), m.name, m.label) if m is not None else (None, None, None)
+    if (r.mapping_id, r.mapping_name, r.mapping_label) != want:
+        raise ValueError("experimental mapping identity/name/label do not match the embedded mapping (missing, "
+                         "substituted or stale)")
+    want = (legacy.config_id(), legacy.name) if legacy is not None else (None, None)
+    if (r.legacy_mapping_id, r.legacy_mapping_name) != want:
+        raise ValueError("legacy mapping identity/name do not match the embedded legacy mapping")
+    classifier = Classifier(clf)
+    for p in r.patches:
+        if p.motion_source != norm.motion_source or p.motion_unit != MOTION_UNITS[p.motion_source]:
+            raise ValueError(f"patch {p.patch_id}: motion source/unit contradict the normalization configuration")
+        e = _norm(p.edge_density, norm.edge, "edge", 1.0)[0]
+        mo = _norm(p.motion, norm.motion, "motion", None)[0]
+        if (e, mo) != (p.edge_norm, p.motion_norm):
+            raise ValueError(f"patch {p.patch_id}: normalised values do not follow from the raw values")
+        category = classifier.classify(e, mo)[0]
+        if category != p.category:
+            raise ValueError(f"patch {p.patch_id}: category {p.category!r} is not what the classifier derives "
+                             f"({category!r})")
+        expected = experimental_command(category, m)[0] if m is not None else None
+        if p.experimental != expected:
+            raise ValueError(f"patch {p.patch_id}: experimental command is not the canonical command for its "
+                             "wire state under the embedded mapping")
+        leg = legacy_state(category, legacy)[0] if legacy is not None else None
+        if p.legacy_state != leg:
+            raise ValueError(f"patch {p.patch_id}: legacy state is not what the embedded legacy mapping derives")
+
+
 def classify_inputs(source: SourceIdentity, rows: int, cols: int, inputs: Sequence[PatchInput],
                     norm: NormalizationConfig, clf: ClassifierConfig,
                     mapping: Optional[ExperimentalMapping] = None,
                     legacy: Optional[LegacyMapping] = None) -> TactileFrameResult:
+    inputs = [PatchInput.model_validate(p.model_dump()) for p in inputs]  # defeat unvalidated model_construct copies
     _check_inputs(rows, cols, inputs)
     classifier = Classifier(clf)
     patches = []
@@ -192,10 +229,10 @@ def classify_inputs(source: SourceIdentity, rows: int, cols: int, inputs: Sequen
                                    legacy_state=st))
     return TactileFrameResult(
         source=source, grid_mode=grid_mode_for(rows, cols), grid_rows=rows, grid_cols=cols,
-        classifier_strategy=clf.strategy, classifier_revision=clf.revision, classifier_id=clf.config_id(),
-        normalization=norm, normalization_id=norm.config_id(),
-        mapping_name=mapping.name if mapping else None, mapping_label=mapping.label if mapping else None,
-        mapping_id=mapping.config_id() if mapping else None,
+        classifier=clf, classifier_strategy=clf.strategy, classifier_revision=clf.revision,
+        classifier_id=clf.config_id(), normalization=norm, normalization_id=norm.config_id(),
+        mapping=mapping, mapping_name=mapping.name if mapping else None, mapping_label=mapping.label if mapping else None,
+        mapping_id=mapping.config_id() if mapping else None, legacy_mapping=legacy,
         legacy_mapping_name=legacy.name if legacy else None, legacy_mapping_id=legacy.config_id() if legacy else None,
         patches=tuple(patches))
 

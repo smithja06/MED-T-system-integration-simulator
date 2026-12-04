@@ -204,17 +204,20 @@ def test_c02_export_boundaries_revalidate_even_unvalidated_objects():
 
 
 def test_c02_motor_assignment_by_canonical_patch_id():
-    patches = tuple(PatchResult(
-        patch_id=i, row=i // 4, col=i % 4, edge_density=0.1, motion=1.0, motion_source="motion_raw_px",
-        motion_unit="px", edge_norm=0.3, motion_norm=0.05, category=f"c{i}", valid=True, unavailable_reasons=(),
-        experimental=TactileCommand(category=f"c{i}", wire_state=i, off=False, intensity_level=i,
-                                    duty=(i + 1) / 16, pattern="steady", pattern_spec=STEADY))
-        for i in range(16))
-    r = TactileFrameResult(source=SourceIdentity(kind="synthetic", synthetic_label="distinct"), grid_mode="4x4",
-                           grid_rows=4, grid_cols=4, classifier_strategy="edge_only", classifier_revision=0,
-                           classifier_id="x", normalization=NORM, normalization_id=NORM.config_id(), mapping_name=None,
-                           mapping_label=None, mapping_id=None, legacy_mapping_name=None, legacy_mapping_id=None,
-                           patches=patches)
+    # Phase 4A.2: a result can no longer carry commands that its embedded mapping does not derive, so the 16 distinct
+    # commands come from a 4x4 lookup table (16 categories) and a mapping with 16 distinct states and duties.
+    k = range(16)
+    clf = ClassifierConfig(strategy="combined_table", edge_thresholds=(0.25, 0.5, 0.75),
+                           motion_thresholds=(0.25, 0.5, 0.75),
+                           table=tuple(tuple(f"c{e * 4 + m}" for m in range(4)) for e in range(4)))
+    m16 = ExperimentalMapping(name="distinct16", intensity_duty=tuple((i + 1) / 16 for i in k),
+                              patterns={"steady": STEADY},
+                              entries={f"c{i}": MappingEntry(wire_state=i, intensity_level=i, pattern="steady") for i in k})
+    edge = [((i // 4) + 0.5) / 4 * 0.3 for i in k]  # edge level i // 4
+    motion = [((i % 4) + 0.5) / 4 * 20.0 for i in k]  # motion level i % 4  ->  patch i gets category c{i}
+    src, inp = inputs_from_arrays(4, 4, edge, motion, "motion_raw_px", "distinct")
+    r = classify_inputs(src, 4, 4, inp, NORM, clf, m16)
+    assert [p.category for p in r.patches] == [f"c{i}" for i in k]
     arr = ErmArray(16, ErmParams())
     arr.apply_result(0, r)
     assert [c.duty for c in arr.channels] == [(i + 1) / 16 for i in range(16)]  # channel i <- patch i
