@@ -14,17 +14,40 @@ const BOUNDARY: Record<string, string> = {
   embedded_workload: "embedded workload", complete_simulator: "complete simulator", limit_check: "limit check",
 };
 
+const lim = (cpus: number | null, mib: number | null) =>
+  cpus == null && mib == null ? "no limit" : `${cpus ?? "no"} CPU · ${mib ?? "no"} MiB limit`;
+
 function profileText(r: ConstrainedRow) {
   if (r.execution === "local_desktop") return "local desktop (no container)";
-  const lim = r.cpus == null && r.memory_mib == null ? "no extra limit" : `${r.cpus ?? "∞"} CPU · ${r.memory_mib ?? "∞"} MiB`;
-  return `${r.profile ?? "?"} (${lim})`;
+  return `${r.profile ?? "?"} (requested ${lim(r.requested_cpus, r.requested_memory_mib)})`;
 }
 
 function Verified({ r }: { r: ConstrainedRow }) {
-  if (r.execution === "local_desktop") return <span className="muted">n/a</span>;
-  return r.limits_verified
-    ? <span className="res-accepted" title="requested = docker configured = kernel observed">verified</span>
-    : <span className="res-rejected" title="limits not verified: not a run under the requested profile">NOT verified</span>;
+  switch (r.verification_state) {
+    case "not_applicable": return <span className="muted">n/a</span>;
+    case "verified":
+      return <span className="res-accepted" title="requested = docker configured = kernel observed">verified</span>;
+    case "mismatch":
+      return <span className="res-rejected" data-testid="cr-mismatch"
+        title="kernel or Docker limits differ from the request: not a run under the requested profile">MISMATCH</span>;
+    default:
+      return <span className="res-rejected" title="no kernel reading: limits not verified">NOT verified</span>;
+  }
+}
+
+/** Requested vs Docker-configured vs kernel-observed. Kernel values are called effective only when verified. */
+function Limits({ r }: { r: ConstrainedRow }) {
+  if (r.verification_state === "not_applicable") return null;
+  const kernelLabel = r.verification_state === "verified" ? "Effective (kernel, verified)"
+    : r.verification_state === "mismatch" ? "Kernel observed (MISMATCH)" : "Kernel observed";
+  return (
+    <table data-testid="cr-limits"><tbody>
+      <tr><th>Requested</th><td>{lim(r.requested_cpus, r.requested_memory_mib)}</td></tr>
+      <tr><th>Docker configured</th><td>{r.docker_limits_known ? lim(r.docker_cpus, r.docker_memory_mib) : NA}</td></tr>
+      <tr><th>{kernelLabel}</th><td>{r.kernel_limits_known ? lim(r.kernel_cpus, r.kernel_memory_mib) : "unavailable (no kernel reading)"}</td></tr>
+      <tr><th>Verification</th><td><Verified r={r} />{r.verification_source ? <span className="muted small"> · {r.verification_source}</span> : null}</td></tr>
+    </tbody></table>
+  );
 }
 
 function Details({ r }: { r: ConstrainedRow }) {
@@ -37,21 +60,25 @@ function Details({ r }: { r: ConstrainedRow }) {
           <tr><th>Workload boundary</th><td>{r.workload_label}</td></tr>
           <tr><th>Architecture</th><td>{r.architecture ?? NA}{r.emulated ? " (emulated)" : ""}</td></tr>
           <tr><th>Resource profile</th><td>{profileText(r)} · <Verified r={r} /></td></tr>
+          <tr><th>Outcome</th><td>{r.status}{r.workload_status && r.workload_status !== r.status ? ` (workload reported ${r.workload_status})` : ""}
+            {!r.valid_constrained_trial ? <span className="pill neutral" data-testid="cr-diagnostic">diagnostic only</span> : null}</td></tr>
           <tr><th>Benchmark mode</th><td>{r.benchmark_mode ?? NA}</td></tr>
           <tr><th>Input</th><td className="mono small">{r.input ?? NA}</td></tr>
           <tr><th>Instrumentation</th><td>{r.instrumentation ?? NA} · OpenCV threads {r.opencv_threads ?? NA}{r.cv_threads != null ? " (set explicitly)" : " (default)"}</td></tr>
           <tr><th>Software / image</th><td className="mono small">{r.software_commit ?? NA} · {r.image_id ?? NA}</td></tr>
         </tbody></table>
+        <h3 className="small">Resource limits</h3>
+        <Limits r={r} />
       </div>
       <div>
         <h3 className="small">Resource utilization <span className="muted">(container cgroup, measurement window)</span></h3>
         <table><tbody>
           <tr><th>CPU used</th><td>{n(r.cpu_equivalents, 2)} CPU equivalents</td></tr>
-          <tr><th>CPU quota</th><td>{r.cpus ?? "none"}{r.cpus != null ? ` · ${pct(r.cpu_fraction_of_quota)} of quota` : ""}</td></tr>
+          <tr><th>Share of requested CPU quota</th><td>{r.requested_cpus != null ? `${pct(r.cpu_fraction_of_quota)} of ${r.requested_cpus} CPU` : "no quota requested"}</td></tr>
           <tr><th>CPU throttling</th><td>{pct(r.throttled_fraction)} of periods · {n(r.throttled_time_s, 2)} s throttled</td></tr>
           <tr><th>Memory (cgroup current, max)</th><td>{n(r.memory_current_max_mib)} MiB · anon {n(r.anon_max_mib)} MiB</td></tr>
           <tr><th>Memory peak (kernel)</th><td>{n(r.memory_peak_mib_kernel)} MiB</td></tr>
-          <tr><th>Memory ceiling</th><td>{r.memory_mib != null ? `${r.memory_mib} MiB (swap disabled)` : "none"}</td></tr>
+          <tr><th>Requested memory ceiling</th><td>{r.requested_memory_mib != null ? `${r.requested_memory_mib} MiB (swap disabled)` : "none"}</td></tr>
           <tr><th>Resource events</th><td>{r.flags.length ? r.flags.join(", ") : "none"}</td></tr>
           <tr><th>Process (workload only)</th><td>{n(r.process_cpu_equivalents, 2)} CPU eq · RSS peak {n(r.process_rss_peak_mb)} MB</td></tr>
           <tr><th>Window</th><td className="small">{r.window_alignment ?? NA} · {r.window_samples ?? 0} samples</td></tr>
@@ -104,7 +131,8 @@ export function ConstrainedRuns() {
             <tr key={r.id} data-testid={`cr-row-${r.id}`}>
               <td><input type="checkbox" checked={sel.includes(r.id)} onChange={() => toggle(r.id)} aria-label={`select ${r.name}`} /></td>
               <td>{r.name}{r.imported ? <span className="pill neutral">imported</span> : null}</td>
-              <td className={`res-${r.status}`} title={r.reason ?? ""}>{r.status}</td>
+              <td className={`res-${r.status}`} title={r.reason ?? ""}>{r.status}
+                {!r.valid_constrained_trial ? <span className="pill neutral">diagnostic</span> : null}</td>
               <td>{BOUNDARY[r.workload] ?? r.workload}</td>
               <td>{r.benchmark_mode ?? (r.check ? `check: ${r.check}` : NA)}</td>
               <td>{profileText(r)}</td>
@@ -138,7 +166,8 @@ export function ConstrainedRuns() {
               <tbody>{cmp.differences.map((d) => (
                 <tr key={d.field}><th>{d.label}</th>{cmp.rows.map((r) => <td key={r.id}>{String(d.values[r.id] ?? NA)}</td>)}</tr>))}</tbody></table>
           )}
-          <table><thead><tr><th>Metric</th>{cmp.rows.map((r) => <th key={r.id}>{r.name}</th>)}</tr></thead>
+          <table><thead><tr><th>Metric</th>{cmp.rows.map((r) => <th key={r.id}>{r.name}
+            {cmp.diagnostic_only?.includes(r.id) ? <span className="pill neutral" data-testid={`cr-cmp-diag-${r.id}`}>diagnostic only</span> : null}</th>)}</tr></thead>
             <tbody>
               {([["FPS", "fps", 1], ["processing-only FPS", "processing_only_fps", 1], ["latency p50 ms", "latency_p50_ms", 2],
                 ["latency p95 ms", "latency_p95_ms", 2], ["CPU equivalents", "cpu_equivalents", 2],

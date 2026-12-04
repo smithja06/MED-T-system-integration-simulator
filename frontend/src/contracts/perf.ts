@@ -86,8 +86,16 @@ export interface ConstrainedRow {
   id: string; name: string; status: string; reason: string | null; imported: boolean; created_wall: number | null;
   workload: "embedded_workload" | "complete_simulator" | "limit_check"; workload_label: string;
   execution?: "container" | "local_desktop";
-  profile: string | null; profile_label: string | null; cpus: number | null; memory_mib: number | null; cpuset: string | null;
-  limits_verified: boolean | null; architecture: string | null; emulated: boolean; platform: string | null;
+  profile: string | null; profile_label: string | null; cpuset: string | null;
+  /** Phase 5B.1: requested, Docker-configured and kernel-observed limits are kept apart. `null` with `*_known` true
+   * means "no limit"; with `*_known` false it means unknown. Kernel values are effective only when verified. */
+  requested_cpus: number | null; requested_memory_mib: number | null;
+  docker_limits_known: boolean; docker_cpus: number | null; docker_memory_mib: number | null;
+  kernel_limits_known: boolean; kernel_cpus: number | null; kernel_memory_mib: number | null;
+  verification_state: "verified" | "mismatch" | "unavailable" | "not_applicable";
+  verification_source?: string | null;
+  limits_verified: boolean | null; valid_constrained_trial: boolean; workload_status?: string | null;
+  architecture: string | null; emulated: boolean; platform: string | null;
   software_commit: string | null; image_id: string | null; flags: string[];
   cpu_equivalents: number | null; cpu_fraction_of_quota: number | null; throttled_fraction: number | null;
   throttled_time_s: number | null; memory_current_max_mib: number | null; anon_max_mib: number | null;
@@ -107,4 +115,6 @@ export interface ConstrainedComparison {
   rows: ConstrainedRow[];
   differences: { field: string; label: string; values: Record<string, unknown> }[];
   warnings: string[];
+  /** ids of runs that are not valid constrained trials (incomplete, failed, or limits mismatched / unverified) */
+  diagnostic_only?: string[];
 }

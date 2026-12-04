@@ -12,7 +12,11 @@ export default defineConfig({
   webServer: {
     command: `${python} -m medt_sim --port ${port}`,
     cwd: "..",
-    env: { PYTHONPATH: "backend", MEDT_SIM_ENABLE_TEST_HOOKS: "1", MEDT_SIM_RESULTS_DIR: "frontend/test-results/e2e-experiments" },
+    env: {
+      PYTHONPATH: "backend", MEDT_SIM_ENABLE_TEST_HOOKS: "1", MEDT_SIM_RESULTS_DIR: "frontend/test-results/e2e-experiments",
+      // constrained-run records shown by the Laboratory (Phase 5B.1 e2e); override to inspect real launcher records
+      MEDT_SIM_CONSTRAINED_DIR: process.env.MEDT_SIM_E2E_CONSTRAINED_DIR ?? "frontend/test-results/e2e-constrained",
+    },
     url: `http://127.0.0.1:${port}/api/health`,
     reuseExistingServer: false,
     timeout: 60_000,
