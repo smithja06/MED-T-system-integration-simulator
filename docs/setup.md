@@ -121,6 +121,20 @@ $env:PYTHONPATH="backend"
 
 - All figures are desktop host measurements, never CM4.
 
+## 4d. Docker and constrained experiments (Phase 5B)
+
+Optional. Needs Docker Desktop (WSL2 backend) running. Build and run the complete simulator in a Linux container, on
+loopback only:
+
+```powershell
+docker compose build
+docker compose up        # http://127.0.0.1:8765
+```
+
+Constrained experiments (resource profiles, verified limits, external monitoring) and the embedded CM4-intended
+workload run from the host with `python scripts/medt_container.py`. See `docker.md` and `container-profiles.md`.
+The native Windows workflow above is unchanged and does not need Docker.
+
 ## 5. Video files
 
 Videos are listed only from the media directory: `media/` by default, or `MEDT_SIM_MEDIA_DIR`. It is git-ignored, and the UI selects files by name only (no paths).

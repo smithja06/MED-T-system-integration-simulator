@@ -83,8 +83,17 @@ This guidance applies to every coding agent (Claude Code, Codex, others) working
   - wall-clock and comms virtual-time metrics stay separate; no end-to-end latency; `virtual_receiver` only for the native legacy profile (host observation window);
   - CPU is `% of one logical CPU` (plus equivalents and % of host). The backend process and native children are measured separately, and the browser is not measured;
   - every figure is a desktop measurement, never CM4. Results live in gitignored `results/` and are never committed; exports contain no frames, video content, tokens or user paths;
-  - no truncation probability above 0.2 in experiments until TD-13 is fixed;
+  - Laboratory experiments keep the 0.2 truncation cap (an accepted 5A contract) even though TD-13 is resolved (Phase 5B: bounded `FrameSources`); sustained truncation runs use the separate endurance workload (`perf/endurance.py`);
   - observation routes (`/api/perf/live`, `/api/experiments` GETs) never take the operation gate.
+- Phase 5B containers and constrained experiments (`Dockerfile`, `compose.yaml`, `docs/docker.md`, `docs/container-profiles.md`, ADR-0015):
+  - Docker control lives ONLY in the host-side launcher (`scripts/medt_container.py`, `perf/container.py`). Never mount the Docker socket into a container, never add a container-launch API to the simulator, never publish images;
+  - compose publishes on `127.0.0.1` only. `--container` (bind 0.0.0.0 in the container namespace) requires `MEDT_SIM_CONTAINER=1` plus a container marker. Never weaken the Host/Origin allow-lists or the token for container routing;
+  - every constrained run verifies requested = `docker inspect` = kernel cgroup limits; refuse otherwise (`resource_limits_not_applied`). Swap is disabled with memory limits. CPU quota is not affinity; `os.cpu_count()` is never a limit; OpenCV threads are recorded and changed only explicitly (`cv_threads`);
+  - outcome: the workload's own result decides first; `oom_killed` needs exit 137 + Docker OOM evidence + no result; an exit code alone is never OOM; containers are always removed, never auto-restarted;
+  - keep process RSS, container cgroup memory (page cache included) and host/VM figures separate; windows by workload `MEDT_PHASE` markers in the daemon clock;
+  - Mode B (`perf/embedded.py`) reuses `FeaturePipeline`, `classify_feature_frame`, `export_wire_states` and `v1`. Never re-implement Canny, DIS, classification or V1 there. Throughput mode processes every frame in order with SOURCE timestamps (never wall time); it is not live split-process integration;
+  - `constraints.txt` pins the validated transitive set; container builds use it;
+  - every figure is desktop/container measured; ARM64 here is emulated (compatibility only). Never CM4 performance.
 - Proposed hardware (2026-12-04, `hardware-profiles.md` §4.3): ESP32-S3 + 2× PCA9685 (0x40/0x41) + 24 MOSFET ERM modules. It is a proposal, not a final electrical design. Do not implement PCA9685 simulation until it is scheduled; never invent pins, motor currents, PWM frequency or supply values; keep any future channel map separate from the canonical patch ordering, and keep PWM carrier separate from vibration pattern timing.
 - `None`/`null` means unavailable. Never substitute 0.
 - Contracts: `backend/medt_sim/contracts.py` is authoritative. After changing it, run `python scripts/export_schemas.py` and `cd frontend && npm run gen:types`. Never hand-edit `generated.ts`.
@@ -139,4 +148,5 @@ This guidance applies to every coding agent (Claude Code, Codex, others) working
   - backend: `PYTHONPATH=backend .venv/Scripts/python -m pytest`;
   - frontend: `cd frontend && npm run typecheck && npm test && npm run build && npx playwright test`.
   - native firmware host (once, needs g++): `.venv/Scripts/python scripts/build_native.py`.
+  - Linux container suite: `docker build --target test -t medt-sim:test . && docker run --rm --network none medt-sim:test`.
 - Platform: Windows first (PowerShell / Git Bash). Keep WSL2 and Linux working. No absolute paths.

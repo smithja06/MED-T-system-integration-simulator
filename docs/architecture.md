@@ -57,7 +57,10 @@ backend/medt_sim/
   engine.py             threads, LatestSlot, control, config revisions, publisher
   telemetry.py          rolling stats, rate meters, psutil sampler, host provenance
   perf/                 Phase 5A: stats (type-7 percentiles, reservoirs, definitions), resources (psutil),
-                        live (event bus, rolling live metrics), experiments (runner, store, compare, CSV)
+                        live (event bus, rolling live metrics), experiments (runner, store, compare, CSV);
+                        Phase 5B: embedded (headless CM4-intended workload), cgroup (cgroup v2 parsing),
+                        container (HOST-side controller: profiles, verification, Engine-API monitoring, outcomes),
+                        constrained (Laboratory read/compare/import of constrained records), limitcheck, endurance
   api.py                FastAPI REST + /ws/live, localhost-only
 backend/tests/          pytest (unit, runtime, API, reference compatibility, opt-in webcam)
 frontend/src/
@@ -66,7 +69,9 @@ frontend/src/
   visualization/        imperative canvas drawing (heatmaps, vectors, grid, hit-testing)
   components/ workspaces/  React layout, config, inspector, performance
 frontend/e2e/           Playwright tests against the real backend
-scripts/                export_schemas.py, setup_windows.ps1
+scripts/                export_schemas.py, setup_windows.ps1, medt_container.py (host-side Docker launcher),
+                        run_phase5b_matrix.py, report_phase5b.py, compare_embedded.py
+Dockerfile, compose.yaml, .dockerignore, constraints.txt   Phase 5B Linux container (ADR-0015, docs/docker.md)
 ```
 
 Boundaries:
@@ -75,6 +80,7 @@ Boundaries:
 - `engine` does not import `api`.
 - `perf` observes the engines through events and snapshots. It changes state only through `IntegrationCoordinator` (`configure_and_start`, `stop(owner)` and the gated config routes).
 - The browser is a passive subscriber: it can change configuration and control the engine through validated REST calls, but it cannot affect the processing rate.
+- Phase 5B: `perf/container.py` runs only on the host (it shells out to the Docker CLI and reads the Engine API). The simulator never imports it for control; `perf/constrained.py` imports only its record schema constant. `perf/embedded.py` composes `vision.pipeline`, `tactile.classify`, `integration.export_wire_states` and `comms.v1`, and adds no algorithm of its own.
 
 ## 3. Computer vision
 

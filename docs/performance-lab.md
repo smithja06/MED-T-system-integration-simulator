@@ -417,3 +417,32 @@ Raw results: `results/baselines/` (16 JSON files, gitignored, not committed).
 - Wall and virtual clocks are separate; there is no end-to-end latency.
 - The backend measurement includes the HTTP server and publisher threads. The browser is not measured.
 - Short runs (15 s) and few repeats: differences of a few percent are within run-to-run variation. No significance is claimed.
+
+## 11. Constrained runs (Phase 5B)
+
+Containers and constrained experiments are launched OUTSIDE the simulator by `scripts/medt_container.py` (see
+`docker.md`, `container-profiles.md`, ADR-0015). The Laboratory only reads the records it writes
+(`results/constrained/<id>/record.json`, `MEDT_SIM_CONSTRAINED_DIR`) and imports records from other machines.
+
+- **API.** `GET /api/constrained` (summaries), `GET /api/constrained/{id}` (full record),
+  `GET /api/constrained/compare?ids=`, `GET /api/constrained/export.csv?ids=`, and `POST /api/constrained/import`.
+  Import is token-protected like every POST; it alone accepts up to 16 MiB, every other POST keeps 64 KiB. There is
+  no launch, stop or Docker route.
+- **Workspace ("Constrained runs" panel).**
+  - Each row shows: workload boundary (embedded workload, complete simulator, limit check, truncation endurance),
+    execution (container or local desktop), benchmark mode, profile, verification status, architecture (and
+    emulation), FPS, total latency, CPU equivalents and share of quota, throttling, memory and resource events.
+  - Selecting a run shows its hardware execution context and resource utilization.
+  - Comparing runs lists every difference (boundary, execution, mode, profile, architecture, input,
+    instrumentation, receiver profile, width, compensation, OpenCV threads, verification) and warnings. Examples:
+    different workload boundaries; real-time results are source-limited; unverified limits; incomplete runs;
+    emulation; never CM4.
+- **Rates.**
+  - Embedded `throughput`: `fps` = completed / elapsed (acquisition included); `processing_only_fps` = completed /
+    sum of per-frame processing times.
+  - Embedded `realtime`: `fps` = frames completed in the window / window. It is source-limited.
+  - Complete simulator: the Laboratory's own `processing_fps`.
+  - Latency: embedded = per-frame total (pipeline + classify + export + V1 encode); simulator = the vision pipeline
+    total only. They are not the same work: compare stage rows (Canny, DIS) instead.
+- **TD-20.** The external container monitor measures the whole cgroup from outside, so it adds nothing to the
+  measured process; the embedded workload has no HTTP server, publisher or live sampler.
