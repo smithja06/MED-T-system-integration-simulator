@@ -89,7 +89,8 @@ export interface CommsMessage {
   seq: number;
   generation: number;
   epoch_wall_time: number;
-  state: "idle" | "running" | "stopping" | "retiring" | "stopped" | "error";
+  // "unreconciled" (Phase 3.10): physical resources released, delivery events still owned and not yet accounted
+  state: "idle" | "running" | "stopping" | "retiring" | "unreconciled" | "stopped" | "error";
   error: string | null;
   requested_config: CommsConfig;
   native: { available: boolean; reason: string | null; label: string };
@@ -102,6 +103,8 @@ export interface CommsMessage {
   counts?: Record<string, number>;
   in_flight?: number;
   awaiting_receiver?: number;
+  transport_events_outstanding?: number;
+  accounting_complete?: boolean;
   last_applied_seq?: number | null;
   uart_faults?: Record<string, number>;
   fifo_bytes?: number;

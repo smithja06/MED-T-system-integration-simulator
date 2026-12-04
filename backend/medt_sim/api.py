@@ -42,8 +42,8 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import __version__, extensions
 from .contracts import SCHEMA_MODELS, EngineStatus, PerformanceSnapshot, SimulatorConfig
-from .comms.runtime import (CommsBusy, CommsEngine, CommsStartRollbackIncomplete, CommsStopTimeout,
-                            CommsUnavailable, CommsWorkerStartFailed)
+from .comms.runtime import (CommsAccountingOutstanding, CommsBusy, CommsEngine, CommsStartRollbackIncomplete,
+                            CommsStopTimeout, CommsUnavailable, CommsWorkerStartFailed)
 from .comms.native_host import NativeHostError
 from .engine import Engine, EngineBusy, StopTimeout
 from .sources import SourceError, list_media, media_dir, probe_webcams
@@ -199,6 +199,8 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
             return None, _err(409, "source_unavailable", str(e))
         except EngineBusy as e:
             return None, _err(409, "engine_busy", str(e))
+        except CommsAccountingOutstanding as e:  # Phase 3.10: released, but delivery events not yet accounted
+            return None, _err(409, "accounting_outstanding", str(e))
         except CommsStartRollbackIncomplete as e:
             return None, _err(500, "start_rollback_incomplete", str(e))
         except (StopTimeout, CommsStopTimeout) as e:

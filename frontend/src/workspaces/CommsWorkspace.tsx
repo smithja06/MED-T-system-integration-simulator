@@ -144,6 +144,7 @@ export function CommsWorkspace({ stream }: { stream: CommsStream }) {
             <label className="check"><input type="checkbox" aria-label="Continuous" checked={!!session?.continuous} disabled={!running} onChange={(e) => act(() => api.commsContinuous(e.target.checked))} /> Continuous</label>
           </div>
           {session && <p className="mono small muted" data-testid="comms-session" data-session={session.id}>session {session.id.slice(0, 8)} · next seq {session.packet_seq_next} · next wire id {session.wire_id_next} · virtual t {(session.vt_us / 1000).toFixed(1)} ms · in flight {m.in_flight ?? 0}</p>}
+          {m.state === "unreconciled" && <p className="notice warn small" data-testid="comms-unreconciled">Stop is incomplete: resources are released, but {m.transport_events_outstanding ?? "some"} delivery event(s) are not yet accounted. Stop again to retry; Start is refused until then.</p>}
           {session && session.workers.some((w) => w.state === "retiring") && <p className="notice warn small" data-testid="worker-retiring">Continuous worker {session.workers.map((w) => `#${w.id} ${w.state}`).join(", ")}: waiting for it to exit.</p>}
         </section>
 

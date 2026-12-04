@@ -167,7 +167,8 @@ def test_c_d_shutdown_with_live_reader(env, stream):
     holder.release(stream)
     join_reader(h, stream)
     r = e.shutdown()
-    assert r == {"released": True, "error": None, "outstanding": None} and fully_released(h)
+    assert r == {"released": True, "retired": True, "accounting_outstanding": 0, "error": None,
+                 "outstanding": None}  # Phase 3.10: retirement reported separately and fully_released(h)
 
 
 # ------------------------------------------------------------------------------------------------------------ E
@@ -233,13 +234,14 @@ def test_g_reader_exception_is_recorded_and_cleanup_completes(env, monkeypatch):
         return p
 
     monkeypatch.setattr(native_host.subprocess, "Popen", popen)
-    s = e.start()
-    h = s.host
-    h.readers["stdout"].thread.join(5)
+    # Phase 3.10: the reader dies right after a valid READY. Made deterministic: the reader has ended before the
+    # promotion boundary, so Start must refuse (never a running session with a dead reader) and roll back.
+    e._test_hooks["comms_before_promotion"] = lambda s: s.host.readers["stdout"].thread.join(5)
+    with pytest.raises(NativeHostError, match="before the session became operational"):
+        e.start()
+    e._test_hooks.clear()
+    h = hosts[-1]
     assert "reader boom" in h.readers["stdout"].error and h.readers["stdout"].state == "terminated"
-    with pytest.raises(NativeHostError):
-        e.send_once()  # the reader published EOF: the IPC fails truthfully
-    e.stop()
     assert e.session is None and h.proc.poll() is not None and h.proc.stdout._real.closed
     assert not thread_alive(h, "stdout") and not thread_alive(h, "stderr")
 

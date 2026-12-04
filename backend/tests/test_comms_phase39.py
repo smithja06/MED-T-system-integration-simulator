@@ -15,7 +15,7 @@ import pytest
 from medt_sim.comms import native_host
 from medt_sim.comms.native_host import (MAX_REPLY_CHARS, NativeFirmwareHost, NativeHostError, NativeProtocolError,
                                         _OVERSIZE, _TRUNCATED, _UNDECODABLE, _Reader)
-from medt_sim.comms.runtime import CommsAccountingError, CommsEngine
+from medt_sim.comms.runtime import CommsAccountingError, CommsAccountingOutstanding, CommsEngine
 
 from conftest import wait_for
 
@@ -331,14 +331,20 @@ def test_e_unreconciled_obligations_are_retained_and_reconciled_by_stop(eng):
 def test_e_stop_with_permanently_failing_accounting_never_reports_not_delivered(eng):
     e = eng(profile="experimental24", pattern="fill", state=10)
     s = e.start()
-    inject_on_entry(e, times=10**9)
+    n = inject_on_entry(e, times=10**9)
     with pytest.raises(CommsAccountingError):
         e.send_once()
-    e.stop()  # resources are released; the obligation stays visible and is reported
-    assert e.session is None and any("remain outstanding" in x for x in s.cleanup_errors)
+    # Phase 3.10 (supersedes the 3.9 TD-09 policy): physical release does not retire a session that still owns
+    # unaccounted delivery events; it stays current in "unreconciled" until a Stop can reconcile them.
+    with pytest.raises(CommsAccountingOutstanding):
+        e.stop()
+    assert e.session is s and s.state == "unreconciled" and any("remain outstanding" in x for x in s.cleanup_errors)
     rec = s.history[0]
-    assert rec["result"] == "receiver_unresolved" and "retained but not accounted" in rec["reason"]
-    assert len(s.uart.unacknowledged()) == 19  # still owned by the (stopped) session's UART journal
+    assert rec["result"] == "receiver_unresolved" and rec["vt_delivered_us"] is None
+    assert len(s.uart.unacknowledged()) == 19  # still owned by the current session's UART journal
+    n["k"] = 10**9  # the fault clears
+    e.stop()
+    assert e.session is None and s.state == "stopped" and rec["vt_delivered_us"] is not None
 
 
 # ============================================================================================ D: partial accounting
@@ -348,15 +354,14 @@ def test_d_partial_accounting_failure_resumes_without_loss_or_duplication(eng):
         s = e.start()
         for _ in range(3):  # three packets whose bytes all arrive within ONE later advancement
             e._generate(s, s.cfg, s.vt_us, 0)
-        if fail_at is not None:
-            real, n = e._account_event, {"k": 0}
+        if fail_at is not None:  # Phase 3.10: inject while the batch is being prepared, at its fail_at-th event
+            n = {"k": 0}
 
-            def flaky(sess, a):
+            def flaky(a):
                 n["k"] += 1
                 if n["k"] == fail_at:
-                    raise RuntimeError("injected after earlier events were committed")
-                return real(sess, a)
-            e._account_event = flaky
+                    raise RuntimeError("injected while earlier events of the batch were already prepared")
+            e._test_hooks["acct_prepare_event"] = flaky
             with pytest.raises(CommsAccountingError, match="reconciled exactly once"):
                 e.advance_once()
         else:

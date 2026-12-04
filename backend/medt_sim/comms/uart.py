@@ -183,6 +183,21 @@ class VirtualUart:
         self.frames_sent += 1
         return rec
 
+    # ----------------------------------------------------------------- enqueue transaction (Phase 3.10)
+    def checkpoint(self) -> tuple:
+        """Everything ``enqueue`` can change. Valid only until the next ``advance`` (the runtime takes and uses it
+        inside one session-lock section, with the tick lock held, so no advance can intervene)."""
+        return (self._rng.getstate(), self._wire_free_q, len(self._fifo), self.bytes_sent, self.frames_sent,
+                dict(self.counts))
+
+    def rollback(self, cp: tuple) -> None:
+        """Undo the enqueues made since ``checkpoint`` (nothing was delivered in between)."""
+        rng, wire_free_q, n_fifo, bytes_sent, frames_sent, counts = cp
+        while len(self._fifo) > n_fifo:
+            self._fifo.pop()
+        self._rng.setstate(rng)
+        self._wire_free_q, self.bytes_sent, self.frames_sent, self.counts = wire_free_q, bytes_sent, frames_sent, counts
+
     # ----------------------------------------------------------------- deliver
     def advance(self, horizon_us: int) -> list[Arrival]:
         """Return (once) every byte whose exact arrival time is <= ``horizon_us``, in wire order."""

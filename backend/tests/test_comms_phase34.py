@@ -356,7 +356,8 @@ def test_i_application_shutdown_uses_ownership_aware_cleanup(env):
     assert e.session is not None and e.session.host is h  # still reachable
     h.proc.stdin.fail = 0
     r = e.shutdown()
-    assert r == {"released": True, "error": None, "outstanding": None} and released_everything(h)
+    assert r == {"released": True, "retired": True, "accounting_outstanding": 0, "error": None,
+                 "outstanding": None}  # Phase 3.10: retirement reported separately and released_everything(h)
 
 
 def test_i_api_reports_rollback_and_refuses_replacement(env):
