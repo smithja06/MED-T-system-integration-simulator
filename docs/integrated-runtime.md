@@ -47,6 +47,12 @@ The profile fixes the vision grid. While an integrated session runs, a grid chan
 
 **Exclusion (operation gate, Phase 4B.1).** While an integrated session exists, including `start_failed` or `retiring`, the standalone vision and comms state-changing routes return `409 integrated_session_active`. The ownership check and the mutation are one critical section: every standalone state-changing route runs through `IntegrationCoordinator.standalone(fn, ...)` (or `route_vision_config` for `/api/config`), which holds the coordinator's operation gate, and integrated Start, Stop, Restart, Pause, Resume, configuration and vision updates hold the same gate. A standalone operation therefore either completes entirely before integrated ownership is acquired (Start then configures the engines itself, or refuses if a standalone session now exists) or is refused/routed afterwards. Lock order: gate → coordinator lifecycle → engine/comms locks. The coordinator thread, the publisher, status routes and WebSockets never take the gate. A gate wait longer than 30 s returns `409 integration_busy`.
 
+**Experiments (Phase 5A).** `configure_and_start(vision_patch, integration_patch, owner)` configures the vision engine and the integrated session and starts it in one operation-gate section, then records the experiment as the session's owner. While an experiment owns the session:
+- integrated Stop, Restart, Pause, Resume and configuration without that owner return `409 experiment_active`;
+- standalone routes keep returning `409 integrated_session_active`.
+
+The experiment runner stops the session with its owner id and then restores the previous configuration (`performance-lab.md` §5).
+
 **Health.** The coordinator marks the integrated session `error` (and stops showing current output) if the comms session leaves `running`, the comms worker exits, the native host fails or the vision session errors. Stop is still required to release resources.
 
 ## 4. Configuration: pinned and live
@@ -132,6 +138,8 @@ All `POST`/`PATCH` routes require the control token (ADR-0012).
 | `GET /api/integrated/config`, `PATCH /api/integrated/config` | Requested configuration; pinned fields refused (`409 integration_busy`) while running |
 | `POST /api/integrated/start`, `stop`, `restart`, `pause`, `resume` | Lifecycle |
 | `WS /ws/integrated` | Snapshot stream (~10 Hz) with `seq` and `epoch_wall_time` |
+
+Performance instrumentation (Phase 5A): the coordinator emits `classified`, `applied`, `application_skipped` and `motor_advance` events (wall-clock classify/export/motor timings and virtual enqueue/delivery/application times) to an optional `event_sink`. See `performance-lab.md`.
 
 The subscriber cap is 6 sockets in total (one dashboard tab opens live, comms and integrated streams).
 

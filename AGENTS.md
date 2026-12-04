@@ -72,6 +72,15 @@ This guidance applies to every coding agent (Claude Code, Codex, others) working
   - profile, classifier, mappings, unavailable policy, UART and motor parameters are pinned per session (restart to change); only normalization is live;
   - the experimental receiver nibble set is pinned to the mapping's wire states for integrated sessions only; never change the V1 frame format, CRC or COBS;
   - classifiers, mappings and motor parameters are examples and must stay labelled as such.
+- Phase 5A performance laboratory (`backend/medt_sim/perf/`, `docs/performance-lab.md`):
+  - experiments run on the REAL integrated session, started with `configure_and_start(..., owner)`. While an experiment owns it, integrated mutations without the owner return `409 experiment_active`. Never add a separate benchmark engine;
+  - warm-up is never in the statistics; rates use the actual measured elapsed time; cancelled, failed or trajectory-incomplete runs are never `completed`;
+  - unavailable metrics are `null` (count 0), never 0; percentiles are numpy linear (type 7); bounded reservoirs, series, store and queue;
+  - wall-clock and comms virtual-time metrics stay separate; no end-to-end latency; `virtual_receiver` only for the native legacy profile (host observation window);
+  - CPU is `% of one logical CPU` (plus equivalents and % of host). The backend process and native children are measured separately, and the browser is not measured;
+  - every figure is a desktop measurement, never CM4. Results live in gitignored `results/` and are never committed; exports contain no frames, video content, tokens or user paths;
+  - no truncation probability above 0.2 in experiments until TD-13 is fixed;
+  - observation routes (`/api/perf/live`, `/api/experiments` GETs) never take the operation gate.
 - `None`/`null` means unavailable. Never substitute 0.
 - Contracts: `backend/medt_sim/contracts.py` is authoritative. After changing it, run `python scripts/export_schemas.py` and `cd frontend && npm run gen:types`. Never hand-edit `generated.ts`.
 - Runtime (ADR-0011): every Start, Restart and source switch is a new `Session` that owns its source, workers, slot, pipeline and accounting. Lifecycle operations take `Engine._lifecycle`. Workers must never take it and must only touch their own `Session`. Discontinuities use continuity generations, never one-frame markers. Nothing may block the asyncio loop: wrap engine calls in `asyncio.to_thread`.

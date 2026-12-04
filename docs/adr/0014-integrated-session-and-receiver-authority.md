@@ -29,3 +29,9 @@
 - **Overlapping API requests.** The route checked ownership and then awaited the mutation on a worker thread; integrated Start could acquire the engines in between. The check and the mutation now form one critical section under the coordinator's operation gate, which the integrated lifecycle also holds (`integrated-runtime.md` §3).
 - **Failed Start.** A provisional comms session retained in `start_failed` was not recorded by the integrated session. The coordinator now adopts exactly that session, keeps ownership and retries it through the accepted comms Stop.
 - **Final motor admission.** Applications additionally require this session's classification provenance (session, result, classifier and mapping ids).
+
+**Amendment (Phase 5A).** Controlled experiments run on the real integrated session; no separate benchmark engine was added.
+- `configure_and_start(..., owner)` applies the experiment's vision and integration settings and starts the session in one operation-gate section.
+- The session then records an **experiment owner**. Integrated mutations without that owner are refused (`409 experiment_active`), and the existing standalone exclusion is unchanged.
+- The runner stops the session with its owner id and restores the previous configuration through the gated routes.
+- Observation (status, live metrics, experiment status) never takes the gate.

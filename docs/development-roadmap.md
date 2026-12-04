@@ -120,6 +120,8 @@ RT-01A, PUB-01 and PERF-01A closed with deterministic tests, plus RT-01B, CV-03,
 
 ## Phase 5: Ego-motion compensation and performance instrumentation
 
+> **Status (2026-12-04): Phase 5A (performance and experimentation laboratory) implemented, awaiting review.** See `docs/phase-05a-handoff.md` and `docs/performance-lab.md`. Phase 5B (container resource profiles) not started. The compensation-method tasks below were not part of 5A.
+
 - **Tasks:**
   - Compensation methods `median`, `affine_ransac`, and `homography_orb` (production-derived), with status propagation and an optional suppress-on-failure;
   - full telemetry (§5.1 of the architecture doc), p50/p95/p99, `psutil`, measurement classes;

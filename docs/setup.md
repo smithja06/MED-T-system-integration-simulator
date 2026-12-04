@@ -108,6 +108,19 @@ All classifiers, mappings and motor parameters are examples. Details: `docs/inte
 - Add `--events-out events.jsonl` to keep the raw event log (bounded by `--max-events`).
 - Results are host measurements, never CM4 figures.
 
+## 4c. Performance laboratory (Phase 5A)
+
+- Open **Performance lab** in the dashboard. Configure a run, press **Run experiment**, and compare or export stored results. See `docs/performance-lab.md`.
+- Results are local JSON files in `results/experiments/` (gitignored; override with `MEDT_SIM_RESULTS_DIR`). Delete them from the history table or remove the directory.
+- Desktop baselines A–E and the instrumentation-overhead runs:
+
+```powershell
+$env:PYTHONPATH="backend"
+.\.venv\Scripts\python.exe scripts\run_baselines.py --warmup 2 --measure 15 --repeats 3   # about 5 minutes; writes results/baselines/
+```
+
+- All figures are desktop host measurements, never CM4.
+
 ## 5. Video files
 
 Videos are listed only from the media directory: `media/` by default, or `MEDT_SIM_MEDIA_DIR`. It is git-ignored, and the UI selects files by name only (no paths).

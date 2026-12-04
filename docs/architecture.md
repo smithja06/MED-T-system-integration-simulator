@@ -56,6 +56,8 @@ backend/medt_sim/
   extensions.py         CombinedStrategy protocol + registry
   engine.py             threads, LatestSlot, control, config revisions, publisher
   telemetry.py          rolling stats, rate meters, psutil sampler, host provenance
+  perf/                 Phase 5A: stats (type-7 percentiles, reservoirs, definitions), resources (psutil),
+                        live (event bus, rolling live metrics), experiments (runner, store, compare, CSV)
   api.py                FastAPI REST + /ws/live, localhost-only
 backend/tests/          pytest (unit, runtime, API, reference compatibility, opt-in webcam)
 frontend/src/
@@ -71,6 +73,7 @@ Boundaries:
 
 - `vision/*` and `sources.py` do not import `engine`, `api` or `telemetry`.
 - `engine` does not import `api`.
+- `perf` observes the engines through events and snapshots. It changes state only through `IntegrationCoordinator` (`configure_and_start`, `stop(owner)` and the gated config routes).
 - The browser is a passive subscriber: it can change configuration and control the engine through validated REST calls, but it cannot affect the processing rate.
 
 ## 3. Computer vision
