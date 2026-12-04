@@ -6,7 +6,10 @@ live metrics and a running experiment subscribe to it. With no subscriber it cos
 ``LiveMetrics`` keeps ROLLING statistics (10 s windows) and a bounded 1 Hz time series (300 points = 5 min). It reads
 the authoritative cumulative counters of the vision, integrated and comms sessions; it never invents values. Points
 carry the session ids they were sampled from, and ``live`` is False when nothing is running (the UI then labels the
-series historical). Sampling can be disabled (``set_enabled(False)``) and is paused during "reduced" experiments.
+series historical). Phase 5A.1: the coordinator-side rolling statistics belong to ONE integrated session: they reset
+when a new session's first event arrives, events of any session other than the current one (late callbacks) are
+ignored, and when that session is no longer current they are reported as historical, never as current work.
+Sampling can be disabled (``set_enabled(False)``) and is paused during "reduced" experiments.
 """
 from __future__ import annotations
 
@@ -63,9 +66,9 @@ class LiveMetrics:
         self.enabled = True
         self._runner_ref = runner_ref
         self._lock = threading.Lock()
-        self.rolling = {k: _rs() for k in ("classify", "export", "classification_total", "motor_apply",
-                                           "motor_advance", "virtual_transport", "virtual_receiver",
-                                           "virtual_enqueue_to_applied")}
+        self.rolling = self._new_rolling()
+        self._rolling_session: Optional[str] = None  # the integrated session the rolling statistics belong to
+        self.ignored_events = 0  # late events of sessions that are no longer current
         self.series: deque[dict] = deque(maxlen=SERIES_LEN)
         self._prev: Optional[dict] = None
         self._last_resources: Optional[dict] = None
@@ -73,11 +76,31 @@ class LiveMetrics:
         self._thread: Optional[threading.Thread] = None
         bus.add(self._on_event)
 
+    @staticmethod
+    def _new_rolling() -> dict:
+        return {k: _rs() for k in ("classify", "export", "classification_total", "motor_apply", "motor_advance",
+                                   "virtual_transport", "virtual_receiver", "virtual_enqueue_to_applied")}
+
+    def _rolling_current(self) -> bool:
+        cur = self.integration.session
+        return cur is not None and cur.id == self._rolling_session
+
     # ------------------------------------------------------------------ events (hot path: cheap)
     def _on_event(self, ev: dict) -> None:
         if not self.enabled:
             return
         k = ev.get("ev")
+        if k not in ("classified", "applied", "motor_advance"):
+            return
+        sid = ev.get("integrated_session")
+        cur = self.integration.session
+        if cur is None or sid != cur.id:
+            self.ignored_events += 1  # late callback of a previous session (or none current): never mixed in
+            return
+        if sid != self._rolling_session:
+            with self._lock:
+                if sid != self._rolling_session:
+                    self.rolling, self._rolling_session = self._new_rolling(), sid
         t = ev.get("t_ns")
         if k == "classified":
             self.rolling["classify"].add(ev["classify_ms"], t)
@@ -165,7 +188,7 @@ class LiveMetrics:
         apply_key = "applications" if (self.integration.session is not None
                                        and self.integration.session.motors is not None) else "comms_applied"
         apply_sess = "integrated_session" if apply_key == "applications" else "comms_session"
-        vl = self.rolling["virtual_enqueue_to_applied"].summary()
+        vl = self.rolling["virtual_enqueue_to_applied"].summary() if self._rolling_current() else None
         point = {
             "t_wall": time.time(), "vision_session": c["vision_session"], "integrated_session": c["integrated_session"],
             "live": c["vision_state"] in ("running", "paused") or c["comms_state"] == "running",
@@ -177,7 +200,7 @@ class LiveMetrics:
             "apply_hz": rate(apply_key, apply_sess),
             "cpu_pct_one_cpu": res.get("cpu_pct_one_cpu"), "rss_mb": res.get("rss_mb"),
             "native_rss_mb": res.get("native_rss_mb"), "fifo_bytes": fifo,
-            "virtual_enqueue_to_applied_us": vl.mean,
+            "virtual_enqueue_to_applied_us": vl.mean if vl is not None else None,
         }
         with self._lock:
             self.series.append(point)
@@ -198,7 +221,7 @@ class LiveMetrics:
         if cs is not None:
             snap = self.comms.snapshot()
             with cs.lock:
-                enc = [v for t, v in cs.encode_ms if time.perf_counter_ns() - t <= ROLLING_S * 1e9]
+                enc = [v for t, v, _ in cs.encode_ms if time.perf_counter_ns() - t <= ROLLING_S * 1e9]
             comms = {"state": snap.get("state"), "counts": snap.get("counts"), "fifo_bytes": snap.get("fifo_bytes"),
                      "fifo_capacity": snap.get("fifo_capacity"), "in_flight": snap.get("in_flight"),
                      "packet_encode": summarize(enc, "ms")}
@@ -212,6 +235,10 @@ class LiveMetrics:
                         "experiment_id": self._runner_ref()},
             "live": c["vision_state"] in ("running", "paused") or c["comms_state"] == "running",
             "vision": perf.model_dump(),
+            "rolling_session": {"integrated_session": self._rolling_session, "current": self._rolling_current(),
+                                "note": None if self._rolling_current() else
+                                "historical: classification, virtual and motor statistics below belong to a session "
+                                "that is no longer current" if self._rolling_session else None},
             "classification": {k: self.rolling[k].summary().model_dump() for k in
                                ("classify", "export", "classification_total")},
             "virtual": {k: self.rolling[k].summary().model_dump() for k in

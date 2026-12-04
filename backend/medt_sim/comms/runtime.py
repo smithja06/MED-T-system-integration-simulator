@@ -128,6 +128,7 @@ HISTORY = 200
 MAX_RX_EVENTS = 16  # receiver events kept per packet record (a 19-byte frame yields at most 10 delimiters)
 RATE_WINDOW_S = 2.0
 INTENSITY = {0: 25, 1: 60, 2: 100}
+ENCODE_HISTORY = 4096  # Phase 5A: bounded encode-duration history per comms session
 RX_APPLIED_LOG = 4096  # Phase 4B: receiver-applied events retained for the integration coordinator
 
 
@@ -291,9 +292,17 @@ class CommsSession:
         # "basis", "frame_provenance", "source_frame"}. Bounded; ``rx_applied_total`` numbers them for consumers.
         self.rx_applied: deque[dict] = deque(maxlen=RX_APPLIED_LOG)
         self.rx_applied_total = 0
-        # Phase 5A: wall-clock V1 encode durations (raw_frame + COBS), (perf_counter_ns, ms); bounded, observation only
-        self.encode_ms: deque[tuple[int, float]] = deque(maxlen=4096)
+        # Phase 5A: wall-clock V1 encode durations (raw_frame + COBS), (perf_counter_ns, ms, seq); bounded, observation
+        # only. Phase 5A.1: ``encode_count`` numbers every recorded encode (seq = 1, 2, ...), so a consumer can detect
+        # entries that left the bounded history before it read them. Both change only under ``lock``.
+        self.encode_ms: deque[tuple[int, float, int]] = deque(maxlen=ENCODE_HISTORY)
+        self.encode_count = 0
         self.rx_settled_us = 0  # every receiver outcome up to this virtual time is committed (end of a tick)
+
+    def record_encode(self, t_end_ns: int, ms: float) -> None:
+        """Record one V1 + COBS encode (caller holds ``lock``)."""
+        self.encode_count += 1
+        self.encode_ms.append((t_end_ns, ms, self.encode_count))
 
     @property
     def accounted(self) -> int:
@@ -978,7 +987,7 @@ class CommsEngine:
                 raw = v1.raw_frame(wire_id, list(cmd.states), valid=s.valid_nibbles)
                 wire = v1.cobs_frame(raw)
                 t_enc_end = time.perf_counter_ns()
-                s.encode_ms.append((t_enc_end, (t_enc_end - t_enc) / 1e6))
+                s.record_encode(t_enc_end, (t_enc_end - t_enc) / 1e6)
                 uart_cp = s.uart.checkpoint()
                 try:
                     self._hook("enq_before_uart")

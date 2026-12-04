@@ -813,9 +813,10 @@ class Engine:
             flow_raw = flow_comp = None
             encode_ms = None
             if out is not None:
-                t_enc = time.perf_counter_ns()
-                images = self._encode_preview(out, vis)
-                encode_ms = (time.perf_counter_ns() - t_enc) / 1e6  # Phase 5A: JPEG preview encoding (all views)
+                if vis.send_images:  # Phase 5A.1: a duration only when JPEG encoding was actually performed
+                    t_enc = time.perf_counter_ns()
+                    images = self._encode_preview(out, vis)
+                    encode_ms = (time.perf_counter_ns() - t_enc) / 1e6  # JPEG preview encoding (all views)
                 sp = vis.flow_vector_spacing_px
                 if out.flow is not None:
                     flow_raw = FlowVectors(spacing_px=sp, data=subsample_vectors(out.flow.flow, sp))
@@ -851,7 +852,7 @@ class Engine:
                         s.age_publish.add((now - (out.features.capture_ns + self.epoch_ns)) / 1e6, now)
                     else:
                         s.publications_repeat += 1
-                    if encode_ms is not None:  # every publication attempt that committed did this work
+                    if encode_ms is not None:  # committed publications that performed JPEG encoding
                         s.stage_stats["jpeg_encode"].add(encode_ms, now)
                     s.stage_stats["publish_serialize"].add(serialize_ms, now)
                 if out is not None:
