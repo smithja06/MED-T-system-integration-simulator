@@ -644,3 +644,53 @@ def _git_commit() -> Optional[str]:
         return r.stdout.strip() + ("-dirty" if dirty else "") if r.returncode == 0 else None
     except Exception:
         return None
+
+
+class LocalRun:
+    """The embedded workload as a plain HOST process (no container): the native-desktop baseline of Group A.
+
+    No container limits exist, so there is no limit verification and no cgroup monitoring; the record carries the
+    workload's own process measurements and the host context, labelled ``execution: local_desktop``."""
+
+    def __init__(self, *, out_root: Path, name: str, spec: dict, python: Optional[str] = None):
+        self.name, self.spec = name, spec
+        self.python = python or os.environ.get("MEDT_SIM_PYTHON") or "python"
+        self.id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+        self.dir = Path(out_root) / self.id
+
+    def run(self) -> dict:
+        import sys
+        self.dir.mkdir(parents=True, exist_ok=False)
+        (self.dir / "spec.json").write_text(json.dumps(self.spec, indent=1), encoding="utf-8")
+        root = Path(__file__).resolve().parents[3]
+        env = {**os.environ, "PYTHONPATH": str(root / "backend"), "MEDT_SIM_COMMIT": _git_commit() or "unknown"}
+        t0 = time.time()
+        p = subprocess.run([sys.executable, "-m", "medt_sim.perf.embedded", "--spec", str(self.dir / "spec.json"),
+                            "--out", str(self.dir / "result.json")], capture_output=True, text=True, env=env,
+                           timeout=float(self.spec.get("max_duration_s", 900)) + 120)
+        result = None
+        f = self.dir / "result.json"
+        if f.is_file():
+            result = json.loads(f.read_text(encoding="utf-8"))
+        st = result.get("status") if result else None
+        status = st if st in ("completed", "failed", "incomplete", "cancelled") else "unexpected_exit"
+        reason = (result or {}).get("reason") if result else f"workload exited {p.returncode} without a result"
+        try:
+            env_rec = environment(DockerAPI())
+        except Exception:
+            env_rec = {"host": {"platform": platform.platform(), "logical_cpus": psutil.cpu_count(),
+                                "memory_bytes": psutil.virtual_memory().total}, "docker": None}
+        rec = {"schema": RECORD_SCHEMA, "id": self.id, "name": self.name, "workload": "embedded_workload",
+               "execution": "local_desktop", "requested_profile": {"name": "local_desktop", "cpus": None,
+                                                                   "memory_mib": None, "label": "Local desktop process "
+                                                                   "(no container, no limits)"},
+               "spec": self.spec, "software_commit": _git_commit(), "created_wall": t0, "environment": env_rec,
+               "container": {"image_architecture": platform.machine().lower().replace("x86_64", "amd64")},
+               "verification": {"valid": None, "checks": [], "note": "no container: nothing to verify"},
+               "workload_result": result, "status": status, "reason": reason,
+               "termination": {"ExitCode": p.returncode}, "log_tail": (p.stderr or "").splitlines()[-20:],
+               "resources": {"measurement_window": None, "lifetime": None, "memory_peak_mib_kernel": None,
+                             "note": "no container cgroup: process-level measurements are in workload_result"},
+               "resource_flags": [], "finished_wall": time.time()}
+        (self.dir / "record.json").write_text(json.dumps(rec, indent=1, default=str), encoding="utf-8")
+        return rec

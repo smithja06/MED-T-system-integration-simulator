@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api, exportUrls } from "../api/client";
 import type { StatSummary } from "../contracts/generated";
 import type { Comparison, ExperimentRow, ExperimentSpec, ExperimentsStatus, PerfLive, SeriesPoint } from "../contracts/perf";
+import { ConstrainedRuns } from "./ConstrainedRuns";
 
 const NA = "unavailable";
 const f = (x: number | null | undefined, d = 1) => (x == null ? NA : x.toFixed(d));
@@ -441,6 +442,8 @@ export function PerformanceWorkspace({ videos = [] }: { videos?: string[] }) {
 
       {cmp && <section className="panel"><h2>Comparison <span className="muted small">baseline: {cmp.experiments[0]?.name}</span>
         <button type="button" className="link" onClick={() => setCmp(null)}>close</button></h2><CompareView cmp={cmp} /></section>}
+
+      <ConstrainedRuns />
     </div>
   );
 }

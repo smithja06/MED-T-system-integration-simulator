@@ -227,3 +227,52 @@ def test_container_bind_mode_is_refused_outside_a_container(monkeypatch, capsys)
     assert main(["--container"]) == 2
     assert "refusing --container" in capsys.readouterr().err
     assert main(["--host", "0.0.0.0"]) == 2  # ordinary non-loopback binding is still refused
+
+
+# ------------------------------------------------------------------------------------------------ laboratory API
+def _record(rid, workload="embedded_workload", status="completed", profile="cm4_budget", mode="throughput"):
+    return {"schema": C.RECORD_SCHEMA, "id": rid, "name": rid, "workload": workload, "status": status,
+            "requested_profile": {**C.resolve_profile(profile)}, "verification": {"valid": True},
+            "container": {"image_architecture": "amd64"}, "environment": {"docker": {"architecture": "x86_64"}},
+            "resources": {"measurement_window": {"cpu_equivalents": 1.5, "cpu_fraction_of_quota": 0.375,
+                                                 "throttled_fraction": 0.0, "memory_current_max_mib": 50.0},
+                          "memory_peak_mib_kernel": 51.0},
+            "workload_result": {"spec": {"mode": mode, "instrumentation": "full", "profile": "experimental24",
+                                         "process_width": 320},
+                                "window": {"rates": {"completed_fps_acquisition_inclusive": 150.0}},
+                                "latency_ms": {"total_ms": {"p50": 6.0, "p95": 8.0}}, "counts": {"completed": 300}}}
+
+
+def test_constrained_results_in_the_laboratory_api(tmp_path):
+    import json as _json
+    from fastapi.testclient import TestClient
+    from medt_sim.api import create_app
+    from medt_sim.engine import Engine
+    d = tmp_path / "constrained"
+    (d / "run-a").mkdir(parents=True)
+    (d / "run-a" / "record.json").write_text(_json.dumps(_record("run-a")))
+    (d / "junk").mkdir()
+    (d / "junk" / "record.json").write_text("{not json")
+    e = Engine()
+    app = create_app(e, serve_frontend=False, token="t" * 32, results_dir=tmp_path / "res", constrained_dir=d)
+    hdr = {"X-MEDT-Token": "t" * 32}
+    with TestClient(app) as cl:
+        runs = cl.get("/api/constrained").json()["runs"]
+        assert [r["id"] for r in runs] == ["run-a"] and runs[0]["fps"] == 150.0 and runs[0]["limits_verified"]
+        body = _json.dumps(_record("run-b", workload="complete_simulator", profile="reduced", mode="realtime"))
+        assert cl.post("/api/constrained/import", content=body).status_code == 403  # token required
+        assert cl.post("/api/constrained/import", content=body, headers=hdr).json() == {"imported": "run-b"}
+        assert cl.post("/api/constrained/import", content="{}", headers=hdr).status_code == 422
+        big = "x" * (17 * 1024 * 1024)
+        assert cl.post("/api/constrained/import", content=big, headers=hdr).status_code == 413
+        cmp = cl.get("/api/constrained/compare?ids=run-a,run-b").json()
+        fields = {x["field"] for x in cmp["differences"]}
+        assert {"workload", "profile", "benchmark_mode"} <= fields
+        assert any("Different workload boundaries" in w for w in cmp["warnings"])
+        assert any("is physical Raspberry Pi CM4 performance" in w for w in cmp["warnings"])
+        csv_text = cl.get("/api/constrained/export.csv?ids=run-a,run-b").text.splitlines()
+        assert csv_text[0].startswith("id,name,status,workload") and len(csv_text) == 3
+        assert cl.get("/api/constrained/run-a").json()["id"] == "run-a"
+        assert cl.get("/api/constrained/..%2Fx").status_code == 404
+        assert cl.post("/api/containers/run", headers=hdr).status_code in (404, 405)  # no launch API exists
+    e.shutdown()

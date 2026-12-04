@@ -1,7 +1,7 @@
 import type { CommsConfig, EngineStatus, SimulatorConfig } from "../contracts/generated";
 import type { PacketRecord } from "../contracts/comms";
 import type { IntegratedMessage, IntegrationConfig } from "../contracts/integrated";
-import type { Comparison, ExperimentSpec, ExperimentsStatus, PerfLive } from "../contracts/perf";
+import type { Comparison, ConstrainedComparison, ConstrainedList, ExperimentSpec, ExperimentsStatus, PerfLive } from "../contracts/perf";
 
 export interface SourcesInfo {
   synthetic_scenes: string[];
@@ -114,10 +114,17 @@ export const api = {
   cancelExperiments: () => request<{ cancelled_active: string | null; removed_from_queue: string[]; not_cancelled?: { id: string; reason: string } }>("POST", "/api/experiments/cancel"),
   deleteExperiment: (id: string) => request<{ deleted: boolean }>("DELETE", `/api/experiments/${encodeURIComponent(id)}`),
   compareExperiments: (ids: string[]) => request<Comparison>("GET", `/api/experiments/compare?ids=${ids.map(encodeURIComponent).join(",")}`),
+  // Phase 5B constrained runs (read / import only; containers are launched by the host-side script)
+  constrained: () => request<ConstrainedList>("GET", "/api/constrained"),
+  compareConstrained: (ids: string[]) =>
+    request<ConstrainedComparison>("GET", `/api/constrained/compare?ids=${ids.map(encodeURIComponent).join(",")}`),
+  importConstrained: (record: unknown) => request<{ imported: string }>("POST", "/api/constrained/import", record),
 };
 
 export const exportUrls = {
   json: (id: string) => `/api/experiments/${encodeURIComponent(id)}/export.json`,
   csv: (ids: string[], table: "summary" | "stages" | "samples" | "timeline") =>
     `/api/experiments/export.csv?ids=${ids.map(encodeURIComponent).join(",")}&table=${table}`,
+  constrainedCsv: (ids: string[]) => `/api/constrained/export.csv?ids=${ids.map(encodeURIComponent).join(",")}`,
+  constrainedJson: (id: string) => `/api/constrained/${encodeURIComponent(id)}`,
 };

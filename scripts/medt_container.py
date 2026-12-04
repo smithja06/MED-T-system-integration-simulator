@@ -8,6 +8,7 @@ Run on the HOST (Windows or Linux) with the Docker CLI available. Never mounts t
     python scripts/medt_container.py embedded --profile reduced --mode realtime --measure-s 20 --process-width 640
     python scripts/medt_container.py simulator --profile cm4_ceiling --measure-s 20      # Mode A (complete simulator)
     python scripts/medt_container.py embedded --profile custom --cpus 3 --memory-mib 600 --name trial
+    python scripts/medt_container.py embedded --local --mode throughput          # native desktop baseline
 
 Results: results/constrained/<id>/record.json (gitignored). Load them in the Performance Laboratory
 ("Constrained runs"). Exit code 0 when the experiment record was written (whatever the experiment outcome).
@@ -69,6 +70,7 @@ def main(argv=None) -> int:
     v = sub.add_parser("verify", parents=[common])
     v.add_argument("--which", choices=["cpu", "memory", "both"], default="both")
     e = sub.add_parser("embedded", parents=[common])
+    e.add_argument("--local", action="store_true", help="run as a host process (native desktop baseline, no container)")
     for k, f in EmbeddedSpec.model_fields.items():
         if k != "name":  # the spec's receiver "profile" is --receiver-profile (--profile is the RESOURCE profile)
             opt = "--receiver-profile" if k == "profile" else "--" + k.replace("_", "-")
@@ -102,6 +104,11 @@ def main(argv=None) -> int:
             if val is not None:
                 d[k] = json.loads(val) if val[:1] in "0123456789-[{" or val in ("true", "false", "null") else val
         spec = EmbeddedSpec.model_validate(d).model_dump()
+        if a.local:
+            rec = C.LocalRun(out_root=OUT, name=spec["name"], spec=spec).run()
+            rates = ((rec.get("workload_result") or {}).get("window") or {}).get("rates")
+            print(json.dumps({"id": rec["id"], "status": rec["status"], "reason": rec["reason"], "rates": rates}, indent=1))
+            return 0
         _run(C.ContainerRun(workload="embedded_workload", name=spec["name"], spec=spec, **kw))
         return 0
     run = {"name": a.name or f"simulator-{a.profile}", "warmup_s": a.warmup_s, "measure_s": a.measure_s,

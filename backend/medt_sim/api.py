@@ -47,6 +47,7 @@ from .comms.runtime import (CommsAccountingOutstanding, CommsBusy, CommsEngine, 
 from .comms.native_host import NativeHostError
 from .engine import Engine, EngineBusy, StopTimeout
 from .perf.experiments import ExperimentBusy, ExperimentRunner, ResultStore, compare as compare_experiments, export_csv
+from .perf.constrained import ConstrainedStore, compare as compare_constrained, export_csv as constrained_csv
 from .perf.live import EventBus, LiveMetrics
 from .perf.resources import ResourceMonitor
 from .integration import (ExperimentActive, IntegratedSessionActive, IntegrationBusy, IntegrationCoordinator,
@@ -60,6 +61,7 @@ FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 ALLOWED_HOSTS = ["127.0.0.1", "localhost", "[::1]", "testserver"]
 TOKEN_HEADER = "x-medt-token"
 MAX_BODY_BYTES = 64 * 1024
+MAX_IMPORT_BYTES = 16 * 1024 * 1024  # Phase 5B: only POST /api/constrained/import (token required like every POST)
 DEFAULT_MAX_SUBSCRIBERS = 6  # Phase 4B: one dashboard tab uses three streams (live, comms, integrated)
 UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
@@ -97,7 +99,7 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
                dev_origins: Iterable[str] = (), token: Optional[str] = None,
                max_subscribers: int = DEFAULT_MAX_SUBSCRIBERS, comms: Optional[CommsEngine] = None,
                integration: Optional[IntegrationCoordinator] = None,
-               results_dir: Optional[Path] = None) -> FastAPI:
+               results_dir: Optional[Path] = None, constrained_dir: Optional[Path] = None) -> FastAPI:
     owned = engine is None
     engine = engine or Engine()
     comms_owned = comms is None
@@ -141,6 +143,8 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
     app.state.comms = comms
     app.state.integration = integration
     app.state.experiments = runner
+    constrained = ConstrainedStore(constrained_dir)
+    app.state.constrained = constrained
     app.state.live_metrics = live_metrics
     app.state.allowed_origins = allowed_origins
     app.state.control_token = control_token  # in memory only; never logged
@@ -154,8 +158,9 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
             if not secrets.compare_digest(request.headers.get(TOKEN_HEADER, ""), control_token):
                 return _err(403, "missing_or_invalid_token", "state-changing requests require the control token")
             size = request.headers.get("content-length")
-            if size is not None and (not size.isdigit() or int(size) > MAX_BODY_BYTES):
-                return _err(413, "request_too_large", f"maximum request body is {MAX_BODY_BYTES} bytes")
+            limit = MAX_IMPORT_BYTES if request.url.path == "/api/constrained/import" else MAX_BODY_BYTES
+            if size is not None and (not size.isdigit() or int(size) > limit):
+                return _err(413, "request_too_large", f"maximum request body is {limit} bytes")
         return await call_next(request)
 
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
@@ -540,6 +545,42 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
         if runner.active_id == exp_id:
             return _err(409, "experiment_active", "cancel the running experiment first")
         return {"deleted": runner.store.delete(exp_id)}
+
+    # ---------------------------------------------- constrained runs (Phase 5B; read/import only, no Docker control)
+    @app.get("/api/constrained")
+    def constrained_list():
+        return {"directory_configured": constrained.dir.is_dir(), "runs": constrained.summaries()}
+
+    @app.get("/api/constrained/compare")
+    def constrained_compare(ids: str):
+        rs = [constrained.get(i) for i in ids.split(",") if i]
+        if not rs or any(r is None for r in rs):
+            return _err(404, "not_found", "unknown constrained run id")
+        return compare_constrained(rs)
+
+    @app.get("/api/constrained/export.csv")
+    def constrained_export(ids: str):
+        rs = [constrained.get(i) for i in ids.split(",") if i]
+        if not rs or any(r is None for r in rs):
+            return _err(404, "not_found", "unknown constrained run id")
+        return Response(constrained_csv(rs), media_type="text/csv",
+                        headers={"Content-Disposition": 'attachment; filename="constrained-runs.csv"'})
+
+    @app.post("/api/constrained/import")
+    async def constrained_import(request: Request):
+        try:
+            body = await read_body_bounded(request, limit=MAX_IMPORT_BYTES)
+        except BodyTooLarge:
+            return _err(413, "request_too_large", "maximum record size is 16 MiB")
+        try:
+            return await asyncio.to_thread(constrained.import_record, body)
+        except (ValueError, OSError) as e:
+            return _err(422, "invalid_request", str(e)[:300])
+
+    @app.get("/api/constrained/{run_id}")
+    def constrained_get(run_id: str):
+        r = constrained.get(run_id)
+        return r if r is not None else _err(404, "not_found", "unknown constrained run id")
 
     # --------------------------------------------------------- websocket
     @app.websocket("/ws/live")

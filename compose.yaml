@@ -16,9 +16,11 @@ services:
       # browser origins of the PUBLISHED port (the server's own default covers port 8765)
       MEDT_SIM_DEV_ORIGINS: "http://127.0.0.1:${MEDT_SIM_PORT:-8765},http://localhost:${MEDT_SIM_PORT:-8765}"
       MEDT_SIM_TOKEN: ${MEDT_SIM_TOKEN:-}          # optional: fixed token for scripts; empty = random per start
+      MEDT_SIM_CONSTRAINED_DIR: /data/constrained
     volumes:
       - ./media:/data/media:ro                     # private recordings: read-only, never baked into the image
       - ./results/container:/data/results          # experiment outputs (gitignored)
+      - ./results/constrained:/data/constrained    # constrained-run records for the Laboratory (gitignored)
     read_only: true
     tmpfs:
       - /tmp:size=64m

@@ -80,3 +80,31 @@ export interface Comparison {
   conditions: { field: string; values: unknown[]; equal: boolean }[];
   warnings: string[]; note: string;
 }
+
+/** Phase 5B: one constrained run (container or local embedded workload), as summarized by the backend. */
+export interface ConstrainedRow {
+  id: string; name: string; status: string; reason: string | null; imported: boolean; created_wall: number | null;
+  workload: "embedded_workload" | "complete_simulator" | "limit_check"; workload_label: string;
+  execution?: "container" | "local_desktop";
+  profile: string | null; profile_label: string | null; cpus: number | null; memory_mib: number | null; cpuset: string | null;
+  limits_verified: boolean | null; architecture: string | null; emulated: boolean; platform: string | null;
+  software_commit: string | null; image_id: string | null; flags: string[];
+  cpu_equivalents: number | null; cpu_fraction_of_quota: number | null; throttled_fraction: number | null;
+  throttled_time_s: number | null; memory_current_max_mib: number | null; anon_max_mib: number | null;
+  memory_peak_mib_kernel: number | null; window_alignment: string | null; window_samples: number | null;
+  benchmark_mode: string | null; instrumentation: string | null; receiver_profile: string | null;
+  process_width: number | null; compensation: string | null; cv_threads?: number | null; opencv_threads?: number | null;
+  input: string | null; fps: number | null; processing_only_fps?: number | null; input_fps?: number | null;
+  superseded_fraction?: number | null; latency_p50_ms: number | null; latency_p95_ms: number | null;
+  latency_label?: string; frames?: number | null; packets?: number | null; packets_valid?: number | null;
+  process_cpu_equivalents?: number | null; process_rss_peak_mb?: number | null;
+  check?: string; check_result?: Record<string, unknown>;
+}
+
+export interface ConstrainedList { directory_configured: boolean; runs: ConstrainedRow[] }
+
+export interface ConstrainedComparison {
+  rows: ConstrainedRow[];
+  differences: { field: string; label: string; values: Record<string, unknown> }[];
+  warnings: string[];
+}
