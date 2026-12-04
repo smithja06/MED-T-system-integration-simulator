@@ -187,3 +187,58 @@ The Codex review of Phase 4A.2 (`aeac2a3`) confirmed the 4A.1/4A.2 fixes (includ
 - **Source reasons are not authenticated.** They are validated for coherence, not proven.
 - **Snapshot cost.** `trace` copies channel state once per call, which is negligible next to the solver.
 - **TD-07** (pulsed advancement cost) remains deferred.
+
+## Phase 4A.4 remediation (2026-12-03)
+
+Codex's review of 4A.3 (`b88a744`) confirmed the 4A.3 fixes, including the 50-digit oracle at 102 comparisons within 1.82e-12 rpm. It raised one P1 blocker: **unvalidated motor configuration became actionable through public motor entry points**. It also raised three non-blocking gaps, all corrected here. Details are in `tactile-components.md` §10, and the contract matrix in §9 is updated.
+
+| Finding | Root cause | Correction |
+|---|---|---|
+| **A**: `ErmParams.model_construct(omega_max_rpm=inf)` drove an `ErmArray` (non-finite speed and amplitude on 16/16 channels at 25 ms) | Constructors stored the given object as-is; validation was assumed | `_admit_params` re-validates every constructor input as an exact `ErmParams` and keeps an owned, frozen copy. Strict numeric domains: no `bool`/`str` coercion; timeout ≤ int64 |
+| **B**: a constructed zero-period pulse was committed by `ErmChannel.command`; the next advance raised `ZeroDivisionError` | `command` checked only `isinstance(PatternSpec)` | One admission function `_admit_drive` for channels and arrays re-validates the pattern; command models also re-validate as their exact class; `PatternSpec` timing and command `duty` refuse `bool`/`str`/`Decimal` |
+| Standalone failure kept 10 ms and one segment | Only `ErmArray` operations were transactions | `ErmChannel.advance_to`/`command` are transactions; the array uses the private `_advance`/`_command` inside its own transaction |
+| `trace(range(0, 2**70))` raised a raw `OverflowError` | `len()` of a huge range overflows | Arithmetic range length; rejected before materialisation |
+| Diagnostic listed only 6 missing patches | Deliberate truncation | Every missing patch is named, with "k of n" |
+
+**Evidence:**
+- **Reproductions.** `scripts/repro_phase4a4.py`: all 7 cases FAIL on `b88a744` (run in a detached worktree) and PASS after. The 4A.1 (7), 4A.2 (7) and 4A.3 (5) reproductions all pass.
+- **Tests.** `test_tactile_phase4a4.py` adds 261 tests: the parameter matrix through four routes, nested pattern/duty/off admission for channels and arrays, finite-output sequences at the domain edges, standalone rollback, an invariant table, range bounds, diagnostics, and an independent 50-digit Decimal oracle.
+- **Repeated runs.** 430 tactile tests pass on 3 of 3 consecutive runs.
+- **Pulse example.** The values are unchanged: 3541.224, 5689.085, 4215.812, 6000.362 and 6805.690 rpm at 25, 50, 100, 200 and 400 ms. These are illustrative, not measured.
+- **Other suites.** Vision, feature-contract and continuity: 59 passed. Full backend: 1022 passed, 2 skipped.
+- **Scope.** Only `backend/medt_sim/tactile/` changed. Phase 3.8 (`715f58d`) and the comms code are untouched.
+
+**Intentional test changes.** Three earlier tests (one in 4A.2, two in 4A.3) injected faults by patching the public `ErmChannel.command`/`advance_to`, which the array no longer calls. The injection now targets the private `_command`/`_advance` the array runs, and the assertions are unchanged.
+
+`scripts/repro_phase4a3.py` now injects at `_step`, which exists in every version. It still FAILs on `aeac2a3` (verified in a worktree) and PASSes now.
+
+**Contract tightening:** `PatternSpec` timing must be an integer, and `TactileCommand`/`WireCommand` duty must be a real number. Valid existing configurations and presets are unaffected, and their ids are unchanged.
+
+### Phase 4A.4 acceptance
+
+| # | Criterion | Result |
+|---|---|---|
+| 1 | Invalid constructed motor parameters cannot become actionable | Pass |
+| 2 | Standalone motors and arrays both validate their configuration | Pass |
+| 3 | Invalid nested patterns cannot become committed commands | Pass |
+| 4 | Valid parameters immutable through public interfaces (owned frozen copy, read-only property) | Pass |
+| 5 | Successful operations produce finite modeled state | Pass |
+| 6 | Standalone and array command validation consistent (one admission function) | Pass |
+| 7 | Rejected standalone operations do not mutate committed state | Pass |
+| 8 | Unexpected standalone failures roll back completely | Pass |
+| 9 | Future trajectories equal untouched controls after rollback | Pass |
+| 10 | Committed segment diagnostics truthful | Pass |
+| 11 | Oversized trace ranges rejected safely | Pass |
+| 12 | Missing-command diagnostics complete | Pass |
+| 13 | Analytical mathematics unchanged (pulse example, 50-digit oracle) | Pass |
+| 14 | All previous tactile reproductions pass | Pass |
+| 15 | Contract documentation matches the implementation | Pass |
+| 16 | Tactile components isolated from the comms runtime | Pass |
+
+**Recommendation:** Phase 4A is ready for independent review at the 4A.4 checkpoint. **It remains unapproved until Codex verifies this.** Phase 4B is not started.
+
+### Remaining limitations
+
+- **Plain attributes.** Channel state attributes are plain attributes; direct writes are outside the public contract.
+- **Unauthenticated reasons.** Source reasons are validated for coherence, not authenticated.
+- **Deferred debt.** TD-07 (periodic solver) and TD-08 (attempted-work diagnostics) stay deferred.

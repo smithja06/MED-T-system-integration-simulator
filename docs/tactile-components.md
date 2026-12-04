@@ -318,16 +318,80 @@ Every contract model sets `revalidate_instances="always"`, so nested model **ins
 | Config construction / `model_copy` / deserialization | pure | Frozen, finite, nested instances re-validated | – | – | – | Full validation | `ValidationError` |
 | `experimental_wire_states()` | pure | Re-validated result with mapping | **The actionability check** | – | – | – | `ValueError` naming patches |
 | `legacy_wire_states()` | pure | Canonical 4×4, legacy snapshot, all patches classified | Legacy only | – | – | – | `ValueError` |
-| `ErmChannel.advance_to` | mutating (1 channel) | int time ≥ channel time | – | yes | optional `max_segments` | Validate, then execute (cannot fail midway) | `TypeError` / `ValueError` |
-| `ErmChannel.command` / `apply` | mutating (1 channel) | Validated duty and `PatternSpec`, or command model | – | to t | – | Validate, then execute | `TypeError` / `ValueError` / `ValidationError` |
+| `ErmChannel(params, t)` / `ErmArray(n, params, t)` | constructor | `ErmParams` or a mapping of its fields, **re-validated** (§10) | – | – | – | Parameters admitted before any motor state exists | `TypeError` / `ValidationError` |
+| `ErmChannel.advance_to` | mutating (1 channel) | int time ≥ channel time | – | yes | optional `max_segments` | Validate, then **channel transaction** (Phase 4A.4) | `TypeError` / `ValueError` |
+| `ErmChannel.command` / `apply` | mutating (1 channel) | Shared admission `_admit_drive`: bool `off`, real duty in 0..1, re-validated `PatternSpec`; or a re-validated command model | – | to t | – | Validate, then **channel transaction** | `TypeError` / `ValueError` / `ValidationError` |
 | `ErmArray.advance_to` | mutating | int time ≥ every channel | – | yes | per operation | Preflight, then snapshot/restore | as above |
 | `ErmArray.apply` | mutating | One validated command per channel | Commands given directly | to t | per operation | Preflight, then snapshot/restore | as above |
 | `ErmArray.apply_wire_states` | mutating | One state per channel, decoded under the mapping | Mapping decodes every state | to t | per operation | Decode all, then `apply` | as above |
 | `ErmArray.apply_result` | mutating | Re-validated actionable result | Via `experimental_wire_states` | to t | per operation | Export, then `apply_wire_states` | as above |
 | `ErmArray.trace` | mutating (compound) | Finite sequence, whole-sequence checks | – | to the last time | **whole trace** | Whole preflight, then one transaction | as above |
 | `snapshot` / `sample` / `work_bound` | observational | – | – | – | – | No mutation | `work_bound` raises for a time behind a channel |
+| `segments_bound(pattern, dt)` | pure | Re-validated `PatternSpec`, int dt ≥ 0 | – | – | – | – | `TypeError` / `ValueError` / `ValidationError` |
 
 ### Phase 4B requirements
 
 - Drive motors only from **actionable** batches, through `apply_result` or `apply_wire_states`. Treat a refused batch as "no new command" for that tick (motors keep their committed state), never as off.
 - Carry the experimental mapping (snapshot or id) in session/trace identity. Size `max_segments` and trace lengths for the update rate.
+
+## 10. Motor configuration and entry-point integrity (Phase 4A.4)
+
+### Motor parameter admission
+
+Every motor constructor (`ErmChannel`, `ErmArray`) admits its parameters through one function, `_admit_params`, before any motor state exists:
+- **Accepted input:** an `ErmParams` instance or a mapping of its fields. Anything else is a `TypeError`.
+- **Never trusted as-is:** an instance's raw stored values (`vars()`, no serializer coercion) are re-validated as an exact `ErmParams`. An object from `model_construct` (for example `omega_max_rpm=inf`) is therefore rejected.
+
+Supported domains:
+
+| Field | Domain | Rejected |
+|---|---|---|
+| `omega_max_rpm` | Finite real > 0 (no upper bound: every derived quantity is bounded by it, so results stay finite) | NaN, ±inf, ≤ 0, `bool`, `str`, `Decimal`, ints too large for a float |
+| `tau_up_s`, `tau_down_s` | Finite real in (0, 60] | NaN, ±inf, ≤ 0, > 60, `bool`, `str` |
+| `command_timeout_us` | `None` or int in 1..2^63−1 | 0, negative, > int64, `bool`, `float`, `str` |
+
+Every field has a default, so a mapping may omit fields. Unknown fields are rejected.
+
+### Ownership and immutability
+
+- **Owned copy.** Each channel holds its own validated, frozen copy, exposed read-only as `p` / `params`. Assigning to it is an `AttributeError`; mutating it is a frozen-model error.
+- **Isolation.** The caller's object, or a configuration object shared between motors, cannot change an existing motor. This holds even for deliberate private mutation of the caller's object.
+- **Copies.** `ErmParams.model_copy` re-validates.
+
+### Shared command admission
+
+`_admit_drive(duty, pattern, off)` is the single command admission rule for every motor entry point:
+- `ErmChannel.command` and `apply`;
+- `ErmArray.apply`, `apply_wire_states` and `apply_result`, all via `_plan_command`.
+
+It requires a `bool` off flag, a real duty (not `bool`, `str` or `Decimal`) that is finite and in 0..1, and a pattern re-validated as an exact `PatternSpec`.
+
+Command models are also re-validated as their exact class (`TactileCommand` / `WireCommand`), and nested instances are re-validated too. Their `duty` field now refuses `bool`, `str` and `Decimal`, the same rule as `ErmChannel.command`.
+
+`PatternSpec.on_ms` / `off_ms` must be integers; `True`, `"60"` and `60.0` are refused, not coerced. A constructed zero- or negative-period pulse is therefore refused everywhere, including the public `segments_bound`.
+
+The established command semantics are unchanged: explicit off, zero-duty active, refresh preserving phase, pattern change, expiry and re-arm.
+
+### Finite-output guarantee
+
+- **Valid domains give finite results.** With admitted parameters and commands, every successful operation leaves finite `omega_rpm`, `target_rpm`, `duty_command` and `amplitude_proxy`, with 0 ≤ ω ≤ ω_max and amplitude in [0, 1]. This holds even at the domain edges (ω_max = 1e308 or 5e−324, τ = 5e−324 or 60, timeout 1 or 2^63−1).
+- **Defence in depth.** A non-finite intermediate in `_step` raises `FloatingPointError` (which rolls back) rather than being clamped. The existing clamp to [min(ω₀, target), max(ω₀, target)] remains the no-overshoot guarantee for finite values.
+
+### Standalone transactions
+
+- **Channel operations are transactions.** `ErmChannel.advance_to` and `ErmChannel.command`/`apply` validate first, then execute as one transaction. Any failure restores the complete channel state: time, speed, duty, off, pattern, phase, expiry time and committed segments.
+- **No double snapshots.** `ErmArray` operations call the channels' **private** execution paths (`_advance`, `_command`) inside the single array transaction, after the array's own complete preflight. So there is no per-channel snapshot inside an array transaction, and no public unchecked bypass (a test replaces every public channel operation with a failure and runs all array operations).
+
+### Trace input bounds
+
+- **Exact length.** For a `range`, `trace` computes the length arithmetically (`_sequence_len`), because `len(range(0, 2**70))` itself raises `OverflowError`.
+- **Rejection before work.** A range or sequence over `MAX_TRACE_POINTS` (100,000, unchanged) is rejected before anything is materialised, with the array unchanged.
+
+### Diagnostic completeness
+
+`experimental_wire_states()` names **every** patch without a command, as "k of n patch(es) without a command (patch i: reason; …)". There are at most 24, so nothing is truncated. The actionability policy is unchanged: the batch is refused and never becomes an implicit off.
+
+### Remaining limitations
+
+- **Plain attributes.** Channel state attributes (`omega_rpm`, `duty`, …) are ordinary Python attributes. Writing them directly is outside the public contract.
+- **TD-07 and TD-08** stay deferred.
