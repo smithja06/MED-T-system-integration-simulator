@@ -1,0 +1,26 @@
+# Allow-list: only what the image build needs enters the build context.
+*
+!Dockerfile
+!requirements.txt
+!requirements-dev.txt
+!constraints.txt
+!pyproject.toml
+!LICENSE
+!NOTICE
+!PROVENANCE.md
+!backend/medt_sim/**
+!backend/tests/**
+!scripts/*.py
+!frontend/package.json
+!frontend/package-lock.json
+!frontend/index.html
+!frontend/tsconfig.json
+!frontend/vite.config.ts
+!frontend/src/**
+# never: caches, local builds, private media, results, credentials
+**/__pycache__
+**/*.pyc
+**/*.exe
+**/.pytest_cache
+frontend/node_modules
+frontend/dist

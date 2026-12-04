@@ -2,10 +2,18 @@
 
 The server binds to the IPv4 loopback address only (API-01). Non-loopback binding is refused. Exposing
 the simulator on a network needs a separate design with real authentication; it is out of scope.
+
+Container mode (Phase 5B): ``--container`` binds 0.0.0.0 INSIDE the container's own network namespace so that
+Docker's port publishing can reach it. It is accepted only when the image sets ``MEDT_SIM_CONTAINER=1`` and the
+process runs in a container. Exposure is decided by the publishing rule, which defaults to loopback
+(``127.0.0.1:8765:8765`` in compose.yaml). The Host allow-list, the exact Origin allow-list and the control token
+are unchanged, so a request naming any other host is still refused (400) even if a port were published wider.
 """
 import argparse
 import ipaddress
+import os
 import sys
+from pathlib import Path
 
 import uvicorn
 
@@ -23,14 +31,27 @@ def is_loopback(host: str) -> bool:
         return False
 
 
+def in_container() -> bool:
+    return os.environ.get("MEDT_SIM_CONTAINER") == "1" and (Path("/.dockerenv").exists()
+                                                            or Path("/run/.containerenv").exists())
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="medt_sim")
     p.add_argument("--host", default="127.0.0.1", help="Loopback address to bind (default 127.0.0.1)")
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--dev-origin", action="append", default=[],
                    help="Additional allowed browser origin, e.g. the Vite dev server http://127.0.0.1:5173")
+    p.add_argument("--container", action="store_true",
+                   help="Bind 0.0.0.0 inside a container (requires MEDT_SIM_CONTAINER=1 in a container)")
     args = p.parse_args(argv)
-    if not is_loopback(args.host):
+    if args.container:
+        if not in_container():
+            print("refusing --container: not running in a container image with MEDT_SIM_CONTAINER=1",
+                  file=sys.stderr)
+            return 2
+        args.host = "0.0.0.0"  # container namespace only; the host publishes it on loopback (compose.yaml)
+    elif not is_loopback(args.host):
         print(f"refusing to bind to non-loopback address {args.host!r}: the simulator API has no network "
               "authentication. Only loopback binding is supported.", file=sys.stderr)
         return 2

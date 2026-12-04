@@ -1,0 +1,29 @@
+# Complete simulator (Mode A) on http://127.0.0.1:${MEDT_SIM_PORT:-8765}. Loopback publishing only.
+#   docker compose build && docker compose up
+# Resource-constrained experiments use scripts/medt_container.py (explicit, verified limits), not this file.
+name: medt-sim
+services:
+  simulator:
+    build:
+      context: .
+      target: runtime
+      args:
+        MEDT_SIM_COMMIT: ${MEDT_SIM_COMMIT:-unknown}
+    image: medt-sim:local
+    ports:
+      - "127.0.0.1:${MEDT_SIM_PORT:-8765}:8765"   # loopback only; never 0.0.0.0
+    environment:
+      # browser origins of the PUBLISHED port (the server's own default covers port 8765)
+      MEDT_SIM_DEV_ORIGINS: "http://127.0.0.1:${MEDT_SIM_PORT:-8765},http://localhost:${MEDT_SIM_PORT:-8765}"
+      MEDT_SIM_TOKEN: ${MEDT_SIM_TOKEN:-}          # optional: fixed token for scripts; empty = random per start
+    volumes:
+      - ./media:/data/media:ro                     # private recordings: read-only, never baked into the image
+      - ./results/container:/data/results          # experiment outputs (gitignored)
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 512
+    init: true
+    restart: "no"
