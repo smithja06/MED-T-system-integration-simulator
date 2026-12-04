@@ -104,8 +104,10 @@ class _Revalidating:
 
 
 class _M(_Revalidating, BaseModel):
-    """Frozen, extra-forbidding, finite-only base for configurations and results."""
-    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+    """Frozen, extra-forbidding, finite-only base for configurations and results. ``revalidate_instances`` (Phase
+    4A.3): nested model INSTANCES are fully re-validated too, so an object built with ``model_construct`` can never
+    enter a configuration or result through a constructor, a copy or deserialization."""
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False, revalidate_instances="always")
     _id_exclude: ClassVar[frozenset] = frozenset()
 
     def config_id(self) -> str:
@@ -273,9 +275,12 @@ class ExperimentalMapping(_M):
     patterns: Frozen(PatternSpec)
     entries: Frozen(MappingEntry)
     unavailable: Optional[MappingEntry] = Field(None, description="Command for unavailable patches; None = no command")
+    unmapped: Optional[MappingEntry] = Field(None, description="Phase 4A.3: explicit command for a classified category "
+                                             "that has no entry; None = no command (the batch is not actionable)")
 
     def _all_entries(self):
-        return list(self.entries.items()) + ([("<unavailable>", self.unavailable)] if self.unavailable else [])
+        return (list(self.entries.items()) + ([("<unavailable>", self.unavailable)] if self.unavailable else [])
+                + ([("<unmapped>", self.unmapped)] if self.unmapped else []))
 
     def semantics(self, e: MappingEntry) -> tuple:
         """Everything that affects the motor command (names and labels excluded)."""
@@ -396,7 +401,7 @@ class SourceIdentity(_M):
 class PatchInput(_Revalidating, BaseModel):
     """One patch's raw input. Raw values may be invalid (NaN/inf/out of domain): normalisation reports them.
     Availability must be coherent: a value is present exactly when no unavailability reason is given."""
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, revalidate_instances="always")
     grid_rows: int = Field(description="Grid the feature was MEASURED on (6x4 and 4x4 share row-major ids)")
     grid_cols: int
     patch_id: int = Field(ge=0)
@@ -432,11 +437,15 @@ class PatchResult(_M):
     motion: Optional[float] = Field(description="Original value of the selected motion feature when finite")
     motion_source: MotionSource
     motion_unit: str
+    edge_unavailable: Optional[str] = Field(None, description="Source reason the edge feature was unavailable "
+                                            "(validated source metadata, copied from the input)")
+    motion_unavailable: Optional[str] = Field(None, description="Source reason the motion feature was unavailable")
     edge_norm: Optional[float]
     motion_norm: Optional[float]
     category: Optional[str]
     valid: bool
-    unavailable_reasons: tuple[str, ...]
+    unavailable_reasons: tuple[str, ...] = Field(description="Canonical, recomputable list: source reasons, then "
+                                                 "normalisation, classifier, mapping and legacy reasons")
     experimental: Optional[TactileCommand] = None
     legacy_state: Optional[int] = None
 
@@ -451,6 +460,10 @@ class PatchResult(_M):
                 raise ValueError(f"legacy_state {self.legacy_state} is not a legacy firmware state {list(LEGACY_STATES)}")
             if self.category is None:
                 raise ValueError("an unclassified patch has no legacy state (the legacy firmware has no off)")
+        for name, why, raw in (("edge", self.edge_unavailable, self.edge_density),
+                               ("motion", self.motion_unavailable, self.motion)):
+            if why is not None and (not why.strip() or raw is not None):
+                raise ValueError(f"{name}: a source unavailability reason requires an absent value (and text)")
         if self.edge_norm is not None and self.edge_density is None:
             raise ValueError("edge_norm without an edge value")
         if self.motion_norm is not None and self.motion is None:
@@ -496,14 +509,16 @@ class TactileFrameResult(_M):
         self = self.revalidated()
         if self.mapping is None:
             raise ValueError("no experimental mapping: experimental states are not exportable without mapping context")
-        out = []
+        missing = [p for p in self.patches if p.experimental is None]
+        if missing:  # Phase 4A.3: the whole batch is non-actionable; every offending patch is named
+            detail = "; ".join(f"patch {p.patch_id}: {', '.join(p.unavailable_reasons) or 'no command'}"
+                               for p in missing[:6])
+            raise ValueError(f"experimental batch is not exportable: {len(missing)} patch(es) without a command "
+                             f"({detail}{'; ...' if len(missing) > 6 else ''})")
         for p in self.patches:
-            if p.experimental is None:
-                raise ValueError(f"patch {p.patch_id} has no experimental command: {p.unavailable_reasons}")
             if not 0 <= p.experimental.wire_state <= 15:
                 raise ValueError(f"patch {p.patch_id}: wire state outside 4 bits")
-            out.append(p.experimental.wire_state)
-        return out
+        return [p.experimental.wire_state for p in self.patches]
 
     def legacy_wire_states(self) -> list[int]:
         """Exactly 16 valid legacy states for the unchanged firmware. Only a canonical 4x4 classification qualifies

@@ -141,10 +141,15 @@ class Classifier:
 
 
 def experimental_command(category: Optional[str], mapping: ExperimentalMapping) -> tuple[Optional[TactileCommand], Optional[str]]:
-    entry = mapping.entries.get(category) if category is not None else mapping.unavailable
+    if category is None:
+        entry = mapping.unavailable
+    else:
+        entry = mapping.entries.get(category)
+        if entry is None:
+            entry = mapping.unmapped  # explicit, validated fallback for categories absent from the mapping
     if entry is None:
-        return None, (f"no experimental mapping for category {category!r}" if category is not None
-                      else "unavailable patch and the mapping defines no unavailable command")
+        return None, (f"no experimental mapping for category {category!r} and no unmapped fallback"
+                      if category is not None else "unavailable patch and the mapping defines no unavailable command")
     wc = mapping.command_for_wire_state(entry.wire_state)  # the receiver-side meaning is the exported meaning
     return TactileCommand(category=category, wire_state=entry.wire_state, off=wc.off,
                           intensity_level=wc.intensity_level, duty=wc.duty,
@@ -182,21 +187,37 @@ def verify_result(r) -> None:
     for p in r.patches:
         if p.motion_source != norm.motion_source or p.motion_unit != MOTION_UNITS[p.motion_source]:
             raise ValueError(f"patch {p.patch_id}: motion source/unit contradict the normalization configuration")
-        e = _norm(p.edge_density, norm.edge, "edge", 1.0)[0]
-        mo = _norm(p.motion, norm.motion, "motion", None)[0]
+        e, why_e = _derived_norm(p.edge_density, p.edge_unavailable, norm.edge, "edge", 1.0)
+        mo, why_m = _derived_norm(p.motion, p.motion_unavailable, norm.motion, "motion", None)
         if (e, mo) != (p.edge_norm, p.motion_norm):
             raise ValueError(f"patch {p.patch_id}: normalised values do not follow from the raw values")
-        category = classifier.classify(e, mo)[0]
+        category, why_c = classifier.classify(e, mo)
         if category != p.category:
             raise ValueError(f"patch {p.patch_id}: category {p.category!r} is not what the classifier derives "
                              f"({category!r})")
-        expected = experimental_command(category, m)[0] if m is not None else None
+        expected, why_x = experimental_command(category, m) if m is not None else (None, None)
         if p.experimental != expected:
             raise ValueError(f"patch {p.patch_id}: experimental command is not the canonical command for its "
                              "wire state under the embedded mapping")
-        leg = legacy_state(category, legacy)[0] if legacy is not None else None
+        leg, why_l = legacy_state(category, legacy) if legacy is not None else (None, None)
         if p.legacy_state != leg:
             raise ValueError(f"patch {p.patch_id}: legacy state is not what the embedded legacy mapping derives")
+        # Phase 4A.3 provenance: the reason list is canonical and must be exactly what the source reasons, the raw
+        # values and the configuration snapshots produce (nothing erased, invented or reordered).
+        canonical = tuple(dict.fromkeys(x for x in (p.edge_unavailable, p.motion_unavailable, why_e, why_m, why_c,
+                                                    why_x, why_l) if x))
+        if p.unavailable_reasons != canonical:
+            raise ValueError(f"patch {p.patch_id}: unavailable_reasons {list(p.unavailable_reasons)} are not the "
+                             f"canonical provenance {list(canonical)}")
+
+
+def _derived_norm(raw: Optional[float], source_reason: Optional[str], rng, name: str, domain_max):
+    """Normalised value + derived reason from a STORED result value. A stored value is absent exactly when the
+    source gave a reason, or when the raw value was non-finite (inputs are availability-coherent, so an absent
+    value without a source reason can only have been NaN/inf)."""
+    if raw is None:
+        return None, (None if source_reason else f"{name}_non_finite")
+    return _norm(raw, rng, name, domain_max)
 
 
 def classify_inputs(source: SourceIdentity, rows: int, cols: int, inputs: Sequence[PatchInput],
@@ -224,6 +245,7 @@ def classify_inputs(source: SourceIdentity, rows: int, cols: int, inputs: Sequen
         patches.append(PatchResult(patch_id=p.patch_id, row=p.row, col=p.col,
                                    edge_density=_finite_or_none(p.edge_density), motion=_finite_or_none(p.motion),
                                    motion_source=p.motion_source, motion_unit=MOTION_UNITS[p.motion_source],
+                                   edge_unavailable=p.edge_unavailable, motion_unavailable=p.motion_unavailable,
                                    edge_norm=e, motion_norm=m, category=category, valid=category is not None,
                                    unavailable_reasons=tuple(dict.fromkeys(reasons)), experimental=cmd,
                                    legacy_state=st))

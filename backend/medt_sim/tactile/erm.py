@@ -38,6 +38,17 @@ channel's time against the target, the work bound, every command), then executes
 if anything still fails, every channel is restored. A rejected operation leaves no channel with any change.
 Work bound: ``work_bound`` is a conservative upper bound on analytic segments, computed only for non-negative deltas
 (a channel ahead of the target is a rejection, never a negative contribution); ``max_segments`` must be an int >= 1.
+``max_segments`` is a budget for the WHOLE public operation (for ``trace``: every step of every channel), so it can
+never be bypassed by splitting work across the steps of a compound operation.
+
+Phase 4A.3:
+  * ``apply_result`` has no command interpretation of its own: it re-validates the result, takes its canonical
+    experimental batch from ``experimental_wire_states()`` (which refuses a batch with ANY patch lacking a command)
+    and delegates to ``apply_wire_states`` under the embedded mapping. Direct and receiver-side application share
+    eligibility, errors and execution; a missing command is never turned into an implicit off.
+  * ``trace`` validates the entire finite timestamp sequence and its total work budget first, then runs as ONE
+    transaction: a failure at any step restores every channel.
+  * ``segments`` counts COMMITTED analytic segments; it is part of the transactional state and is restored with it.
 """
 from __future__ import annotations
 
@@ -110,7 +121,7 @@ def _plan_command(cmd) -> tuple[bool, float, Optional[PatternSpec]]:
 
 class ErmChannel:
     """One motor. Times are integer microseconds of virtual time; they must never decrease."""
-    _STATE = ("t_us", "omega_rpm", "duty", "off", "pattern", "pattern_t0_us", "command_t_us")
+    _STATE = ("t_us", "omega_rpm", "duty", "off", "pattern", "pattern_t0_us", "command_t_us", "segments")
 
     def __init__(self, params: ErmParams, t_us: int = 0):
         self.p = params
@@ -121,7 +132,7 @@ class ErmChannel:
         self.pattern: PatternSpec = CONTINUOUS
         self.pattern_t0_us = self.t_us
         self.command_t_us: Optional[int] = None
-        self.segments = 0  # analytic segments computed so far (diagnostic; checks the work bound)
+        self.segments = 0  # COMMITTED analytic segments (diagnostic; transactional: restored on rollback)
 
     def _snapshot(self) -> tuple:
         return tuple(getattr(self, k) for k in self._STATE)
@@ -302,28 +313,51 @@ class ErmArray:
         self.apply(t_us, [mapping.command_for_wire_state(s) for s in states], max_segments)
 
     def apply_result(self, t_us: int, result, max_segments: Optional[int] = None) -> None:
-        """Direct application of a TactileFrameResult. The result is fully re-validated (layout, identities and every
-        command against its embedded mapping); commands are then taken from the CANONICAL mapping meaning of each
-        patch's wire state, assigned by canonical patch id. Equivalent to apply_wire_states(result states)."""
+        """Direct application of a TactileFrameResult through the SAME path as the receiver: the result is fully
+        re-validated, its canonical experimental batch is exported (refused if any patch has no command, or there
+        is no mapping) and applied with apply_wire_states under the embedded mapping. All or nothing."""
         r = result.revalidated()
         if r.grid_rows * r.grid_cols != len(self.channels):
             raise ValueError(f"a {r.grid_rows}x{r.grid_cols} result does not match {len(self.channels)} motors")
-        if r.mapping is None:
-            raise ValueError("no experimental mapping: the result's commands are not actionable without mapping context")
         check_layout(r.grid_rows, r.grid_cols, r.patches, "motor application")
-        by_id = {p.patch_id: p for p in r.patches}
-        cmds = []
-        for i in range(len(self.channels)):
-            e = by_id[i].experimental
-            cmds.append(None if e is None else r.mapping.command_for_wire_state(e.wire_state))
-        self.apply(t_us, cmds, max_segments)
+        states = r.experimental_wire_states()  # the authoritative actionability check (canonical patch order)
+        self.apply_wire_states(t_us, states, r.mapping, max_segments)
 
     def snapshot(self) -> list[dict]:
         return [c.sample() for c in self.channels]
 
-    def trace(self, times_us: Sequence[int]) -> list[list[dict]]:
-        out = []
-        for t in times_us:
-            self.advance_to(t)
-            out.append(self.snapshot())
+    MAX_TRACE_POINTS = 100_000
+
+    def trace(self, times_us: Sequence[int], max_segments: Optional[int] = None) -> list[list[dict]]:
+        """Advance through ``times_us`` and return a snapshot at each time. On success the array is left at the final
+        time (the established behaviour); snapshots are independent dicts that keep their historical values.
+
+        Contract: a finite list/tuple/range of at most MAX_TRACE_POINTS integer times in 0..2^63-1, non-decreasing
+        (a repeated time is a zero-length step and repeats the snapshot), the first not earlier than any channel.
+        ``max_segments`` bounds the WHOLE trace. Everything is validated before any change, and the trace runs as one
+        transaction: any failure restores every channel and returns nothing."""
+        if not isinstance(times_us, (list, tuple, range)):
+            raise TypeError("trace takes a finite list, tuple or range of integer times")
+        if len(times_us) > self.MAX_TRACE_POINTS:
+            raise ValueError(f"trace of {len(times_us)} points exceeds MAX_TRACE_POINTS ({self.MAX_TRACE_POINTS})")
+        times = [_time(t) for t in times_us]
+        cap = _cap(max_segments)
+        if not times:
+            return []
+        if any(b < a for a, b in zip(times, times[1:])):
+            raise ValueError("trace times must be non-decreasing")
+        total = self.work_bound(times[0])  # also rejects a first time earlier than any channel
+        for c in self.channels:  # pattern/off do not change during a trace: per-step bounds are exact to compute
+            for a, b in zip(times, times[1:]):
+                total += 1 if c.off else segments_bound(c.pattern, b - a)
+        if cap is not None and total > cap:
+            raise ValueError(f"trace needs up to {total} pattern segments in total (> max_segments {cap})")
+        out: list[list[dict]] = []
+
+        def run():
+            for t in times:
+                for c in self.channels:
+                    c.advance_to(t)
+                out.append(self.snapshot())
+        self._atomic(run)
         return out
