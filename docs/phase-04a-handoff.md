@@ -242,3 +242,29 @@ Codex's review of 4A.3 (`b88a744`) confirmed the 4A.3 fixes, including the 50-di
 - **Plain attributes.** Channel state attributes are plain attributes; direct writes are outside the public contract.
 - **Unauthenticated reasons.** Source reasons are validated for coherence, not authenticated.
 - **Deferred debt.** TD-07 (periodic solver) and TD-08 (attempted-work diagnostics) stay deferred.
+
+## Phase 4A.5 remediation (2026-12-04)
+
+Codex's review of 4A.4 (`771a115`) confirmed the 4A.4 fixes and raised one blocker. `ErmChannel.command` refused `off="yes"` and `off=1`, but `TactileCommand`, `WireCommand` and `MappingEntry` coerced those same values to `True`. The coerced command then switched a running motor off through `ErmChannel.apply`, `ErmArray.apply`, `apply_result` and `apply_wire_states`, including from constructed nested instances.
+
+| | |
+|---|---|
+| **Root cause** | The flags were plain `bool` fields. Pydantic's lax mode turns `1`, `"yes"`, `"true"` and similar into `True`, and re-validation of a constructed instance applied the same coercion, so `_plan_command` saw `off=True` before choosing the off branch |
+| **Correction** | `StrictBool` on every behaviour-affecting flag: command and mapping `off`, `off_is_intensity_level`, `clip` and `PatchResult.valid`. Strict validation of the raw value happens before the off branch on every route (`tactile-components.md` §10) |
+| **Expiry** | The existing policy, under which an expiry beyond `MAX_TIME_US` is never reached, is now documented in §9 and pinned by a test. Behaviour is unchanged |
+
+**Evidence:**
+- **Reproductions.** `scripts/repro_phase4a5.py` covers model coercion and all four application routes, each with `off="yes"` and `off=1`. All FAIL on the `771a115` tactile code: the running motor at 70 ms is switched off at 100 ms (t=100000, off=True, duty 0). All PASS now: the command is rejected and the full state is unchanged (t=70000, off=False, duty 1.0). The 4A.1–4A.4 reproductions all pass.
+- **Tests.** `test_tactile_phase4a5.py` adds 87 tests:
+  - 16 malformed values across construction, copy, JSON and constructed instances;
+  - the channel's `command`/`apply`, with the future compared against a control;
+  - array `apply` with the malformed command first, in the middle and last;
+  - nested result and mapping flags through `apply_result`/`apply_wire_states`;
+  - valid True/False semantics (explicit off, zero-duty active, pulse refresh, expiry, re-arm), identical through a channel and an array;
+  - the 8 preset `config_id`s recorded before the change;
+  - the expiry boundary.
+- **Repeated runs.** Tactile: 516 passed on 3 of 3 runs, including the analytic pulse example and the 50-digit oracle.
+- **Other suites.** Vision, feature-contract and continuity: 59 passed. Full backend: 1153 passed, 2 skipped.
+- **Scope.** Only `tactile/contracts.py` changed, plus the new tests, reproduction script and docs. `erm.py`, comms (Phase 3.9), vision, API and frontend are untouched.
+
+**Phase 4A remains unapproved until Codex verifies 4A.5.** Phase 4B is not started.

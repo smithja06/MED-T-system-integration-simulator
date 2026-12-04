@@ -309,6 +309,10 @@ Every `max_segments` argument must be an `int` ≥ 1, and it is a budget for the
 
 Every contract model sets `revalidate_instances="always"`, so nested model **instances** (including `model_construct` objects) are fully validated in constructors, validated copies and deserialization. That covers mapping entries, patterns, fallbacks, legacy entries, classifier tables and thresholds, and normalisation ranges. Identity rules are unchanged: sorted, key-order independent, signed zero canonicalised, `revision` excluded, immutable.
 
+### Expiry beyond the supported timeline
+
+Expiry is the exact Python-integer sum `command_t_us + command_timeout_us`, with no wrap-around and no clamping. Virtual time is limited to 0..2^63−1 (`MAX_TIME_US`). If that sum exceeds `MAX_TIME_US`, the command simply **never expires within the supported timeline**: it stays active up to and including `MAX_TIME_US`, and advancing past `MAX_TIME_US` is itself rejected. The work bound and `trace` preflight use the same arithmetic. This policy is intentional and is pinned by `test_tactile_phase4a5.py::test_expiry_beyond_the_supported_timeline_is_never_reached`.
+
 ### Public operation contract matrix
 
 | Operation | Kind | Input contract | Actionability | Time | Budget | Preflight → transaction | Errors |
@@ -391,7 +395,27 @@ The established command semantics are unchanged: explicit off, zero-duty active,
 
 `experimental_wire_states()` names **every** patch without a command, as "k of n patch(es) without a command (patch i: reason; …)". There are at most 24, so nothing is truncated. The actionability policy is unchanged: the batch is refused and never becomes an implicit off.
 
+### Strict boolean admission (Phase 4A.5)
+
+Every behaviour-affecting flag is a pydantic `StrictBool`:
+- `TactileCommand.off` and `WireCommand.off` (motor command semantics);
+- `MappingEntry.off` and `ExperimentalMapping.off_is_intensity_level` (mapping interpretation);
+- `FeatureRange.clip` (normalisation behaviour);
+- `PatchResult.valid` (result actionability and availability).
+
+Only `True` and `False` are admitted, from Python and from JSON (`true`/`false`). `1`, `0`, `1.0`, `"yes"`, `"true"`, `"1"`, `""`, `None` and every other value are refused, never coerced.
+
+Contract models re-validate the **raw stored** value (`revalidate_instances="always"`, and `_plan_command` re-validates as the exact class before choosing the off branch). So an instance built with `model_construct` cannot carry a coerced flag through:
+- `revalidated()`, `model_copy` or deserialization;
+- a nested result or mapping;
+- `ErmChannel.apply`, `ErmArray.apply`, `apply_result` or `apply_wire_states`.
+
+`ErmChannel.command(off=…)` already required a real `bool` (`_admit_drive`, Phase 4A.4).
+
+Valid presets serialise identically, so every preset `config_id` is unchanged. No boolean in the tactile package is still coerced.
+
 ### Remaining limitations
 
 - **Plain attributes.** Channel state attributes (`omega_rpm`, `duty`, …) are ordinary Python attributes. Writing them directly is outside the public contract.
+- **Expiry.** A command whose expiry lies beyond `MAX_TIME_US` never expires within the supported timeline (§9, "Expiry beyond the supported timeline").
 - **TD-07 and TD-08** stay deferred.

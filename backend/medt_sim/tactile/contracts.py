@@ -27,7 +27,8 @@ import numbers
 from collections.abc import Mapping
 from typing import Annotated, Any, ClassVar, Iterator, Literal, Optional
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, PlainSerializer, field_validator, model_validator
+from pydantic import (AfterValidator, BaseModel, ConfigDict, Field, PlainSerializer, StrictBool, field_validator,
+                      model_validator)
 
 from ..comms import v1
 
@@ -104,6 +105,13 @@ class _Revalidating:
         return type(self).model_validate(self.model_dump())
 
 
+# Phase 4A.5: every behaviour-affecting flag in these contracts is a StrictBool. Only the actual values True and
+# False are admitted, from Python and JSON alike (JSON true/false); 1, 0, 1.0, "yes", "true", "1", "", None and every
+# other value are refused, never coerced. Because ``revalidate_instances="always"`` re-validates the RAW stored value,
+# an instance built with ``model_construct`` cannot carry a coerced flag through a copy, a nested model or a motor
+# entry point. No boolean in this package is coerced.
+
+
 class _M(_Revalidating, BaseModel):
     """Frozen, extra-forbidding, finite-only base for configurations and results. ``revalidate_instances`` (Phase
     4A.3): nested model INSTANCES are fully re-validated too, so an object built with ``model_construct`` can never
@@ -168,7 +176,7 @@ class FeatureRange(_M):
     range map outside [0, 1]."""
     lo: float
     hi: float
-    clip: bool = True
+    clip: StrictBool = True
 
     @model_validator(mode="after")
     def _check(self):
@@ -261,7 +269,7 @@ def _real_duty(v):
 
 class MappingEntry(_M):
     wire_state: int = Field(ge=0, le=15, description="Experimental 4-bit V1 nibble (NOT legacy semantics)")
-    off: bool = False
+    off: StrictBool = False
     intensity_level: Optional[int] = Field(None, ge=0)
     pattern: Optional[str] = Field(None, min_length=1)
 
@@ -270,7 +278,7 @@ class WireCommand(_M):
     """Receiver-side meaning of one experimental wire state under one mapping (identified by mapping_id)."""
     mapping_id: str
     wire_state: int = Field(ge=0, le=15)
-    off: bool
+    off: StrictBool
     intensity_level: Optional[int]
     duty: float = Field(ge=0.0, le=1.0)
     pattern_spec: Optional[PatternSpec]
@@ -294,7 +302,7 @@ class ExperimentalMapping(_M):
     name: str = Field(min_length=1)
     label: str = "EXPERIMENTAL EXAMPLE - not a team-approved mapping"
     intensity_duty: tuple[float, ...] = Field(description="Normalised drive (0..1) per intensity level")
-    off_is_intensity_level: bool = Field(False, description="True: level 0 is the explicit off level (duty 0)")
+    off_is_intensity_level: StrictBool = Field(False, description="True: level 0 is the explicit off level (duty 0)")
     patterns: Frozen(PatternSpec)
     entries: Frozen(MappingEntry)
     unavailable: Optional[MappingEntry] = Field(None, description="Command for unavailable patches; None = no command")
@@ -382,7 +390,7 @@ def legacy_semantics(state: int) -> dict:
 class TactileCommand(_M):
     category: Optional[str]
     wire_state: int = Field(ge=0, le=15)
-    off: bool
+    off: StrictBool
     intensity_level: Optional[int]
     duty: float = Field(ge=0.0, le=1.0, description="Commanded normalised drive (PWM fraction); 0 when off")
     pattern: Optional[str] = Field(None, min_length=1)
@@ -471,7 +479,7 @@ class PatchResult(_M):
     edge_norm: Optional[float]
     motion_norm: Optional[float]
     category: Optional[str]
-    valid: bool
+    valid: StrictBool
     unavailable_reasons: tuple[str, ...] = Field(description="Canonical, recomputable list: source reasons, then "
                                                  "normalisation, classifier, mapping and legacy reasons")
     experimental: Optional[TactileCommand] = None

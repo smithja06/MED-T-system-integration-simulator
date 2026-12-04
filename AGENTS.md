@@ -59,6 +59,7 @@ This guidance applies to every coding agent (Claude Code, Codex, others) working
   - (Phase 4A.4) motor parameters enter only through `_admit_params` (re-validated, owned, frozen) and every command through `_admit_drive`;
   - `ErmChannel` operations are transactions too. `ErmArray` calls only the channels' private `_advance`/`_command` inside its own transaction, never a public channel operation;
   - every successful operation leaves finite state (never clamp a non-finite value);
+  - (Phase 4A.5) behaviour-affecting flags are `StrictBool` (only True/False, never coerced); keep any new flag strict;
   - do not connect any of this to the comms runtime before the Phase 3 gate.
 - `None`/`null` means unavailable. Never substitute 0.
 - Contracts: `backend/medt_sim/contracts.py` is authoritative. After changing it, run `python scripts/export_schemas.py` and `cd frontend && npm run gen:types`. Never hand-edit `generated.ts`.
