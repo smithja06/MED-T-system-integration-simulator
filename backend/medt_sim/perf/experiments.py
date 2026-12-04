@@ -4,12 +4,13 @@ One experiment at a time (a short sequential queue). Each run:
 
     preparing -> warmup -> measuring -> stopping -> completed | incomplete | cancelled | failed
 
-* Ownership: the run configures the vision engine and the integrated session and starts it through
-  ``IntegrationCoordinator.configure_and_start`` (one operation-gate section) and then OWNS the integrated session
-  (``experiment_owner``): standalone and integrated controls are refused until the experiment stops it.
-* Windows: warm-up samples are never in the measurement statistics. The measurement window is
-  [mark A, mark B] in wall clock (perf_counter_ns); rates use the ACTUAL elapsed window, counters are deltas of the
-  sessions' cumulative counters between the marks (cumulative session totals are reported separately).
+* Ownership (Phase 5A.1): the runner acquires experiment ownership from the coordinator when a queue is admitted and
+  releases it only after the queue's last run has stopped its integrated session AND restored the workstation
+  configuration (vision, standalone comms, integrated). While held, every standalone and integrated state change is
+  refused (``ExperimentActive``); observation is not blocked. The operation gate is not held for the run.
+* Windows (Phase 5A.1): membership in the measurement window [mark A, mark B] is decided by each observation's
+  PRODUCER timestamp and session id (see MEMBERSHIP_RULE), at finalization after the producers were stopped, never by
+  callback delivery time. Rates use the actual elapsed window; counters are deltas between the marks.
 * Statuses: ``completed`` (full window, trajectory authority complete), ``incomplete`` (window measured but the
   receiver-event history was lost, the source ended early, or the session reported an error), ``cancelled``
   (user cancel; partial data kept, flagged), ``failed`` (could not start or measure).
@@ -35,8 +36,8 @@ from typing import Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ..contracts import CompensationMode, DisPreset, PlaybackMode, SimulatorConfig, SyntheticSourceConfig
-from ..engine import STAGES
-from ..integration import CLASSIFIERS, PROFILES, IntegrationConfig
+from ..engine import _deep_merge
+from ..integration import CLASSIFIERS, PROFILES, IntegrationConfig, merge_integration_config
 from ..sources import resolve_media
 from .live import EventBus
 from .resources import ResourceMonitor, cpu_from_times, environment
@@ -83,7 +84,7 @@ class ExperimentSpec(BaseModel):
     experimental_mapping: Optional[str] = None
     legacy_mapping: Optional[str] = None
     normalization: Optional[dict] = None
-    send_hz: float = Field(20.0, gt=0, le=200)
+    send_hz: float = Field(20.0, ge=0.5, le=60.0)
     delivery_delay_us: int = Field(0, ge=0, le=5_000_000)
     drop_probability: float = Field(0.0, ge=0, le=1)
     corrupt_probability: float = Field(0.0, ge=0, le=1)
@@ -131,15 +132,24 @@ class ExperimentSpec(BaseModel):
         return p
 
     def resolve(self, engine_cfg: SimulatorConfig, int_cfg: IntegrationConfig) -> tuple[dict, dict]:
-        """Validate against the actual contracts; returns the resolved (vision, integration) configurations."""
-        def merge(base: dict, patch: dict) -> dict:
-            out = dict(base)
-            for k, v in patch.items():
-                out[k] = merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
-            return out
-        vis = SimulatorConfig.model_validate(merge(engine_cfg.model_dump(), self.vision_patch()))
-        integ = IntegrationConfig.model_validate(merge(int_cfg.model_dump(), self.integration_patch()))
+        """PRE-VALIDATION only, through the runtime's own merges (Engine deep merge, the coordinator's
+        ``merge_integration_config``) and contracts. The saved record never uses this: it records the configuration
+        the runtime actually applied (``applied``), read back after start."""
+        vis = SimulatorConfig.model_validate(_deep_merge(engine_cfg.model_dump(), self.vision_patch()))
+        integ = merge_integration_config(int_cfg, self.integration_patch())
         return vis.model_dump(), integ.model_dump()
+
+    def export_dump(self) -> dict:
+        """The spec as exported: input fields of other source kinds are omitted (no stray file names)."""
+        d = self.model_dump()
+        if self.source_kind != "video":
+            d.pop("video_file", None)
+            d.pop("video_loop", None)
+        if self.source_kind != "webcam":
+            d.pop("webcam_device", None)
+        if self.source_kind != "synthetic":
+            d.pop("synthetic", None)
+        return d
 
 
 def _cfg(model) -> dict:
@@ -178,17 +188,42 @@ def input_identity(spec: ExperimentSpec) -> dict:
 
 
 # ------------------------------------------------------------------------------------------------ collection
+# Phase 5A.1 MEMBERSHIP RULE. An observation belongs to the measurement window [A, B] (wall clock,
+# time.perf_counter_ns; the engine's default clock) iff it comes from THIS run's sessions and its PRODUCER timestamp
+# lies in [A, B]:
+#   vision frame stages ...... completion time (``end_ns``)        acquisition ........ read completion (``t_ns``)
+#   publication timings ...... commit time (``t_ns``)              classification ..... classifier completion
+#   motor application/advance  coordinator completion (``t_ns``)   packet encode ...... encode completion
+# Delivery time never decides membership. Observations are buffered (bounded) and assigned to the window at
+# finalization, after the run's producers were stopped and joined by the integrated Stop (the sinks are synchronous,
+# so every observation produced before Stop has been delivered by then).
+EVENT_TIME = {"completed": "end_ns", "captured": "t_ns", "published": "t_ns", "republished": "t_ns",
+              "classified": "t_ns", "applied": "t_ns", "application_skipped": "t_ns", "motor_advance": "t_ns"}
+VISION_EVENTS = ("completed", "captured", "published", "republished")
+MAX_PENDING_EVENTS = 250_000
+MEMBERSHIP_RULE = ("observation in window iff its producer timestamp (frame completion end_ns, acquisition/publication/"
+                   "classification/application/advance completion t_ns, packet encode completion) lies in [A, B] "
+                   "(wall perf_counter_ns) and it belongs to this run's sessions; assigned after Stop, never by "
+                   "delivery time")
+
+
 class Collector:
-    """Per-run event subscriber. Only events of THIS run's sessions inside the measurement window are recorded."""
+    """Per-run subscriber: buffers this run's observations with their producer timestamps (see MEMBERSHIP_RULE)."""
 
-    VISION_STAGES = tuple(s for s in STAGES if s not in ("acquire", "jpeg_encode", "publish_serialize"))
-
-    def __init__(self, detailed: bool):
+    def __init__(self, detailed: bool, test_hook=None):
         self.detailed = detailed
-        self.measuring = False
-        self.vision_sessions: set[str] = set()
+        self.vision_sessions: list[str] = []  # the integrated session's live list (a source switch appends)
         self.integrated_session: Optional[str] = None
-        self.t0_ns = 0
+        self._lock = threading.Lock()
+        self._pending: list[tuple[int, dict]] = []
+        self._encodes: list[tuple[int, float]] = []
+        self.encodes_in_window: list[float] = []
+        self.overflow = 0
+        self.closed = False
+        self.late = 0
+        self.progress_from_ns: Optional[int] = None  # live progress display / measure_frames only
+        self.progress_frames = 0
+        self._hook = test_hook
         u = {k: "ms" for k in METRIC_DEFINITIONS}
         for k in ("virtual_transport", "virtual_receiver", "virtual_enqueue_to_applied"):
             u[k] = "us"
@@ -196,64 +231,104 @@ class Collector:
         self.categories: dict[str, int] = {}
         self.wire_states: dict[str, int] = {}
         self.events = {"completed": 0, "captured": 0, "published": 0, "republished": 0, "classified": 0,
-                       "applied": 0, "application_skipped": 0, "explicit_off_applications": 0}
+                       "applied": 0, "application_skipped": 0, "explicit_off_applications": 0, "motor_advance": 0}
         self.max_expired_channels = 0
         self.segments_first: Optional[int] = None
         self.segments_last: Optional[int] = None
         self.bins: dict[int, list] = {}
+        self.membership: dict = {}
 
     def __call__(self, ev: dict) -> None:
-        if not self.measuring:
-            return
         k = ev.get("ev")
-        if k in ("completed", "captured", "published", "republished"):
+        field = EVENT_TIME.get(k)
+        if field is None:
+            return
+        if k in VISION_EVENTS:
             if ev.get("session") not in self.vision_sessions:
                 return
-            self.events[k] += 1
+        elif self.integrated_session is None or ev.get("integrated_session") != self.integrated_session:
+            return
+        t = ev.get(field)
+        if t is None:
+            return
+        if self._hook is not None:
+            self._hook(ev)
+        with self._lock:
+            if self.closed:
+                self.late += 1
+                return
+            if k == "completed" and self.progress_from_ns is not None and t >= self.progress_from_ns:
+                self.progress_frames += 1
             if not self.detailed:
                 return
-            if k == "completed":
-                for st, v in (ev.get("stage_ms") or {}).items():
-                    if st in self.res:
-                        self.res[st].add(v)
-                self.res["frame_age_at_processing"].add((ev["start_ns"] - ev["capture_ns"]) / 1e6)
-                b = int((ev["end_ns"] - self.t0_ns) // 1_000_000_000)
-                if 0 <= b < MAX_TIMELINE_BINS:
-                    slot = self.bins.setdefault(b, [0, 0.0])
-                    slot[0] += 1
-                    slot[1] += (ev.get("stage_ms") or {}).get("total", 0.0)
-            elif k == "captured":
-                self.res["acquire"].add(ev.get("acquire_ms"))
+            if len(self._pending) >= MAX_PENDING_EVENTS:
+                self.overflow += 1
+                return
+            self._pending.append((t, ev))
+
+    def add_encodes(self, items: list[tuple[int, float]]) -> None:
+        with self._lock:
+            if not self.closed and self.detailed:
+                self._encodes.extend(items)
+
+    def finalize(self, a_ns: int, b_ns: int) -> None:
+        with self._lock:
+            self.closed = True
+            items, self._pending = self._pending, []
+            encs, self._encodes = self._encodes, []
+        before = after = inside = 0
+        for t, ev in items:
+            if t < a_ns:
+                before += 1
+            elif t > b_ns:
+                after += 1
             else:
-                self.res["jpeg_encode"].add(ev.get("jpeg_encode_ms"))
-                self.res["publish_serialize"].add(ev.get("publish_serialize_ms"))
-            return
-        if ev.get("integrated_session") != self.integrated_session:
-            return
-        if k == "classified":
-            self.events["classified"] += 1
-            if self.detailed:
-                self.res["classify"].add(ev["classify_ms"])
-                self.res["export"].add(ev.get("export_ms"))
-                self.res["classification_total"].add(ev["total_ms"])
-                for c, n in ev["categories"].items():
-                    self.categories[c] = self.categories.get(c, 0) + n
-                for w, n in ev["wire_states"].items():
-                    self.wire_states[w] = self.wire_states.get(w, 0) + n
-        elif k in ("applied", "application_skipped"):
-            self.events[k] += 1
-            if k == "applied" and self.detailed:
-                self.res["motor_apply"].add(ev.get("motor_apply_ms"))
-                if ev.get("explicit_off_channels"):
-                    self.events["explicit_off_applications"] += 1
-                enq, dl, ap = ev.get("vt_enqueue_us"), ev.get("vt_delivered_us"), ev.get("vt_applied_us")
-                if enq is not None and ap is not None:
-                    self.res["virtual_enqueue_to_applied"].add(ap - enq)
-                    if dl is not None:
-                        self.res["virtual_transport"].add(dl - enq)
-                        if ev.get("basis") == "firmware_observed":  # see METRIC_DEFINITIONS["virtual_receiver"]
-                            self.res["virtual_receiver"].add(ap - dl)
-        elif k == "motor_advance" and self.detailed:
+                inside += 1
+                self._ingest(t, ev, a_ns)
+        self.encodes_in_window = [ms for t, ms in encs if a_ns <= t <= b_ns]
+        self.membership = {"rule": MEMBERSHIP_RULE, "buffered": len(items), "in_window": inside,
+                           "excluded_before_window": before, "excluded_after_window": after,
+                           "overflow_dropped": self.overflow}
+
+    def _ingest(self, t: int, ev: dict, a_ns: int) -> None:
+        k = ev["ev"]
+        self.events[k] += 1
+        if k == "completed":
+            sm = ev.get("stage_ms") or {}
+            for st, v in sm.items():
+                if st in self.res:
+                    self.res[st].add(v)
+            self.res["frame_age_at_processing"].add((ev["start_ns"] - ev["capture_ns"]) / 1e6)
+            b = int((t - a_ns) // 1_000_000_000)
+            if 0 <= b < MAX_TIMELINE_BINS:
+                slot = self.bins.setdefault(b, [0, 0.0])
+                slot[0] += 1
+                slot[1] += sm.get("total", 0.0)
+        elif k == "captured":
+            self.res["acquire"].add(ev.get("acquire_ms"))
+        elif k in ("published", "republished"):
+            self.res["jpeg_encode"].add(ev.get("jpeg_encode_ms"))  # None (not performed) is never a sample
+            self.res["publish_serialize"].add(ev.get("publish_serialize_ms"))
+        elif k == "classified":
+            self.res["classify"].add(ev["classify_ms"])
+            self.res["export"].add(ev.get("export_ms"))
+            self.res["classification_total"].add(ev["total_ms"])
+            for c, n in ev["categories"].items():
+                self.categories[c] = self.categories.get(c, 0) + n
+            for w, n in ev["wire_states"].items():
+                self.wire_states[w] = self.wire_states.get(w, 0) + n
+        elif k == "applied":
+            self.res["motor_apply"].add(ev.get("motor_apply_ms"))
+            if ev.get("explicit_off_channels"):
+                self.events["explicit_off_applications"] += 1
+            enq, dl, ap = ev.get("vt_enqueue_us"), ev.get("vt_delivered_us"), ev.get("vt_applied_us")
+            if enq is not None and ap is not None:
+                self.res["virtual_enqueue_to_applied"].add(ap - enq)
+                if dl is not None:
+                    self.res["virtual_transport"].add(dl - enq)
+                    if ev.get("basis") == "firmware_observed":  # see METRIC_DEFINITIONS["virtual_receiver"]
+                        self.res["virtual_receiver"].add(ap - dl)
+        elif k == "motor_advance":
             self.res["motor_advance"].add(ev["advance_ms"])
             self.max_expired_channels = max(self.max_expired_channels, ev["expired_channels"])
             if self.segments_first is None:
@@ -261,26 +336,88 @@ class Collector:
             self.segments_last = ev["segments_total"]
 
 
-# ------------------------------------------------------------------------------------------------ store
+class EncodeDrain:
+    """Phase 5A.1: reads a comms session's bounded encode history by sequence number while the run is in progress,
+    so every encode passes through the statistics unless it left the history before it was read (``missed``)."""
+
+    def __init__(self, cs):
+        self.cs, self.last_seq, self.missed = cs, 0, 0
+
+    def drain(self) -> list[tuple[int, float]]:
+        cs = self.cs
+        with cs.lock:
+            count = cs.encode_count
+            new = [(t, ms) for t, ms, q in cs.encode_ms if q > self.last_seq]
+        self.missed += (count - self.last_seq) - len(new)
+        self.last_seq = count
+        return new
+
+
+# ------------------------------------------------------------------------------------------------ ordering / store
+_ORDER_SEQ = [0]
+_ORDER_LOCK = threading.Lock()
+
+
+def new_order() -> dict:
+    """Chronological identity of a run: wall-clock start (ns) plus a process-local sequence (tie-breaker)."""
+    with _ORDER_LOCK:
+        _ORDER_SEQ[0] += 1
+        return {"started_ns": time.time_ns(), "seq": _ORDER_SEQ[0],
+                "basis": "run start wall time (time.time_ns) + process sequence"}
+
+
+def order_key(r: dict, mtime_ns: int = 0) -> tuple:
+    """Chronological sort key. Phase 5A.1 records: ``order.started_ns`` (+ seq). Earlier records (compatibility): the
+    second-resolution ``started_utc``, tie-broken by the result file's modification time (runs execute and are written
+    sequentially). Random id suffixes never decide chronology."""
+    o = r.get("order") or {}
+    if o.get("started_ns") is not None:
+        return (int(o["started_ns"]), int(o.get("seq") or 0), 0)
+    try:
+        t = int(_dt.datetime.fromisoformat(r.get("started_utc")).timestamp()) * 1_000_000_000
+    except (TypeError, ValueError):
+        t = 0
+    return (t, 0, int(mtime_ns))
+
+
 class ResultStore:
     def __init__(self, directory: Optional[Path] = None, max_results: int = MAX_RESULTS):
         self.dir = Path(directory) if directory else results_dir()
         self.max_results = max_results
         self._lock = threading.Lock()
 
-    def _files(self) -> list[Path]:
+    def _load(self, f: Path) -> Optional[dict]:
+        try:
+            r = json.loads(f.read_text(encoding="utf-8"))
+            mt = f.stat().st_mtime_ns
+        except (OSError, ValueError):
+            return None
+        k = order_key(r, mt)
+        r["order_effective"] = {"key": list(k), "basis": "order.started_ns" if (r.get("order") or {}).get(
+            "started_ns") is not None else "legacy: started_utc (s) + result file mtime"}
+        return r
+
+    def _ordered(self) -> list[tuple[tuple, Path, dict]]:
+        """All results, oldest first."""
         if not self.dir.is_dir():
             return []
-        return sorted(self.dir.glob("exp-*.json"))
+        out = []
+        for f in self.dir.glob("exp-*.json"):
+            r = self._load(f)
+            if r is not None:
+                out.append((tuple(r["order_effective"]["key"]), f, r))
+        out.sort(key=lambda x: (x[0], x[1].name))
+        return out
 
     def save(self, result: dict) -> None:
         with self._lock:
             self.dir.mkdir(parents=True, exist_ok=True)
             tmp = self.dir / f".{result['id']}.tmp"
-            tmp.write_text(json.dumps(result, indent=1), encoding="utf-8")
+            tmp.write_text(json.dumps({k: v for k, v in result.items() if k != "order_effective"}, indent=1),
+                           encoding="utf-8")
             os.replace(tmp, self.dir / f"{result['id']}.json")
-            files = self._files()
-            for f in files[: max(0, len(files) - self.max_results)]:  # bounded: oldest first (ids sort by time)
+            items = self._ordered()
+            for _, f, _r in items[: max(0, len(items) - self.max_results)]:  # bounded: chronologically oldest first
                 f.unlink(missing_ok=True)
 
     def get(self, exp_id: str) -> Optional[dict]:
@@ -289,7 +426,7 @@ class ResultStore:
         p = self.dir / f"{exp_id}.json"
         if not p.is_file():
             return None
-        return json.loads(p.read_text(encoding="utf-8"))
+        return self._load(p)
 
     def delete(self, exp_id: str) -> bool:
         if self.get(exp_id) is None:
@@ -299,18 +436,29 @@ class ResultStore:
         return True
 
     def summaries(self) -> list[dict]:
-        out = []
-        for f in reversed(self._files()):
-            try:
-                r = json.loads(f.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            out.append(summary_row(r))
-        return out
+        """Newest first."""
+        return [summary_row(r) for _, _, r in reversed(self._ordered())]
 
 
 # ------------------------------------------------------------------------------------------------ runner
+def _applied_vision(cfg: dict) -> dict:
+    """The executed vision configuration without the unused source sub-configurations (no stray file names)."""
+    d = json.loads(json.dumps(cfg))
+    src = d.get("source") or {}
+    for k in ("synthetic", "video", "webcam"):
+        if k != src.get("kind"):
+            src.pop(k, None)
+    return d
+
+
 class ExperimentRunner:
+    """Ownership policy (Phase 5A.1): the runner acquires experiment ownership from the coordinator when a queue is
+    admitted (under the operation gate) and releases it only after the LAST run of that queue has stopped its
+    integrated session and restored the workstation configuration. While held, standalone and integrated state
+    changes are refused (``409 experiment_active``); observation is never blocked. Cancellation belongs to the active
+    run (its own event) and clears the queue; a new Run is refused while an acknowledged cancellation is being
+    carried out."""
+
     def __init__(self, engine, comms, integration, bus: EventBus, store: Optional[ResultStore] = None,
                  monitor: Optional[ResourceMonitor] = None, live=None):
         self.engine, self.comms, self.ic, self.bus = engine, comms, integration, bus
@@ -318,13 +466,17 @@ class ExperimentRunner:
         self.monitor = monitor or ResourceMonitor()
         self.live = live
         self._lock = threading.Lock()
-        self._queue: deque[tuple[str, ExperimentSpec]] = deque()
+        self._queue: deque = deque()
         self._active: Optional[dict] = None
-        self._cancel = threading.Event()
+        self._owner: Optional[str] = None
         self._thread: Optional[threading.Thread] = None
         self._closed = False
-        self._batch: Optional[str] = None
         self._test_hooks: dict = {}
+
+    def _hook(self, name, *args):
+        h = self._test_hooks.get(name)
+        if h:
+            h(*args)
 
     # ------------------------------------------------------------------ public
     @property
@@ -332,28 +484,40 @@ class ExperimentRunner:
         a = self._active
         return a["id"] if a else None
 
-    def enqueue(self, specs: list[dict]) -> list[str]:
+    @property
+    def owner(self) -> Optional[str]:
+        return self._owner
+
+    def validate(self, specs: list[dict]) -> list[ExperimentSpec]:
         parsed = [ExperimentSpec.model_validate(x) for x in specs]
         if not parsed:
             raise ValueError("no experiment runs given")
         for sp in parsed:
-            sp.resolve(self.engine.config, self.ic.config)  # contract validation now, not mid-queue
+            sp.resolve(self.engine.config, self.ic.config)  # the runtime's own merges + contracts, before queueing
             if sp.source_kind == "video":
                 resolve_media(sp.video_file)
+        return parsed
+
+    def enqueue(self, specs: list[dict]) -> list[str]:
+        parsed = self.validate(specs)
         with self._lock:
             if self._closed:
                 raise ExperimentBusy("the experiment runner is shut down")
-            if len(self._queue) + len(parsed) + (1 if self._active else 0) > MAX_QUEUE:
+            a = self._active
+            if a is not None and a["_cancel"].is_set():
+                raise ExperimentBusy(f"cancellation of {a['id']} is in progress; run again when it has finished")
+            if len(self._queue) + len(parsed) + (1 if a else 0) > MAX_QUEUE:
                 raise ExperimentBusy(f"at most {MAX_QUEUE} queued runs")
-            if self._active is None and not self._queue:
-                self._precheck()
+            if self._owner is None:  # admission: ownership from now until the queue's last restoration
+                owner = "lab-" + uuid.uuid4().hex[:8]
+                self.ic.acquire_experiment(owner, precheck=self._precheck)
+                self._owner = owner
             batch = uuid.uuid4().hex[:8]
             ids = []
             for sp in parsed:
                 eid = "exp-" + _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
                 self._queue.append((eid, sp, batch))
                 ids.append(eid)
-            self._cancel.clear()
             if self._thread is None or not self._thread.is_alive():
                 self._thread = threading.Thread(target=self._worker, name="experiments", daemon=True)
                 self._thread.start()
@@ -372,9 +536,11 @@ class ExperimentRunner:
         with self._lock:
             dropped = [eid for eid, _, _ in self._queue]
             self._queue.clear()
-            active = self._active["id"] if self._active else None
-        self._cancel.set()
-        return {"cancelled_active": active, "removed_from_queue": dropped}
+            a = self._active
+            if a is not None:
+                a["_cancel"].set()  # this run's own cancellation: nothing can reset it
+                a["cancel_requested"] = True
+        return {"cancelled_active": a["id"] if a else None, "removed_from_queue": dropped}
 
     def shutdown(self, timeout_s: float = 30.0) -> None:
         with self._lock:
@@ -385,16 +551,16 @@ class ExperimentRunner:
 
     def status(self) -> dict:
         with self._lock:
-            a = dict(self._active) if self._active else None
+            a = {k: v for k, v in self._active.items() if not k.startswith("_")} if self._active else None
+            t0 = self._active["_phase_t0"] if self._active else None
             q = [{"id": eid, "name": sp.name, "warmup_s": sp.warmup_s, "measure_s": sp.measure_s}
                  for eid, sp, _ in self._queue]
+            owner = self._owner
         if a is not None:
-            now = time.monotonic()
-            a["phase_elapsed_s"] = round(now - a.pop("_phase_t0"), 2)
-            a.pop("_spec", None)
+            a["phase_elapsed_s"] = round(time.monotonic() - t0, 2)
         planned = sum(x["warmup_s"] + x["measure_s"] for x in q) + (
             (a["warmup_s"] + a["measure_s"]) if a else 0)
-        return {"active": a, "queue": q, "planned_remaining_s_upper": round(planned, 1),
+        return {"active": a, "queue": q, "owner": owner, "planned_remaining_s_upper": round(planned, 1),
                 "max_queue": MAX_QUEUE, "results_dir_name": self.store.dir.name,
                 "defaults": ExperimentSpec().model_dump(), "options": {
                     "strategies": sorted(CLASSIFIERS), "profiles": sorted(PROFILES),
@@ -405,14 +571,17 @@ class ExperimentRunner:
         while True:
             with self._lock:
                 if not self._queue:
-                    self._active = None
+                    self._finish_locked()
                     return
                 eid, spec, batch = self._queue.popleft()
                 self._active = {"id": eid, "name": spec.name, "phase": "preparing", "_phase_t0": time.monotonic(),
                                 "warmup_s": spec.warmup_s, "measure_s": spec.measure_s, "batch": batch,
-                                "measured_s": 0.0, "frames_measured": 0, "_spec": spec}
+                                "measured_s": 0.0, "frames_measured": 0, "cancel_requested": False,
+                                "_cancel": threading.Event()}
+                cancel = self._active["_cancel"]
+                owner = self._owner
             try:
-                result = self._run(eid, spec, batch)
+                result = self._run(eid, spec, batch, cancel, owner)
             except Exception as e:  # never lose a run silently
                 log.exception("experiment %s crashed", eid)
                 result = self._failure_record(eid, spec, batch, f"runner error: {type(e).__name__}: {e}")
@@ -421,9 +590,22 @@ class ExperimentRunner:
             except OSError as e:
                 log.error("could not store experiment %s: %s", eid, e)
             with self._lock:
-                if result["status"] == "cancelled":
-                    self._queue.clear()
+                if (result.get("cleanup") or {}).get("error"):
+                    self._queue.clear()  # the integrated session could not be retired: nothing else may start
                 self._active = None
+                if not self._queue:  # idle and released in ONE step: "idle" never shows while ownership is held
+                    self._finish_locked()
+                    return
+
+    def _finish_locked(self) -> None:
+        """The queue's last run has stopped and restored: release experiment ownership (caller holds ``_lock``)."""
+        self._active = None
+        owner, self._owner = self._owner, None
+        if owner is not None:
+            try:
+                self.ic.release_experiment(owner)
+            except Exception as e:
+                log.error("could not release experiment ownership: %s", e)
 
     def _phase(self, name: str) -> None:
         with self._lock:
@@ -432,15 +614,20 @@ class ExperimentRunner:
                 self._active["_phase_t0"] = time.monotonic()
 
     def _counters(self, s) -> dict:
-        out: dict = {"t_ns": time.perf_counter_ns()}
+        """One measurement mark. The mark time is taken while the vision session's accounting lock is held, so the
+        vision counters and the membership boundary agree (to within one in-flight frame per boundary)."""
+        out: dict = {}
         vs = self.engine.session
         if vs is not None and vs.id in s.vision_sessions:
             with vs.lock:
+                out["t_ns"] = time.perf_counter_ns()
                 out["vision"] = {"session": vs.id, "state": vs.state, "captured": vs.captured,
                                  "completed": vs.completed, "superseded": vs.superseded, "failed": vs.failed,
                                  "discarded": sum(vs.discarded.values()), "published_unique": vs.publications_unique,
                                  "published_repeat": vs.publications_repeat,
                                  "publication_failures": vs.publication_failures}
+        else:
+            out["t_ns"] = time.perf_counter_ns()
         with s.lock:
             out["integrated"] = dict(s.counts)
             out["integrated_state"] = s.state
@@ -450,159 +637,239 @@ class ExperimentRunner:
             with cs.lock:
                 out["comms"] = dict(cs.counts)
                 out["comms"]["rx_applied_total"] = cs.rx_applied_total
+                out["comms"]["encode_count"] = cs.encode_count
                 out["comms_state"] = cs.state
                 out["vt_us"] = cs.vt_us
         out["cpu"] = self.monitor.cpu_times()
         return out
 
-    def _run(self, eid: str, spec: ExperimentSpec, batch: str) -> dict:
+    def _workstation(self) -> dict:
+        return {"vision": _cfg(self.engine.config), "comms": _cfg(self.comms.config),
+                "integration": _cfg(self.ic.config)}
+
+    def _run(self, eid: str, spec: ExperimentSpec, batch: str, cancel: threading.Event, owner: str) -> dict:
         started = _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")
+        order = new_order()
         detailed = spec.instrumentation == "full"
-        vis_cfg, int_cfg = spec.resolve(self.engine.config, self.ic.config)
         ident = input_identity(spec)
-        col = Collector(detailed)
+        col = Collector(detailed, self._test_hooks.get("collector_event"))
         live_was = self.live.enabled if self.live is not None else None
-        notes: list[str] = []
         s = None
+        drain = None
         status, reason = "completed", None
         a = b = None
         samples: list[dict] = []
-        cleanup = {"stopped": False, "error": None, "config_restored": None}
-        prev_vis, prev_int = _cfg(self.engine.config), _cfg(self.ic.config)
-        attempted = False
+        applied = None
+        cleanup = {"stopped": None, "error": None, "config_restored": None, "config_restore": None}
+        prior = self._workstation()  # under experiment ownership: nobody else can change it from here on
+        start_error = None
+        if cancel.is_set():
+            r = self._failure_record(eid, spec, batch, "cancelled before start", status="cancelled", order=order,
+                                     ident=ident)
+            r["cleanup"] = {**cleanup, "config_restored": True, "config_restore": {
+                "restored": True, "errors": None, "mismatched": [], "note": "nothing was changed"}}
+            return r
         try:
-            if self._cancel.is_set():
-                return self._failure_record(eid, spec, batch, "cancelled before start", status="cancelled")
             if not detailed and self.live is not None:
                 self.live.set_enabled(False)  # reduced: live sampling paused for the run
             self.bus.add(col)
-            attempted = True
             try:
-                s = self.ic.configure_and_start(spec.vision_patch(), spec.integration_patch(), owner=eid)
+                s = self.ic.configure_and_start(spec.vision_patch(), spec.integration_patch(), owner=owner)
             except Exception as e:
-                return self._failure_record(eid, spec, batch, f"start failed: {type(e).__name__}: {e}",
-                                            vis_cfg=vis_cfg, int_cfg=int_cfg, ident=ident)
-            col.integrated_session = s.id
-            col.vision_sessions = set(s.vision_sessions)
-            # ---------------- warm-up (excluded from the measurement window)
-            self._phase("warmup")
-            if self._cancel.wait(spec.warmup_s):
-                status, reason = "cancelled", "cancelled during warm-up (no measurement window)"
-            elif s.state != "running":
-                status, reason = "failed", f"integrated session {s.state} during warm-up: {s.error}"
-            # ---------------- measurement
-            if status == "completed":
-                self._phase("measuring")
-                self.monitor.sample()  # interval start for the periodic CPU sampler
-                col.vision_sessions = set(s.vision_sessions)
-                col.t0_ns = time.perf_counter_ns()
-                a = self._counters(s)
-                col.measuring = True
-                t0 = time.monotonic()
-                next_sample = t0 + spec.resource_sample_s
-                while True:
-                    now = time.monotonic()
-                    el = now - t0
-                    frames = col.events["completed"]
-                    with self._lock:
-                        if self._active is not None:
-                            self._active["measured_s"] = round(el, 2)
-                            self._active["frames_measured"] = frames
-                    if el >= spec.measure_s or (spec.measure_frames and frames >= spec.measure_frames):
-                        break
-                    if s.state != "running":
-                        status, reason = "incomplete", f"integrated session {s.state} during measurement: {s.error}"
-                        break
-                    vs = self.engine.session
-                    if vs is None or vs.id not in s.vision_sessions or vs.state != "running":
-                        status = "incomplete"
-                        reason = f"vision session {'ended' if vs is None else vs.state} during measurement"
-                        break
-                    if detailed and now >= next_sample and len(samples) < MAX_RESOURCE_SAMPLES:
-                        smp = self.monitor.sample()
-                        try:
-                            smp["fifo_bytes"] = self.comms.snapshot().get("fifo_bytes")
-                        except Exception:
-                            smp["fifo_bytes"] = None
-                        smp["t_s"] = round(now - t0, 3)
-                        samples.append(smp)
-                        next_sample += spec.resource_sample_s
-                    hook = self._test_hooks.get("measuring_tick")
-                    if hook:
-                        hook(el)
-                    if self._cancel.wait(min(0.05, spec.resource_sample_s)):
-                        status, reason = "cancelled", f"cancelled after {el:.2f} s of measurement"
-                        break
-                b = self._counters(s)
-                col.measuring = False
-        finally:
-            self.bus.remove(col)
+                start_error = f"start failed: {type(e).__name__}: {e}"
             if s is not None:
+                col.integrated_session = s.id
+                col.vision_sessions = s.vision_sessions
+                applied = {"vision": _applied_vision(_cfg(self.engine.config)),
+                           "integration": {**_cfg(s.cfg), "normalization": s.norm.model_dump()},
+                           "comms": _cfg(self.comms.config)}
+                if s.comms is not None and detailed:
+                    drain = EncodeDrain(s.comms)
+                # ---------------- warm-up (excluded from the measurement window)
+                self._phase("warmup")
+                if cancel.wait(spec.warmup_s):
+                    status, reason = "cancelled", "cancelled during warm-up (no measurement window)"
+                elif s.state != "running":
+                    status, reason = "failed", f"integrated session {s.state} during warm-up: {s.error}"
+                if drain is not None:
+                    col.add_encodes(drain.drain())
+                # ---------------- measurement
+                if status == "completed":
+                    self._phase("measuring")
+                    self.monitor.sample()  # interval start for the periodic CPU sampler
+                    a = self._counters(s)
+                    col.progress_from_ns = a["t_ns"]
+                    t0 = time.monotonic()
+                    next_sample = t0 + spec.resource_sample_s
+                    while True:
+                        now = time.monotonic()
+                        el = now - t0
+                        frames = col.progress_frames
+                        with self._lock:
+                            if self._active is not None:
+                                self._active["measured_s"] = round(el, 2)
+                                self._active["frames_measured"] = frames
+                        if el >= spec.measure_s or (spec.measure_frames and frames >= spec.measure_frames):
+                            break
+                        if s.state != "running":
+                            status, reason = "incomplete", f"integrated session {s.state} during measurement: {s.error}"
+                            break
+                        vs = self.engine.session
+                        if vs is None or vs.id not in s.vision_sessions or vs.state != "running":
+                            status = "incomplete"
+                            reason = f"vision session {'ended' if vs is None else vs.state} during measurement"
+                            break
+                        if detailed and now >= next_sample and len(samples) < MAX_RESOURCE_SAMPLES:
+                            smp = self.monitor.sample()
+                            try:
+                                smp["fifo_bytes"] = self.comms.snapshot().get("fifo_bytes")
+                            except Exception:
+                                smp["fifo_bytes"] = None
+                            smp["t_s"] = round(now - t0, 3)
+                            samples.append(smp)
+                            next_sample += spec.resource_sample_s
+                        self._hook("measuring_tick", el)
+                        if drain is not None:
+                            col.add_encodes(drain.drain())
+                        if cancel.wait(min(0.05, spec.resource_sample_s)):
+                            status, reason = "cancelled", f"cancelled after {el:.2f} s of measurement"
+                            break
+                    b = self._counters(s)
+        finally:
+            cur = self.ic.session
+            if s is None and cur is not None and self.ic.experiment_owner == owner:
+                s_cleanup = cur  # a failed start that left its integrated session retained (start_failed)
+            else:
+                s_cleanup = s
+            if s_cleanup is not None:
                 self._phase("stopping")
                 try:
-                    self.ic.stop(owner=eid)
+                    self.ic.stop(owner=owner)
                     cleanup["stopped"] = True
                 except Exception as e:
+                    cleanup["stopped"] = False
                     cleanup["error"] = f"{type(e).__name__}: {e}"
                     status = "failed"
                     reason = (reason + "; " if reason else "") + f"cleanup incomplete: {cleanup['error']}"
-            if attempted and not cleanup["error"]:
-                cleanup["config_restored"] = self._restore(prev_vis, prev_int)
+            if drain is not None:
+                col.add_encodes(drain.drain())  # producers stopped: the rest of the history
+            self.bus.remove(col)
+            self._hook("after_stop")
+            self._phase("restoring")
+            cleanup["config_restore"] = self._restore(owner, prior, blocked=cleanup["error"])
+            cleanup["config_restored"] = cleanup["config_restore"]["restored"]
             if live_was is not None:
                 self.live.set_enabled(live_was)
-        return self._build(eid, spec, batch, started, status, reason, s, a, b, col, samples, vis_cfg, int_cfg,
-                           ident, cleanup, notes)
+        if start_error is not None:
+            r = self._failure_record(eid, spec, batch, start_error, order=order, ident=ident)
+            r["cleanup"] = cleanup
+            return r
+        if a is not None and b is not None:
+            col.finalize(a["t_ns"], b["t_ns"])
+        return self._build(eid, spec, batch, started, order, status, reason, s, a, b, col, drain, samples, applied,
+                           ident, cleanup)
 
-    def _restore(self, vis: dict, integ: dict):
-        """Put back the user's vision and integration configuration (gated coordinator paths). An experiment's
-        settings never persist as the workstation configuration."""
-        try:
-            if _cfg(self.engine.config) != vis:
-                self.ic.route_vision_config(vis)
-            if _cfg(self.ic.config) != integ:
-                self.ic.update_config(integ)
-            return True
-        except Exception as e:
-            log.error("could not restore the configuration after an experiment: %s", e)
-            return f"{type(e).__name__}: {e}"
+    def _restore(self, owner: str, prior: dict, blocked: Optional[str]) -> dict:
+        """Put back the workstation configuration captured before the experiment's first mutation (vision, standalone
+        comms and integrated), through the gated coordinator routes and still under experiment ownership; then
+        VERIFY. ``restored`` is True only if every part equals the captured configuration."""
+        if blocked:
+            return {"restored": False, "errors": {"all": f"not attempted: integrated session not retired ({blocked})"},
+                    "mismatched": sorted(prior)}
+        errors = {}
+        now = self._workstation()
+        steps = (("vision", lambda v: self.ic.route_vision_config(v, owner=owner)),
+                 ("comms", lambda v: self.ic.standalone(self.comms.update_config, v, owner=owner)),
+                 ("integration", lambda v: self.ic.update_config(v, owner=owner)))
+        for part, fn in steps:
+            if now[part] != prior[part]:
+                try:
+                    fn(prior[part])
+                except Exception as e:
+                    errors[part] = f"{type(e).__name__}: {e}"
+        after = self._workstation()
+        mismatched = sorted(k for k in prior if after[k] != prior[k])
+        if errors or mismatched:
+            log.error("experiment configuration restore incomplete: errors=%s mismatched=%s", errors, mismatched)
+        return {"restored": not errors and not mismatched, "errors": errors or None, "mismatched": mismatched}
 
     # ------------------------------------------------------------------ result assembly
-    def _base(self, eid, spec, batch, started, vis_cfg=None, int_cfg=None, ident=None) -> dict:
-        return {"schema": "medt-sim/experiment-result/1", "id": eid, "name": spec.name, "batch": batch,
-                "started_utc": started, "finished_utc": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
-                "spec": spec.model_dump(), "resolved": {"vision": vis_cfg, "integration": int_cfg},
-                "input": ident, "environment": environment(),
+    def _base(self, eid, spec, batch, started, order, applied=None, ident=None) -> dict:
+        return {"schema": "medt-sim/experiment-result/2", "id": eid, "name": spec.name, "batch": batch,
+                "order": order, "started_utc": started,
+                "finished_utc": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
+                "spec": spec.export_dump(),
+                "requested": {"vision_patch": spec.vision_patch(), "integration_patch": spec.integration_patch()},
+                "applied": applied, "input": ident, "environment": environment(),
                 "policy": {"warmup_s": spec.warmup_s, "measure_s": spec.measure_s,
                            "measure_frames": spec.measure_frames, "instrumentation": spec.instrumentation,
                            "resource_sample_s": spec.resource_sample_s,
-                           "window": "warm-up excluded; measurement window = [mark A, mark B] wall clock"},
+                           "window": "warm-up excluded; measurement window = [mark A, mark B] wall clock",
+                           "membership": MEMBERSHIP_RULE},
                 "definitions": {"metrics": METRIC_DEFINITIONS, "rates": RATE_DEFINITIONS,
                                 "percentiles": PERCENTILE_METHOD, "std": STD_METHOD, "cpu": CPU_CONVENTION},
                 "limitations": LIMITATIONS}
 
-    def _failure_record(self, eid, spec, batch, reason, status="failed", vis_cfg=None, int_cfg=None,
-                        ident=None) -> dict:
+    def _failure_record(self, eid, spec, batch, reason, status="failed", order=None, ident=None) -> dict:
         r = self._base(eid, spec, batch, _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
-                       vis_cfg, int_cfg, ident)
+                       order or new_order(), None, ident)
         r.update({"status": status, "complete": False, "reason": reason, "measurement": None})
         return r
 
-    def _build(self, eid, spec, batch, started, status, reason, s, a, b, col, samples, vis_cfg, int_cfg, ident,
-               cleanup, notes) -> dict:
-        r = self._base(eid, spec, batch, started, vis_cfg, int_cfg, ident)
+    @staticmethod
+    def _stage_status(k: str, st: dict, applied: dict, motors: bool) -> str:
+        if st.get("count"):
+            return "measured"
+        vis = applied["vision"]
+        if k == "jpeg_encode" and not vis["visualization"]["send_images"]:
+            return "disabled"
+        if k == "motion_compensation" and vis["compensation"]["mode"] == "none":
+            return "disabled"
+        if k == "combined_strategy" and vis.get("combined_strategy") in (None, "", "none"):
+            return "disabled"
+        if k == "virtual_receiver" and applied["integration"]["profile"] != "legacy16":
+            return "not_applicable"
+        if k in ("motor_apply", "motor_advance") and not motors:
+            return "not_applicable"
+        return "not_observed"
+
+    def _build(self, eid, spec, batch, started, order, status, reason, s, a, b, col, drain, samples, applied, ident,
+               cleanup) -> dict:
+        r = self._base(eid, spec, batch, started, order, applied, ident)
         r["identities"] = {
-            "integrated_session_id": s.id if s else None, "vision_session_ids": list(s.vision_sessions) if s else [],
-            "comms_session_id": s.comms_session_id if s else None,
-            "classifier_id": s.clf_id if s else None, "classifier_strategy": s.clf.strategy if s else None,
-            "normalization_id": s.norm.config_id() if s else None, "mapping_id": s.mapping_id if s else None,
-            "mapping_name": s.mapping.name if s and s.mapping else None,
-            "legacy_mapping_id": s.legacy_id if s else None, "motor_config_id": _h(int_cfg["motor"]),
-            "vision_config_id": _h({k: v for k, v in vis_cfg.items() if k != "revision"}),
+            "integrated_session_id": s.id, "vision_session_ids": list(s.vision_sessions),
+            "comms_session_id": s.comms_session_id,
+            "classifier_id": s.clf_id, "classifier_strategy": s.clf.strategy,
+            "normalization_id": s.norm.config_id(), "mapping_id": s.mapping_id,
+            "mapping_name": s.mapping.name if s.mapping else None,
+            "legacy_mapping_id": s.legacy_id, "motor_config_id": _h(applied["integration"]["motor"]),
+            "vision_config_id": _h(applied["vision"]),
             "grid": PROFILES[spec.profile]["grid"], "receiver_profile": spec.profile}
         r["cleanup"] = cleanup
+        with s.lock:
+            lost_end = s.counts["rx_events_lost"]
+            counts_end = dict(s.counts)
+        lost_a = (a or {}).get("integrated", {}).get("rx_events_lost")
+        lost_b = (b or {}).get("integrated", {}).get("rx_events_lost")
+        trajectory = {
+            "complete": lost_end == 0,  # same contract as the integrated snapshot: whole-session authority
+            "lost_session_total": lost_end,
+            "lost_events": lost_end,  # Phase 5A name, kept for readers of earlier results (= lost_session_total)
+            "lost_warmup": lost_a,
+            "lost_measurement": (lost_b - lost_a) if lost_a is not None and lost_b is not None else None,
+            "lost_teardown": (lost_end - lost_b) if lost_b is not None else None,
+            "note": None if lost_end == 0 else
+            "receiver-applied history was lost: the modeled motor trajectory is incomplete (losses are attributed to "
+            "the phase in which the coordinator detected them); lost applications are never fabricated"}
+        if lost_end and status == "completed":
+            status = "incomplete"
+            reason = (f"trajectory authority incomplete: receiver-event history lost {lost_end} event(s) "
+                      f"(warm-up {lost_a}, measurement {trajectory['lost_measurement']}, teardown "
+                      f"{trajectory['lost_teardown']}); performance statistics are kept")
         if a is None or b is None:
             r.update({"status": status if status != "completed" else "failed", "complete": False,
-                      "reason": reason or "no measurement window", "measurement": None})
+                      "reason": reason or "no measurement window", "measurement": None,
+                      "trajectory": trajectory, "session_counts_at_end": counts_end})
             return r
         elapsed = (b["t_ns"] - a["t_ns"]) / 1e9
 
@@ -612,18 +879,42 @@ class ExperimentRunner:
         dv, di, dc = delta("vision"), delta("integrated"), delta("comms")
         rate = (lambda n: round(n / elapsed, 3) if (n is not None and elapsed > 0) else None)
         motors = s.motors is not None
-        lost = di.get("rx_events_lost", 0)
-        if status == "completed" and lost:
-            status, reason = "incomplete", f"receiver-event history lost {lost} event(s): trajectory authority incomplete"
-        if status == "completed" and spec.measure_frames and col.events["completed"] < spec.measure_frames \
+        if status == "completed" and spec.measure_frames and col.progress_frames < spec.measure_frames \
                 and elapsed < spec.measure_s:
             status = "incomplete"
-        stats = {k: v.summary() for k, v in col.res.items()} if col.detailed else {}
-        if col.detailed and s.comms is not None:
-            with s.comms.lock:
-                enc = [v for t, v in s.comms.encode_ms if a["t_ns"] <= t <= b["t_ns"]]
-            stats["packet_encode"] = {**summarize(enc, "ms"), "offered": len(enc), "approximate": False}
+        stats = {}
+        if col.detailed:
+            for k, v in col.res.items():
+                st = v.summary()
+                st["population"] = "all in-window observations" if not st["approximate"] else \
+                    f"uniform reservoir sample of {st['count']} of {st['offered']} in-window observations"
+                stats[k] = st
+            enc = col.encodes_in_window
+            offered = dc.get("encode_count")
+            rs = Reservoir("ms", seed=991)
+            for v in enc:
+                rs.add(v)
+            pe = rs.summary()
+            observed = len(enc)
+            short = offered is not None and observed < offered
+            pe.update({"offered": offered, "observed": observed,
+                       "history_missed": drain.missed if drain is not None else None,
+                       "approximate": bool(pe["approximate"] or short)})
+            pe["population"] = ("all in-window encodes" if not pe["approximate"] else
+                                f"{pe['count']} retained of {offered} in-window encodes"
+                                + (f" ({offered - observed} left the bounded producer history unread)" if short
+                                   else "")
+                                + (" (uniform reservoir sample)" if rs.offered > pe["count"] else ""))
+            stats["packet_encode"] = pe
+            for k, st in stats.items():
+                st["status"] = self._stage_status(k, st, applied, motors)
         cpu = cpu_from_times(a["cpu"], b["cpu"])
+        res_window = None
+        if samples:
+            res_window = {"nominal_period_s": spec.resource_sample_s, "count": len(samples),
+                          "first_sample_s": samples[0]["t_s"], "last_sample_s": samples[-1]["t_s"],
+                          "note": "periodic samples start one period after mark A (the sampler interval is reset at "
+                                  "A) and end at the last sample before B; cpu_from_cpu_times covers exactly [A, B]"}
         res_summary = {"cpu_from_cpu_times": cpu,
                        "sampled": {
                            "count": len(samples),
@@ -638,15 +929,24 @@ class ExperimentRunner:
                                                       if x.get("native_rss_mb") is not None), default=None),
                            "fifo_bytes": summarize([x.get("fifo_bytes") for x in samples], "bytes"),
                        } if samples else None,
+                       "sampling_window": res_window,
                        "logical_cpus": os.cpu_count(), "convention": CPU_CONVENTION,
                        "boundary": "backend process (all threads incl. HTTP server and publisher) and native firmware "
                                    "children separately; the browser is not measured"}
         captured = dv.get("captured")
+        collection = dict(col.membership) if col.detailed else {"rule": MEMBERSHIP_RULE, "detail": "reduced"}
+        collection["late_after_finalize"] = col.late
+        collection["complete"] = bool(cleanup.get("stopped")) and not col.overflow
+        if not collection["complete"] and status == "completed":
+            status, reason = "incomplete", ("measurement collection incomplete (producers not confirmed stopped or "
+                                            "event buffer overflow)")
         r.update({
             "status": status, "complete": status == "completed", "reason": reason,
             "measurement": {
+                "window_ns": {"start": a["t_ns"], "end": b["t_ns"], "clock": "time.perf_counter_ns (host, monotonic)"},
                 "elapsed_s": round(elapsed, 4), "configured_measure_s": spec.measure_s,
                 "frames_processed": dv.get("completed"),
+                "frames_in_window_by_membership": col.events["completed"] if col.detailed else None,
                 "rates": {"capture_fps": rate(captured), "processing_fps": rate(dv.get("completed")),
                           "publish_fps": rate(dv.get("published_unique")),
                           "classification_hz": rate(di.get("frames_classified")),
@@ -655,6 +955,7 @@ class ExperimentRunner:
                 "counters": {"vision": dv, "integrated": di, "comms": dc,
                              "superseded_fraction": round(dv["superseded"] / captured, 4) if captured else None,
                              "events_observed": col.events if col.detailed else None},
+                "collection": collection,
                 "cumulative_at_end": {"vision": b.get("vision"), "integrated": b.get("integrated"),
                                       "comms": b.get("comms")},
                 "virtual": {"comms_vt_us_start": a.get("vt_us"), "comms_vt_us_end": b.get("vt_us"),
@@ -668,7 +969,7 @@ class ExperimentRunner:
                            "max_expired_channels": col.max_expired_channels if col.detailed else None,
                            "segments_committed": (col.segments_last - col.segments_first)
                            if col.segments_first is not None else None} if motors else None,
-                "trajectory": {"complete": lost == 0, "lost_events": lost},
+                "trajectory": trajectory,
                 "resources": res_summary,
                 "resource_samples": samples,
                 "timeline": [{"t_s": k, "frames_completed": v[0],
@@ -738,8 +1039,11 @@ CONDITIONS = [
 
 
 def compare(results: list[dict]) -> dict:
+    """Baseline = the chronologically OLDEST selected run (``order_key``), whatever order the ids were given in."""
     if len(results) < 2:
         raise ValueError("select at least two experiments")
+    results = sorted(results, key=lambda r: (tuple((r.get("order_effective") or {}).get("key") or order_key(r)),
+                                             r["id"]))
     base = results[0]
     metrics = []
     for key, path, unit in COMPARE_METRICS:
@@ -785,6 +1089,7 @@ def compare(results: list[dict]) -> dict:
 def summary_row(r: dict) -> dict:
     return {"id": r["id"], "name": r.get("name"), "status": r.get("status"), "complete": r.get("complete"),
             "reason": r.get("reason"), "started_utc": r.get("started_utc"), "batch": r.get("batch"),
+            "order_key": (r.get("order_effective") or {}).get("key") or list(order_key(r)),
             "source_kind": _get(r, "spec.source_kind"), "input_identity": _get(r, "input.identity"),
             "profile": _get(r, "spec.profile"), "process_width": _get(r, "spec.process_width"),
             "strategy": _get(r, "spec.strategy"), "compensation": _get(r, "spec.compensation"),
@@ -824,9 +1129,13 @@ SUMMARY_COLUMNS = [
     ("receiver_applications", "measurement.counters.integrated.motor_applications"),
     ("virtual_enqueue_to_applied_p50_us", "measurement.stats.virtual_enqueue_to_applied.p50"),
     ("trajectory_complete", "measurement.trajectory.complete"),
+    ("trajectory_lost_warmup", "measurement.trajectory.lost_warmup"),
+    ("trajectory_lost_measurement", "measurement.trajectory.lost_measurement"),
+    ("config_restored", "cleanup.config_restored"),
     ("classifier_id", "identities.classifier_id"), ("mapping_id", "identities.mapping_id"),
 ]
-STAT_COLUMNS = ["count", "min", "max", "mean", "p50", "p95", "p99", "std", "approximate"]
+STAT_COLUMNS = ["status", "offered", "count", "min", "max", "mean", "p50", "p95", "p99", "std", "approximate",
+                "population"]
 
 
 def export_csv(results: list[dict], table: str) -> str:

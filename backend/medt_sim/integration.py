@@ -173,6 +173,19 @@ def mapping_wire_states(m: ExperimentalMapping) -> set[int]:
     return states
 
 
+def merge_integration_config(base: IntegrationConfig, patch: dict) -> IntegrationConfig:
+    """THE integrated-configuration merge (PATCH /api/integrated/config, experiments and their validation): top-level
+    fields replace; a dict field is merged ONE level deep (``{**base[k], **patch[k]}``); revision + 1; validated."""
+    d = base.model_dump()
+    for k, v in patch.items():
+        if isinstance(v, dict) and isinstance(d.get(k), dict):
+            d[k] = {**d[k], **v}
+        else:
+            d[k] = v
+    d["revision"] = base.revision + 1
+    return IntegrationConfig.model_validate(d)
+
+
 # ------------------------------------------------------------------------------------------------ comms source
 class ClassifierStateSource:
     """The comms session's state source in integrated mode. ``next()`` (called by the comms tick) returns a
@@ -320,24 +333,42 @@ class IntegrationCoordinator:
         return self._experiment_owner
 
     def _check_owner(self, owner: Optional[str]) -> None:
-        """Phase 5A: an experiment-owned integrated session is operated only by that experiment."""
+        """Phase 5A/5A.1: while a controlled experiment holds the workstation (admission, preparation, execution,
+        cleanup and configuration restoration), only that experiment may change engine state or configuration."""
         if self._experiment_owner is not None and owner != self._experiment_owner:
-            raise ExperimentActive(f"experiment {self._experiment_owner} owns the integrated session; cancel the "
-                                   "experiment in the Performance Laboratory instead")
+            raise ExperimentActive(f"a Performance Laboratory experiment ({self._experiment_owner}) owns the vision "
+                                   "and comms engines until it has stopped and restored the configuration; cancel "
+                                   "it in the Performance Laboratory instead")
+
+    def acquire_experiment(self, owner: str, precheck=None) -> None:
+        """Phase 5A.1: explicit experiment ownership, held from admission until the runner releases it after the
+        last run's cleanup and configuration restoration. Decided under the operation gate, so it cannot interleave
+        with a standalone or integrated operation. ``precheck`` (runner policy) runs inside the same section."""
+        with self._gated("experiment_acquire"):
+            if self._experiment_owner is not None and self._experiment_owner != owner:
+                raise ExperimentActive(f"experiment ownership is held by {self._experiment_owner}")
+            if precheck is not None:
+                precheck()
+            if self._session is not None:
+                raise IntegrationBusy(f"integrated session is {self._session.state}; Stop it first")
+            self._experiment_owner = owner
+
+    def release_experiment(self, owner: str) -> None:
+        with self._gated("experiment_release"):
+            if self._experiment_owner == owner:
+                self._experiment_owner = None
 
     def configure_and_start(self, vision_patch: dict, config_patch: dict, owner: str) -> "IntegratedSession":
         """Phase 5A: configure the vision engine and the integrated session and start it as ONE gated operation on
-        behalf of an experiment (no standalone or integrated operation can interleave). The experiment then owns
-        the session until it stops it."""
+        behalf of an experiment that holds ownership (``acquire_experiment``)."""
         with self._gated("experiment_start"):
+            if self._experiment_owner is None or owner != self._experiment_owner:
+                raise ExperimentActive("configure_and_start requires the experiment to hold ownership")
             if self._session is not None:
                 raise IntegrationBusy(f"integrated session is {self._session.state}; Stop it first")
-            self._check_owner(None)
             self.engine.update_config(vision_patch)
-            self.update_config(config_patch)
-            s = self.start()
-            self._experiment_owner = owner
-            return s
+            self.update_config(config_patch, owner=owner)
+            return self.start(owner=owner)
 
     def _gated(self, op: str):
         self._hook("before_gate", op)
@@ -345,10 +376,12 @@ class IntegrationCoordinator:
             raise IntegrationBusy(f"another engine operation is in progress ({op}); retry")
         return _Release(self._gate)
 
-    def standalone(self, fn, *args):
+    def standalone(self, fn, *args, owner: Optional[str] = None):
         """Run a STANDALONE state-changing engine operation (API) only if no integrated session owns the engines;
-        the check and the operation are one critical section under the operation gate."""
+        the check and the operation are one critical section under the operation gate. Phase 5A.1: refused while
+        an experiment holds ownership (``owner`` lets the experiment restore the standalone configuration)."""
         with self._gated(getattr(fn, "__name__", "standalone")):
+            self._check_owner(owner)
             if self._session is not None:
                 raise IntegratedSessionActive(
                     f"the integrated session ({self._session.state}) owns the vision and comms engines; use the "
@@ -356,10 +389,11 @@ class IntegrationCoordinator:
             self._hook("standalone_after_check", fn)
             return fn(*args)
 
-    def route_vision_config(self, patch: dict):
+    def route_vision_config(self, patch: dict, owner: Optional[str] = None):
         """/api/config: routed to the integrated session while it owns the engines (grid pinned), otherwise the
         standalone vision engine; decided and executed under the operation gate."""
         with self._gated("vision_config"):
+            self._check_owner(owner)
             if self._session is not None:
                 return self.update_vision(patch)
             self._hook("standalone_after_check", self.engine.update_config)
@@ -385,16 +419,8 @@ class IntegrationCoordinator:
     # ------------------------------------------------------------------ configuration
     def update_config(self, patch: dict, owner: Optional[str] = None) -> IntegrationConfig:
         with self._gated("integrated_config"), self._locked():
-            if self._session is not None:
-                self._check_owner(owner)
-            base = self._requested.model_dump()
-            for k, v in patch.items():
-                if isinstance(v, dict) and isinstance(base.get(k), dict):
-                    base[k] = {**base[k], **v}
-                else:
-                    base[k] = v
-            base["revision"] = self._requested.revision + 1
-            new = IntegrationConfig.model_validate(base)
+            self._check_owner(owner)
+            new = merge_integration_config(self._requested, patch)
             s = self._session
             if s is not None:
                 changed = {k for k in IntegrationConfig.model_fields if k != "revision"
@@ -410,9 +436,9 @@ class IntegrationCoordinator:
         return new
 
     # ------------------------------------------------------------------ lifecycle
-    def start(self) -> IntegratedSession:
+    def start(self, owner: Optional[str] = None) -> IntegratedSession:
         with self._gated("integrated_start"), self._locked():
-            self._check_owner(None)
+            self._check_owner(owner)
             if self._session is not None:
                 raise IntegrationBusy(f"integrated session is {self._session.state}; Stop it first")
             self._claim_engines()
@@ -494,7 +520,6 @@ class IntegrationCoordinator:
         with self._gated("integrated_stop"), self._locked():
             s = self._session
             if s is None:
-                self._experiment_owner = None
                 return
             self._check_owner(owner)
             with s.lock:
@@ -512,8 +537,7 @@ class IntegrationCoordinator:
             if errors:
                 self._publish()
                 raise IntegrationStopIncomplete(s.error)
-            self._session, self._last = None, s
-            self._experiment_owner = None
+            self._session, self._last = None, s  # Phase 5A.1: experiment ownership is NOT released by Stop
         self._publish()
 
     def restart(self) -> IntegratedSession:
@@ -609,6 +633,7 @@ class IntegrationCoordinator:
             self.stop(owner=self._experiment_owner)  # process shutdown overrides experiment ownership
         except Exception as e:
             err = str(e)
+        self._experiment_owner = None
         self._pub_stop.set()
         self._publisher.join(2.0)
         return {"retired": self._session is None, "error": err}

@@ -92,17 +92,18 @@ def test_a_reservoir_exact_below_capacity_approximate_beyond():
 
 # ------------------------------------------------------------------------------------------------ B
 def test_b_collector_records_only_inside_the_window_and_only_its_sessions():
+    # Phase 5A.1: membership by producer timestamp (window [100, 200]), not by delivery order
     col = X.Collector(detailed=True)
-    col.vision_sessions, col.integrated_session = {"v1"}, "i1"
-    ev = {"ev": "completed", "session": "v1", "stage_ms": {"total": 9.0}, "start_ns": 2, "capture_ns": 1, "end_ns": 3}
-    col(ev)  # warm-up (measuring False): excluded
-    col.measuring = True
-    col({**ev, "stage_ms": {"total": 1.0}})
-    col({**ev, "session": "other", "stage_ms": {"total": 50.0}})  # another session: excluded
+    col.vision_sessions, col.integrated_session = ["v1"], "i1"
+    ev = {"ev": "completed", "session": "v1", "stage_ms": {"total": 9.0}, "start_ns": 2, "capture_ns": 1}
+    col({**ev, "end_ns": 50})  # warm-up: excluded
+    col({**ev, "stage_ms": {"total": 1.0}, "end_ns": 150})
+    col({**ev, "session": "other", "stage_ms": {"total": 50.0}, "end_ns": 150})  # another session: excluded
     col({"ev": "classified", "integrated_session": "other", "classify_ms": 7, "export_ms": 1, "total_ms": 8,
-         "categories": {}, "wire_states": {}})
-    col.measuring = False
-    col({**ev, "stage_ms": {"total": 9.0}})  # after mark B: excluded
+         "categories": {}, "wire_states": {}, "t_ns": 150})
+    col({**ev, "stage_ms": {"total": 9.0}, "end_ns": 250})  # after mark B: excluded
+    col.finalize(100, 200)
+    assert col.membership["excluded_before_window"] == 1 and col.membership["excluded_after_window"] == 1
     s = col.res["total"].summary()
     assert s["count"] == 1 and s["mean"] == 1.0
     assert col.res["classify"].summary()["count"] == 0
@@ -134,7 +135,9 @@ def test_c_real_integrated_experiment(lab):
     # experimental receiver: no fabricated receiver window; compensation off: unavailable, not zero
     assert m["stats"]["virtual_receiver"]["count"] == 0 and m["stats"]["virtual_receiver"]["mean"] is None
     assert m["stats"]["motion_compensation"]["mean"] is None
-    assert m["trajectory"] == {"complete": True, "lost_events": 0}
+    tr = m["trajectory"]
+    assert tr["complete"] is True and tr["lost_events"] == tr["lost_session_total"] == 0
+    assert tr["lost_warmup"] == tr["lost_measurement"] == tr["lost_teardown"] == 0
     assert m["resources"]["cpu_from_cpu_times"]["available"]
     assert r["environment"]["measurement_class"] == "desktop_measured" and "CM4" in r["environment"]["note"]
     ids = r["identities"]
@@ -217,7 +220,7 @@ def test_f_experiment_owns_the_integrated_session(lab):
     cl, runner, e, c, ic = lab
     ids = cl.post("/api/experiments/run", headers=HDR,
                   json={"runs": [{"name": "own", "warmup_s": 0.3, "measure_s": 3}]}).json()["queued"]
-    wait(lambda: ic.experiment_owner == ids[0] and ic.session is not None)
+    wait(lambda: runner.owner is not None and ic.experiment_owner == runner.owner and ic.session is not None)
     assert cl.post("/api/integrated/stop", headers=HDR).json()["error"] == "experiment_active"
     assert cl.patch("/api/integrated/config", headers=HDR, json={"send_hz": 5}).json()["error"] == "experiment_active"
     assert cl.post("/api/control/start", headers=HDR).status_code == 409
@@ -257,7 +260,7 @@ def test_g_json_and_csv_exports(lab):
     j = cl.get(f"/api/experiments/{r['id']}/export.json")
     assert j.status_code == 200 and "attachment" in j.headers["content-disposition"]
     body = j.json()
-    for k in ("spec", "resolved", "input", "environment", "policy", "definitions", "limitations", "identities",
+    for k in ("spec", "applied", "requested", "input", "environment", "policy", "definitions", "limitations", "identities",
               "status", "measurement"):
         assert k in body, k
     text = j.text
@@ -324,5 +327,5 @@ def test_e_experiment_settings_do_not_persist_as_the_workstation_configuration(l
     cl.patch("/api/integrated/config", headers=HDR, json={"send_hz": 12})
     (r,) = run_and_wait(cl, runner, [{"name": "restore", "process_width": 160, "send_hz": 25, **FAST}])
     assert r["status"] == "completed" and r["cleanup"]["config_restored"] is True
-    assert r["resolved"]["vision"]["preprocessing"]["process_width"] == 160
+    assert r["applied"]["vision"]["preprocessing"]["process_width"] == 160
     assert e.config.preprocessing.process_width == 288 and ic.config.send_hz == 12
