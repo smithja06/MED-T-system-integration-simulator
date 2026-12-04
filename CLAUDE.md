@@ -16,5 +16,6 @@ Follow `AGENTS.md`. It is the shared guidance for all agents in this repository.
   - the 24-patch receiver is experimental.
 - Phase 4A tactile components live in `backend/medt_sim/tactile/` (see `docs/tactile-components.md`). They reach the comms runtime only through the Phase 4B coordinator, and all presets are examples.
 - Phase 5A performance laboratory lives in `backend/medt_sim/perf/` (`docs/performance-lab.md`). Experiments run on the real integrated session and own it while running. Desktop measurements only, never CM4. Results stay in gitignored `results/`.
+- The proposed ESP32-S3 + 2× PCA9685 + 24 MOSFET ERM architecture is recorded in `docs/hardware-profiles.md` §4.3. It is documentation only: not simulated, not final. Phase 5B (container resource profiles) is the next major phase.
 - Phase 4B integration lives in `backend/medt_sim/integration.py` (ADR-0014, `docs/integrated-runtime.md`). Motors are driven only by receiver-applied commands; standalone control is refused while an integrated session owns the engines.
 - Start with the latest handoff (currently `docs/phase-05a-handoff.md`, then `docs/phase-04b1-handoff.md` and `docs/phase-04b-handoff.md`, then `docs/phase-04a-handoff.md` and `docs/phase-03.4-handoff.md`, then the 3.3, 3.2, 3.1 and 3.0 handoffs), then `docs/setup.md`. Known debt: `docs/technical-debt.md`.

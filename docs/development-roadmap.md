@@ -134,6 +134,29 @@ RT-01A, PUB-01 and PERF-01A closed with deterministic tests, plus RT-01B, CV-03,
 - **Acceptance:** on `IMG_4228.MOV`, the UI shows raw versus residual side by side with per-stage timing and a compensation success rate.
 - **Risks:** R-07 (homography cost), R-10.
 
+### Phase 5B (next major phase)
+
+Container resource profiles (`desktop_constrained`), as planned. Phase 5B remains the next major development phase after Phase 5A acceptance.
+
+### Hardware architecture update (2026-12-04, proposed, recorded only)
+
+- **Proposal.** The hardware team proposes an ESP32-S3 driving 24 individual MOSFET ERM modules through 2× PCA9685 (I2C 0x40/0x41, 8 channels unused). The prototype is one PCA9685 with a 2×2 array. See `hardware-profiles.md` §4.3.
+- **Not a finalized electrical design.** No code changes were made. Phases 3, 4A and 4B are not reopened, and the canonical patch ordering, V1 protocol, integrated runtime and ERM model are unchanged.
+- **Future hardware-aware simulation** (candidate work after Phase 5B, before or as part of Phase 8; **not scheduled, not implemented**):
+  - PCA9685 channel mapping;
+  - 12-bit PWM quantization;
+  - configurable carrier frequency, kept separate from vibration pattern timing;
+  - I2C register updates and latency;
+  - controller failure and output-enable behaviour;
+  - optional power-demand estimation, only after actual motor current measurements.
+- **Unconfirmed:**
+  - physical pins;
+  - motor specification;
+  - MOSFET input compatibility;
+  - flyback protection;
+  - PWM frequency;
+  - power supply.
+
 ## Phase 6: Integrated demonstration and validation
 
 - **Tasks:**
@@ -161,7 +184,7 @@ RT-01A, PUB-01 and PERF-01A closed with deterministic tests, plus RT-01B, CV-03,
 
 ## Phase 8: Hardware in the loop
 
-- **Dependencies:** DFR1154 transport (Q-05), ESP32-S3 board config (Q-04), ERM driver topology (Q-06), CM4 availability.
+- **Dependencies:** DFR1154 transport (Q-05), ESP32-S3 board config (Q-04), ERM driver topology (Q-06; proposed 2026-12-04 as per-motor MOSFET on 2× PCA9685, not final), CM4 availability.
 - **Tasks:**
   - a PySerial transport to a physical ESP32 running V1 firmware;
   - a physical camera source;

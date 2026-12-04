@@ -106,3 +106,13 @@ No overhead is distinguishable; CPU run-to-run variation (88–133 % for equival
 - TD-07 and TD-08 are updated (now measurable / not needed).
 - TD-13 is still open: experiments cap truncation probability at 0.2.
 - TD-06 (timing-sensitive vision tests) is unchanged.
+
+## 8. Post-report note: hardware architecture update (2026-12-04)
+
+The hardware team's proposed ESP32-S3 + 2× PCA9685 + 24 MOSFET ERM output architecture is recorded in:
+- `hardware-profiles.md` §4.3;
+- the roadmap (Phase 5B stays next; hardware-aware simulation is a future candidate);
+- the risk register (R-16 to R-19);
+- `simulation-limitations.md` §3.
+
+This is documentation only: no code, contracts or accepted behaviour changed, and PCA9685 simulation is not implemented. The Phase 5A acceptance process continues unchanged.

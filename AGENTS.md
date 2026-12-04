@@ -81,6 +81,7 @@ This guidance applies to every coding agent (Claude Code, Codex, others) working
   - every figure is a desktop measurement, never CM4. Results live in gitignored `results/` and are never committed; exports contain no frames, video content, tokens or user paths;
   - no truncation probability above 0.2 in experiments until TD-13 is fixed;
   - observation routes (`/api/perf/live`, `/api/experiments` GETs) never take the operation gate.
+- Proposed hardware (2026-12-04, `hardware-profiles.md` §4.3): ESP32-S3 + 2× PCA9685 (0x40/0x41) + 24 MOSFET ERM modules. It is a proposal, not a final electrical design. Do not implement PCA9685 simulation until it is scheduled; never invent pins, motor currents, PWM frequency or supply values; keep any future channel map separate from the canonical patch ordering, and keep PWM carrier separate from vibration pattern timing.
 - `None`/`null` means unavailable. Never substitute 0.
 - Contracts: `backend/medt_sim/contracts.py` is authoritative. After changing it, run `python scripts/export_schemas.py` and `cd frontend && npm run gen:types`. Never hand-edit `generated.ts`.
 - Runtime (ADR-0011): every Start, Restart and source switch is a new `Session` that owns its source, workers, slot, pipeline and accounting. Lifecycle operations take `Engine._lifecycle`. Workers must never take it and must only touch their own `Session`. Discontinuities use continuity generations, never one-frame markers. Nothing may block the asyncio loop: wrap engine calls in `asyncio.to_thread`.

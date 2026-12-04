@@ -18,7 +18,7 @@ Status: **Phase 2 (implemented)**, revised by the Phase 1.1 amendments of 2026-1
 | Compensation | Uncompensated DIS is the baseline. The production ORB + homography method is an optional experimental mode with explicit status. | §3.3 |
 | Classification | Not implemented in Phase 2. The contract stays extensible: nine-state, configurable levels and patterns, explicit off, weighting. | `system-contracts.md` §5 |
 | Instrumentation | Real measurements from Phase 2 onwards. The CM4 profile labels only and never estimates. | §5.1 |
-| Hardware | CM4 1 GB, ESP32-S3-WROOM-1, DFR1154, 5 V ERM. Windows native; Docker is optional and not required. | `hardware-profiles.md` |
+| Hardware | CM4 1 GB, ESP32-S3-WROOM-1, DFR1154, 5 V ERM. Windows native; Docker is optional and not required. Proposed (2026-12-04, not final): 24 per-motor MOSFET ERM modules on 2× PCA9685 (I2C 0x40/0x41); not simulated. | `hardware-profiles.md` §4.3 |
 
 ## 1. Pipeline: upstream versus simulator
 

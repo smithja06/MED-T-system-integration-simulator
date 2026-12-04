@@ -30,3 +30,14 @@ Likelihood (L) and impact (I) are rated H / M / L.
 | R-19 | Browser protections rely on standard Origin / `Sec-Fetch-*` behaviour; only Chromium was tested. | L | M | Token on all state changes regardless of Origin; Firefox and Safari tests in Phase 7. | Open |
 | R-20 | Desktop timings vary with host load. In-engine Phase 2.1 timings were about 35-40 % above the Phase 2 figures while OneDrive sync used 15-18 % CPU, but an interleaved A/B showed no baseline pipeline regression, so the load is the suspected (not proven) cause. | M | L | Record host load with benchmarks; use interleaved A/B for regressions; consider a checkout outside OneDrive. | Open |
 | R-01 | Combined pipeline still pending | | | `CombinedStrategy` contract hardened (EXT-01). | Blocked on Q-11 |
+
+## Hardware architecture update (2026-12-04)
+
+The proposed PCA9685 architecture is recorded in `hardware-profiles.md` §4.3. It is not final.
+
+| ID | Risk | L | I | Mitigation | Owner |
+|---|---|---|---|---|---|
+| R-16 | **Motor supply undersized.** 24 ERM motors starting together may exceed the regulated motor supply; start current is not characterised. | M | H | Measure motor running and start current before sizing the supply. Simulator power estimates only after those measurements exist. | Hardware |
+| R-17 | **MOSFET module input incompatibility or polarity mismatch** with PCA9685 outputs (level, drive, active-low convention), or missing flyback protection. | M | H | Confirm the module input specification and flyback on the 2×2 prototype. Keep output polarity a profile parameter, not logic. | Hardware |
+| R-18 | **One carrier frequency per PCA9685.** All 16 channels on a device share the prescaler, so the carrier cannot be tuned per motor. A poorly chosen carrier may be audible or reduce ERM response. | M | M | Choose the carrier on the prototype. Keep carrier and vibration pattern timing separate in any future simulation. | Hardware |
+| R-19 | **I2C bus or controller failure** (NACK, reset, brown-out) leaves channels holding, off or undefined; one failed device affects 16 channels. Relates to R-13. | M | H | Define a fault reaction (OE assert, staleness timeout) in firmware. Future simulation shows controller failure explicitly, never as a silent off. | Firmware |

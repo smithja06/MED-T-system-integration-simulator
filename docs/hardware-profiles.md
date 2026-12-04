@@ -72,12 +72,71 @@ Previous target: Raspberry Pi Zero 2 W `[brief]`. Deprecated and not profiled.
 |---|---|
 | Motor | advertised 5 V mini DC ERM module, 9 000 RPM, MOS driver `[brief]`. Part number `[unk]`. |
 | Channel count | 24, matching the 6×4 camera grid `[brief]`. **The physical array geometry is `[unk]`.** |
-| Driver topology | `[unk]`. One MOSFET per motor with direct GPIO or LEDC PWM? 2× PCA9685 (16 channels each)? Multiplexed? |
+| Driver topology | `[unk]`. One MOSFET per motor with direct GPIO or LEDC PWM? 2× PCA9685 (16 channels each)? Multiplexed? **Update 2026-12-04:** the hardware team proposes per-motor MOSFET modules on 2× PCA9685; see §4.3 (proposed, not final). |
 | PWM frequency | `[unk]`, default 1 kHz `[prov]` (from the LED profile) |
 | Start-up duty `d_start` | 0.25 `[prov]` |
 | Spin-up τ / spin-down τ | 40 ms / 80 ms `[prov]` |
 | Supply / current limit | `[unk]` (24 × ERM start current can exceed a USB supply) |
 | Patch → motor map | identity `p → p` `[prov]` until the array layout is confirmed |
+
+### 4.3 `erm_24_pca9685_proposed` (proposed hardware architecture, recorded 2026-12-04)
+
+> **Status: proposed by the hardware team. Not a finalized electrical design and not simulated.** No simulator behaviour depends on this section. The accepted pipeline, canonical patch ordering, V1 protocol, integrated runtime and ERM model are unchanged.
+
+**Proposed chain** `[brief]`:
+
+```text
+camera -> CM4 1 GB (vision + classification) -> V1 over UART -> ESP32-S3 (receives classified states)
+       -> I2C bus -> PCA9685 @ 0x40 (16 ch) + PCA9685 @ 0x41 (16 ch)
+       -> 24 individual MOSFET ERM motor modules (canonical 6x4 array)
+motor power: separate regulated supply, common ground with the logic
+```
+
+| Field | Value |
+|---|---|
+| Prototype | One PCA9685 driving a 2×2 motor array `[brief]` |
+| Intended final output | Canonical 6×4 array, 24 independently controlled motors `[brief]` |
+| Processing host | Raspberry Pi CM4 1 GB, vision and classification `[brief]` |
+| Tactile controller | ESP32-S3, receives classified states `[brief]`. No firmware for this architecture exists yet. The native legacy sketch (§4.1) remains the only production firmware in the simulator. |
+| PWM controllers | 2× PCA9685 (16 channels each) on one shared I2C bus, proposed addresses **0x40** and **0x41** `[brief]`. 32 channels: 24 used, **8 unused** `[brief]`. |
+| Driver topology | One MOSFET module per motor, driven directly by one PCA9685 channel `[brief]`. No row/column multiplexing, unlike the LED profile (§4.1). |
+| Channel allocation | Patch → controller/channel assignment `[unk]`. Which 8 channels stay unused (all on one controller or split across both) `[unk]`. A mapping must preserve the canonical row-major `patch_id` (ADR-0008); physical routing is a separate table. |
+| Physical pin assignments | ESP32-S3 SDA/SCL, PCA9685 OE wiring `[unk]` |
+| Motor specification | Exact part, rated voltage/current, start current `[unk]`. Previously: advertised 5 V, 9 000 RPM `[brief]`. |
+| MOSFET input compatibility | Whether the module's gate input accepts the PCA9685 output level and drive, and the output polarity (the LED profile drives active-low) `[unk]` |
+| Flyback protection | `[unk]` |
+| PWM carrier frequency | `[unk]` |
+| Power supply | Regulated motor supply, rating `[unk]`. 24 simultaneous start currents are not yet characterised. |
+
+**PCA9685 properties relevant to simulation** (`[doc]`, NXP PCA9685 datasheet; check against the actual modules):
+
+- 16 channels; **12-bit** on/off counters (4096 steps). Duty resolution is 1/4096 ≈ 0.024 %.
+- **One prescaler per device:** all 16 channels share one carrier frequency, roughly 24 Hz–1526 Hz with the internal 25 MHz oscillator.
+- Address set by pins A0–A5 (0x40–0x7F range, minus reserved addresses).
+- Channel registers are written over I2C (4 bytes per channel). Auto-increment allows multi-channel bursts, and an ALL_LED register exists.
+- Active-low **OE** pin disables all outputs of a device. Output-change timing (on ACK or on STOP) is configurable.
+- Totem-pole or open-drain output, configurable; output polarity can be inverted.
+
+**Implications for future hardware-aware simulation (not implemented; not scheduled before Phase 5B):**
+
+| Topic | What it would add | Relation to today's model |
+|---|---|---|
+| Channel mapping | `patch_id → (controller address, channel)` table with unused channels, validated as a bijection onto the 24 used channels | Today: identity patch → motor (§4.2). Canonical ordering stays the reference. |
+| 12-bit quantization | Commanded duty → `round(duty·4096)` counts and back | Today the ERM model uses continuous duty. The quantization error (≤ 1/8192) is far below any perceptual mapping step, but should be explicit. |
+| Carrier frequency | Configurable per controller (shared by its 16 channels) | Distinct from **vibration pattern timing** (pulse on/off, expiry in ms). The ERM model treats PWM duty as an averaged drive. The carrier is not a pattern and must not be modeled as one. |
+| I2C updates and latency | Register writes per command (24 channels across two devices), bus speed (100/400 kHz), burst vs per-channel writes, update latency added to motor application time | Today: motor application at receiver-applied virtual time, no bus cost. The Phase 3 HAL already has an optional I2C transaction cost for the LED sketch (`architecture.md` §4). |
+| Controller failure, OE | One controller NACKs or resets → its channels hold, stop or go undefined; OE asserted → all outputs off | Must be shown explicitly, never as a silent off (the "missing command is never an implied off" rule). |
+| Power demand | Estimated supply current from duty × measured motor current | **Only after actual motor current measurements exist.** No invented currents. |
+
+**Open questions** (status of Q-06, Phase 1): driver topology is now *proposed* (per-motor MOSFET, 2× PCA9685). Still open:
+- array geometry;
+- channel allocation;
+- pins;
+- motor specification;
+- MOSFET input compatibility;
+- flyback;
+- PWM frequency;
+- supply.
 
 ## 5. Constraints for CM4 realism (simulator settings, not emulation)
 

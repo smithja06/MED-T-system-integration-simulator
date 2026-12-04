@@ -39,6 +39,8 @@ This document is meant for every subteam using the simulator. It states what the
 - `psutil` CPU % on Windows is process-wide and sampled at 1 Hz. It is coarse.
 - A video in `realtime` mode is paced by its own FPS, so drops depend on host speed. Use `every_frame` mode for comparable experiment results.
 
+- **PCA9685 output stage not simulated.** The proposed hardware architecture (`hardware-profiles.md` §4.3) is recorded only. The ERM model uses continuous duty with no 12-bit quantization, PWM carrier, I2C latency, controller failure or power model. Motor timing is the receiver-applied virtual time.
+
 ## 4. What a passing simulator run means
 
 A passing run means the configured pipeline, codec and firmware logic are **mutually consistent**, and behave as specified under the configured virtual conditions.
