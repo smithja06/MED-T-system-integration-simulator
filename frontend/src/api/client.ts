@@ -111,7 +111,7 @@ export const api = {
   perfLive: () => request<PerfLive>("GET", "/api/perf/live"),
   experiments: () => request<ExperimentsStatus>("GET", "/api/experiments"),
   runExperiments: (runs: Partial<ExperimentSpec>[]) => request<ExperimentsStatus & { queued: string[] }>("POST", "/api/experiments/run", { runs }),
-  cancelExperiments: () => request<{ cancelled_active: string | null; removed_from_queue: string[] }>("POST", "/api/experiments/cancel"),
+  cancelExperiments: () => request<{ cancelled_active: string | null; removed_from_queue: string[]; not_cancelled?: { id: string; reason: string } }>("POST", "/api/experiments/cancel"),
   deleteExperiment: (id: string) => request<{ deleted: boolean }>("DELETE", `/api/experiments/${encodeURIComponent(id)}`),
   compareExperiments: (ids: string[]) => request<Comparison>("GET", `/api/experiments/compare?ids=${ids.map(encodeURIComponent).join(",")}`),
 };

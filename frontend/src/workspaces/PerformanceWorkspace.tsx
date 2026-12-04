@@ -286,7 +286,7 @@ function Progress({ st, onCancel }: { st: ExperimentsStatus; onCancel: () => voi
   if (!a && !st.queue.length) return <p className="muted" data-testid="exp-idle">No experiment running.</p>;
   const total = a ? a.warmup_s + a.measure_s : 1;
   const done = !a ? 0 : a.phase === "warmup" ? Math.min(a.phase_elapsed_s, a.warmup_s)
-    : a.phase === "measuring" ? a.warmup_s + a.measured_s : a.phase === "stopping" || a.phase === "restoring" ? total : 0;
+    : a.phase === "measuring" ? a.warmup_s + a.measured_s : a.phase === "stopping" || a.phase === "restoring" || a.phase === "committed" ? total : 0;
   return (
     <div data-testid="exp-progress">
       {a && <>

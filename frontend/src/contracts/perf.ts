@@ -53,7 +53,7 @@ export interface ExperimentSpec {
 }
 
 export interface ActiveExperiment {
-  id: string; name: string; phase: "preparing" | "warmup" | "measuring" | "stopping" | "restoring"; phase_elapsed_s: number;
+  id: string; name: string; phase: "preparing" | "warmup" | "measuring" | "stopping" | "restoring" | "committed"; phase_elapsed_s: number;
   warmup_s: number; measure_s: number; measured_s: number; frames_measured: number; batch: string;
 }
 
