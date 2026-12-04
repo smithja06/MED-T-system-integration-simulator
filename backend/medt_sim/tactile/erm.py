@@ -49,29 +49,96 @@ Phase 4A.3:
   * ``trace`` validates the entire finite timestamp sequence and its total work budget first, then runs as ONE
     transaction: a failure at any step restores every channel.
   * ``segments`` counts COMMITTED analytic segments; it is part of the transactional state and is restored with it.
+
+Phase 4A.4 (entry-point integrity):
+  * motor parameters are admitted only through ``_admit_params``: every constructor (ErmChannel, ErmArray) re-validates
+    the parameters as an exact ErmParams (an instance built with ``model_construct`` is never trusted) and keeps its
+    own frozen, validated copy, so neither the caller's object nor a shared configuration can change a motor later.
+  * every direct command (``ErmChannel.command``/``apply``, ``ErmArray.apply``/``apply_wire_states``/``apply_result``)
+    goes through ONE admission function, ``_admit_drive``: the off flag is a bool, the duty a finite real in 0..1, and
+    the pattern is re-validated as an exact PatternSpec (a constructed zero-period pulse is refused).
+  * standalone channel operations are transactions too: ``advance_to`` and ``command`` restore the complete channel
+    state (time, speed, drive, off, pattern, phase, expiry, committed segments) if anything fails. ErmArray runs the
+    channels' PRIVATE execution paths (``_advance``/``_command``) inside its own single array-wide transaction, after
+    its own complete preflight; no public bypass skips validation.
+  * every successful operation leaves finite modeled state: a non-finite intermediate is an error (rolled back), never
+    clamped into an apparently valid value.
 """
 from __future__ import annotations
 
 import math
 import numbers
+from collections.abc import Mapping
 from typing import Optional, Sequence
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from .contracts import ExperimentalMapping, PatternSpec, TactileCommand, WireCommand, _M, check_layout
 
 CONTINUOUS = PatternSpec(kind="continuous")
+MAX_TIME_US = 2**63 - 1  # virtual time is a non-negative int64 (future runtime / trace interchange)
 
 
 class ErmParams(_M):
+    """Supported domains (Phase 4A.4): omega_max_rpm a finite real > 0 (any finite float: every derived quantity is
+    bounded by it, so no upper limit is needed for finite results); tau_up_s / tau_down_s finite reals in (0, 60];
+    command_timeout_us None or an integer in 1..2^63-1. Booleans, strings and other types are refused, never coerced.
+    Every field has a default (no field is required)."""
     omega_max_rpm: float = Field(9000.0, gt=0, description="Illustrative nominal speed at duty 1 (5 V, 9000 rpm class)")
     tau_up_s: float = Field(0.05, gt=0, le=60, description="Illustrative spin-up time constant (s); not measured")
     tau_down_s: float = Field(0.10, gt=0, le=60, description="Illustrative spin-down time constant (s); not measured")
-    command_timeout_us: Optional[int] = Field(None, ge=1, description="Experimental: drive stops this long after the "
-                                              "last command (standalone model option only)")
+    command_timeout_us: Optional[int] = Field(None, ge=1, le=MAX_TIME_US,
+                                              description="Experimental: drive stops this long after the last command "
+                                              "(standalone model option only)")
+
+    @field_validator("omega_max_rpm", "tau_up_s", "tau_down_s", mode="before")
+    @classmethod
+    def _real(cls, v):
+        if isinstance(v, bool) or not isinstance(v, numbers.Real):
+            raise ValueError(f"must be a real number, got {type(v).__name__}")
+        return v
+
+    @field_validator("command_timeout_us", mode="before")
+    @classmethod
+    def _integer(cls, v):
+        if v is not None and (isinstance(v, bool) or not isinstance(v, numbers.Integral)):
+            raise ValueError(f"must be an integer number of microseconds or None, got {type(v).__name__}")
+        return v
 
 
-MAX_TIME_US = 2**63 - 1  # virtual time is a non-negative int64 (future runtime / trace interchange)
+def _admit_params(params) -> ErmParams:
+    """THE motor-parameter admission boundary: a fresh, fully validated, exact ErmParams (frozen, owned by the caller).
+    An ErmParams instance is never trusted as-is (it may come from ``model_construct``); a mapping is validated."""
+    if isinstance(params, ErmParams):
+        data = dict(vars(params))  # the raw field values, exactly as stored (no serializer coercion)
+    elif isinstance(params, Mapping):
+        data = dict(params)
+    else:
+        raise TypeError(f"motor parameters must be ErmParams (or a mapping of its fields), got {type(params).__name__}")
+    return ErmParams.model_validate(data)
+
+
+def _admit_pattern(pattern) -> PatternSpec:
+    if not isinstance(pattern, PatternSpec):
+        raise TypeError("pattern must be an explicit PatternSpec (no implicit continuous drive)")
+    return PatternSpec.model_validate(dict(vars(pattern)))  # a constructed instance is re-validated, never trusted
+
+
+def _admit_drive(duty, pattern, off) -> tuple[bool, float, Optional[PatternSpec]]:
+    """THE command admission function shared by standalone channels and arrays: (off, duty, pattern), fully
+    validated, or an exception before anything is mutated."""
+    if not isinstance(off, bool):
+        raise TypeError(f"off must be a bool, got {type(off).__name__}")
+    if isinstance(duty, bool) or not isinstance(duty, numbers.Real):
+        raise ValueError("duty must be a finite value in 0..1")
+    try:
+        d = float(duty)
+    except (OverflowError, ValueError, TypeError):
+        raise ValueError("duty must be a finite value in 0..1") from None
+    if not (math.isfinite(d) and 0.0 <= d <= 1.0):
+        raise ValueError("duty must be a finite value in 0..1")
+    spec = _admit_pattern(pattern)
+    return (True, 0.0, None) if off else (False, d, spec)
 
 
 def _time(t_us) -> int:
@@ -95,9 +162,15 @@ def _cap(max_segments) -> Optional[int]:
 
 def segments_bound(pattern: PatternSpec, dt_us: int) -> int:
     """Upper bound on the analytic segments needed to advance a channel by dt_us >= 0 (pulse: 2 edges per period,
-    plus partial periods and a possible expiry boundary)."""
+    plus partial periods and a possible expiry boundary). Public: the pattern and dt are validated (Phase 4A.4)."""
+    if isinstance(dt_us, bool) or not isinstance(dt_us, numbers.Integral):
+        raise TypeError(f"dt_us must be an integer, got {dt_us!r}")
     if dt_us < 0:
         raise ValueError("work bounds are defined only for non-negative advances")
+    return _segments_bound(_admit_pattern(pattern), int(dt_us))
+
+
+def _segments_bound(pattern: PatternSpec, dt_us: int) -> int:  # admitted pattern, dt_us >= 0
     if pattern.kind != "pulse":
         return 2
     period = (pattern.on_ms + pattern.off_ms) * 1000
@@ -109,14 +182,25 @@ def _plan_command(cmd) -> tuple[bool, float, Optional[PatternSpec]]:
     (off, duty, pattern_spec). Raises before anything is mutated."""
     if cmd is None:
         return True, 0.0, None
-    if not isinstance(cmd, (TactileCommand, WireCommand)):
+    cls = TactileCommand if isinstance(cmd, TactileCommand) else WireCommand if isinstance(cmd, WireCommand) else None
+    if cls is None:
         raise TypeError(f"commands must be TactileCommand, WireCommand or None, got {type(cmd).__name__}")
-    cmd = type(cmd).model_validate(cmd.model_dump())
+    cmd = cls.model_validate(dict(vars(cmd)))  # exact class; nested instances re-validated (revalidate_instances)
     if cmd.off:
         return True, 0.0, None
     if not isinstance(cmd.pattern_spec, PatternSpec):
         raise TypeError("an active command needs an explicit PatternSpec")
-    return False, cmd.duty, cmd.pattern_spec
+    return _admit_drive(cmd.duty, cmd.pattern_spec, False)  # the same admission as a standalone channel command
+
+
+def _sequence_len(seq) -> int:
+    """len() for a list/tuple/range; for a range computed arithmetically, because len() raises OverflowError when the
+    length does not fit in a C ssize_t (e.g. range(0, 2**70))."""
+    if isinstance(seq, range):
+        start, stop, step = seq.start, seq.stop, seq.step
+        n = (stop - start + step - (1 if step > 0 else -1)) // step
+        return max(0, n)
+    return len(seq)
 
 
 class ErmChannel:
@@ -124,7 +208,7 @@ class ErmChannel:
     _STATE = ("t_us", "omega_rpm", "duty", "off", "pattern", "pattern_t0_us", "command_t_us", "segments")
 
     def __init__(self, params: ErmParams, t_us: int = 0):
-        self.p = params
+        self._p = _admit_params(params)  # validated, frozen and owned: no caller object can change it later
         self.t_us = _time(t_us)
         self.omega_rpm = 0.0
         self.duty = 0.0
@@ -134,6 +218,13 @@ class ErmChannel:
         self.command_t_us: Optional[int] = None
         self.segments = 0  # COMMITTED analytic segments (diagnostic; transactional: restored on rollback)
 
+    @property
+    def p(self) -> ErmParams:
+        """The channel's validated parameters (read-only; frozen)."""
+        return self._p
+
+    params = p
+
     def _snapshot(self) -> tuple:
         return tuple(getattr(self, k) for k in self._STATE)
 
@@ -141,11 +232,20 @@ class ErmChannel:
         for k, v in zip(self._STATE, snap):
             setattr(self, k, v)
 
+    def _transaction(self, fn) -> None:
+        """Phase 4A.4: a standalone public operation is all-or-nothing, exactly like an ErmArray operation."""
+        snap = self._snapshot()
+        try:
+            fn()
+        except BaseException:
+            self._restore(snap)
+            raise
+
     def work_bound(self, t_us: int) -> int:
         t_us = _time(t_us)
         if t_us < self.t_us:
             raise ValueError(f"time must not decrease ({t_us} < {self.t_us} us)")
-        return 1 if self.off else segments_bound(self.pattern, t_us - self.t_us)
+        return 1 if self.off else _segments_bound(self.pattern, t_us - self.t_us)
 
     # ---------------------------------------------------------------- commands
     def active(self, t_us: int) -> bool:
@@ -153,22 +253,24 @@ class ErmChannel:
 
     def command(self, t_us: int, duty: float, pattern: PatternSpec = CONTINUOUS, off: bool = False) -> None:
         """Apply a command at an explicit event time (the motor is first advanced exactly to that time).
-        See the module docstring for refresh / re-arm / off semantics. Everything is validated before any change."""
+        See the module docstring for refresh / re-arm / off semantics. Everything is validated before any change, and
+        the command is one transaction (a failure during the command-time advance restores the channel)."""
         t_us = _time(t_us)
-        if isinstance(duty, bool) or not (isinstance(duty, (int, float)) and math.isfinite(duty) and 0.0 <= duty <= 1.0):
-            raise ValueError("duty must be a finite value in 0..1")
-        if not isinstance(pattern, PatternSpec):
-            raise TypeError("pattern must be an explicit, validated PatternSpec (no implicit continuous drive)")
+        off, duty, pattern = _admit_drive(duty, pattern, off)
         if t_us < self.t_us:
             raise ValueError(f"time must not decrease ({t_us} < {self.t_us} us)")
-        self.advance_to(t_us)
+        self._transaction(lambda: self._command(t_us, off, duty, pattern))
+
+    def _command(self, t_us: int, off: bool, duty: float, pattern: Optional[PatternSpec]) -> None:
+        """PRIVATE execution path: arguments already admitted, t_us >= self.t_us; the caller owns the transaction."""
+        self._advance(t_us)
         if off:
             self.off, self.duty = True, 0.0
             self.command_t_us = self.t_us
             return
         if not self.active(self.t_us) or pattern != self.pattern:
             self.pattern_t0_us = self.t_us  # new activation (after off / expiry) or a changed pattern: new cycle
-        self.off, self.duty, self.pattern = False, float(duty), pattern
+        self.off, self.duty, self.pattern = False, duty, pattern
         self.command_t_us = self.t_us  # refresh extends expiry; an unchanged active pattern keeps its phase
 
     def apply(self, t_us: int, cmd) -> None:
@@ -216,6 +318,10 @@ class ErmChannel:
         bound = self.work_bound(t_us)  # also rejects a decreasing time
         if cap is not None and bound > cap:
             raise ValueError(f"advance of {t_us - self.t_us} us needs up to {bound} pattern segments (> max_segments {cap})")
+        self._transaction(lambda: self._advance(t_us))
+
+    def _advance(self, t_us: int) -> None:
+        """PRIVATE execution path: t_us already validated (>= self.t_us); the caller owns the transaction."""
         while self.t_us < t_us:
             nb = self._next_boundary(self.t_us)
             end = t_us if nb is None else min(t_us, nb)
@@ -227,8 +333,10 @@ class ErmChannel:
         if dt_us <= 0 or w0 == target:
             return
         tau = self.p.tau_up_s if target > w0 else self.p.tau_down_s
-        self.segments += 1
         w = target + (w0 - target) * math.exp(-(dt_us / 1e6) / tau)
+        if not (math.isfinite(w) and math.isfinite(target)):  # never clamp a non-finite value into a "valid" one
+            raise FloatingPointError(f"non-finite modeled speed (target {target}, result {w})")
+        self.segments += 1
         lo, hi = (w0, target) if target > w0 else (target, w0)
         self.omega_rpm = min(max(w, lo), hi)  # monotonic toward target: never overshoots, never negative
 
@@ -245,6 +353,7 @@ class ErmArray:
     def __init__(self, n: int, params: ErmParams, t_us: int = 0):
         if isinstance(n, bool) or not isinstance(n, int) or n <= 0:
             raise ValueError("need a positive integer number of channels")
+        params = _admit_params(params)  # validated once before any channel exists; each channel keeps it (frozen)
         self.channels = [ErmChannel(params, t_us) for _ in range(n)]
 
     @property
@@ -284,7 +393,7 @@ class ErmArray:
 
         def run():
             for c in self.channels:
-                c.advance_to(t_us)
+                c._advance(t_us)  # private path: validated above; this array transaction covers every channel
         self._atomic(run)
 
     def apply(self, t_us: int, commands: Sequence, max_segments: Optional[int] = None) -> None:
@@ -296,10 +405,7 @@ class ErmArray:
 
         def run():
             for c, (off, duty, spec) in zip(self.channels, plan):
-                if off:
-                    c.command(t_us, 0.0, off=True)
-                else:
-                    c.command(t_us, duty, spec)
+                c._command(t_us, off, duty, spec)  # admitted by _plan_command; time checked by _check
         self._atomic(run)
 
     def apply_wire_states(self, t_us: int, states: Sequence[int], mapping: ExperimentalMapping,
@@ -338,8 +444,9 @@ class ErmArray:
         transaction: any failure restores every channel and returns nothing."""
         if not isinstance(times_us, (list, tuple, range)):
             raise TypeError("trace takes a finite list, tuple or range of integer times")
-        if len(times_us) > self.MAX_TRACE_POINTS:
-            raise ValueError(f"trace of {len(times_us)} points exceeds MAX_TRACE_POINTS ({self.MAX_TRACE_POINTS})")
+        n = _sequence_len(times_us)  # exact even when len() itself would overflow (huge range); nothing materialised
+        if n > self.MAX_TRACE_POINTS:
+            raise ValueError(f"trace of {n} points exceeds MAX_TRACE_POINTS ({self.MAX_TRACE_POINTS})")
         times = [_time(t) for t in times_us]
         cap = _cap(max_segments)
         if not times:
@@ -349,7 +456,7 @@ class ErmArray:
         total = self.work_bound(times[0])  # also rejects a first time earlier than any channel
         for c in self.channels:  # pattern/off do not change during a trace: per-step bounds are exact to compute
             for a, b in zip(times, times[1:]):
-                total += 1 if c.off else segments_bound(c.pattern, b - a)
+                total += 1 if c.off else _segments_bound(c.pattern, b - a)
         if cap is not None and total > cap:
             raise ValueError(f"trace needs up to {total} pattern segments in total (> max_segments {cap})")
         out: list[list[dict]] = []
@@ -357,7 +464,7 @@ class ErmArray:
         def run():
             for t in times:
                 for c in self.channels:
-                    c.advance_to(t)
+                    c._advance(t)  # private path: the whole sequence was validated above
                 out.append(self.snapshot())
         self._atomic(run)
         return out

@@ -23,10 +23,11 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import numbers
 from collections.abc import Mapping
 from typing import Annotated, Any, ClassVar, Iterator, Literal, Optional
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, PlainSerializer, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, PlainSerializer, field_validator, model_validator
 
 from ..comms import v1
 
@@ -232,6 +233,15 @@ class PatternSpec(_M):
     on_ms: int = Field(0, ge=0, le=60_000)
     off_ms: int = Field(0, ge=0, le=60_000)
 
+    @field_validator("on_ms", "off_ms", mode="before")
+    @classmethod
+    def _whole_ms(cls, v):
+        """Phase 4A.4: timing is an integer; booleans, strings and floats are refused (never coerced: True is
+        not 1 ms, "60" and 60.0 are not timing values)."""
+        if isinstance(v, bool) or not isinstance(v, numbers.Integral):
+            raise ValueError(f"pattern timing must be an integer number of milliseconds, got {type(v).__name__}")
+        return v
+
     @model_validator(mode="after")
     def _check(self):
         if self.kind == "pulse" and (self.on_ms <= 0 or self.off_ms <= 0):
@@ -239,6 +249,14 @@ class PatternSpec(_M):
         if self.kind == "continuous" and (self.on_ms or self.off_ms):
             raise ValueError("continuous takes no on_ms/off_ms")
         return self
+
+
+def _real_duty(v):
+    """Phase 4A.4: a command's duty is a real number (int/float); booleans, strings and Decimals are refused, never
+    coerced, exactly as ErmChannel.command refuses them (one admission rule for every motor-command entry point)."""
+    if isinstance(v, bool) or not isinstance(v, numbers.Real):
+        raise ValueError(f"duty must be a real number, got {type(v).__name__}")
+    return v
 
 
 class MappingEntry(_M):
@@ -257,6 +275,11 @@ class WireCommand(_M):
     duty: float = Field(ge=0.0, le=1.0)
     pattern_spec: Optional[PatternSpec]
     categories: tuple[str, ...] = Field(description="All categories (aliases) that export this state")
+
+    @field_validator("duty", mode="before")
+    @classmethod
+    def _duty(cls, v):
+        return _real_duty(v)
 
     @model_validator(mode="after")
     def _check(self):
@@ -364,6 +387,11 @@ class TactileCommand(_M):
     duty: float = Field(ge=0.0, le=1.0, description="Commanded normalised drive (PWM fraction); 0 when off")
     pattern: Optional[str] = Field(None, min_length=1)
     pattern_spec: Optional[PatternSpec]
+
+    @field_validator("duty", mode="before")
+    @classmethod
+    def _duty(cls, v):
+        return _real_duty(v)
 
     @model_validator(mode="after")
     def _check(self):
@@ -510,11 +538,11 @@ class TactileFrameResult(_M):
         if self.mapping is None:
             raise ValueError("no experimental mapping: experimental states are not exportable without mapping context")
         missing = [p for p in self.patches if p.experimental is None]
-        if missing:  # Phase 4A.3: the whole batch is non-actionable; every offending patch is named
+        if missing:  # the whole batch is non-actionable; EVERY offending patch is named (Phase 4A.4: at most 24)
             detail = "; ".join(f"patch {p.patch_id}: {', '.join(p.unavailable_reasons) or 'no command'}"
-                               for p in missing[:6])
-            raise ValueError(f"experimental batch is not exportable: {len(missing)} patch(es) without a command "
-                             f"({detail}{'; ...' if len(missing) > 6 else ''})")
+                               for p in missing)
+            raise ValueError(f"experimental batch is not exportable: {len(missing)} of {len(self.patches)} "
+                             f"patch(es) without a command ({detail})")
         for p in self.patches:
             if not 0 <= p.experimental.wire_state <= 15:
                 raise ValueError(f"patch {p.patch_id}: wire state outside 4 bits")

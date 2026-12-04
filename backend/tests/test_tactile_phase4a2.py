@@ -317,16 +317,16 @@ def test_b_unexpected_failure_mid_execution_rolls_back_every_channel(monkeypatch
     arr.apply(0, [good] * 4)
     arr.advance_to(40_000)
     before = state(arr)
-    real = arr.channels[2].command
+    real = arr.channels[2]._command  # Phase 4A.4: the array runs the channels' private execution path
 
     def boom(*a, **k):
         raise RuntimeError("injected failure after channels 0 and 1 were applied")
 
-    monkeypatch.setattr(arr.channels[2], "command", boom)
+    monkeypatch.setattr(arr.channels[2], "_command", boom)
     with pytest.raises(RuntimeError, match="injected"):
         arr.apply(90_000, [None] * 4)
     assert state(arr) == before  # channels 0 and 1 were restored
-    monkeypatch.setattr(arr.channels[2], "command", real)
+    monkeypatch.setattr(arr.channels[2], "_command", real)
 
 
 def test_b_successful_operations_update_every_channel():

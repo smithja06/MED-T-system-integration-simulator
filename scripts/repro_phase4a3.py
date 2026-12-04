@@ -65,17 +65,17 @@ def diag_segments_after_rollback():
     for c in arr.channels:
         c.command(0, 1.0, PatternSpec(kind="pulse", on_ms=10, off_ms=10))
     seg_before = [c.segments for c in arr.channels]
-    real = arr.channels[2].advance_to
-
+    # injected at _step, the analytic primitive present in every version (the array's channel entry point changed in
+    # Phase 4A.4: it now runs the channels' private execution path)
     def boom(*a, **k):
         raise RuntimeError("injected failure after channels 0 and 1 advanced")
 
-    arr.channels[2].advance_to = boom
+    arr.channels[2]._step = boom
     try:
         arr.advance_to(100_000)
     except RuntimeError:
         pass
-    arr.channels[2].advance_to = real
+    del arr.channels[2]._step
     same = [c.segments for c in arr.channels] == seg_before
     return same, f"segments before {seg_before}, after rolled-back failure {[c.segments for c in arr.channels]}"
 

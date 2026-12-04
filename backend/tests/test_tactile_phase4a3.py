@@ -266,18 +266,18 @@ def test_c05_injected_failure_after_earlier_steps_rolls_back_and_preserves_futur
     control.advance_to(15_000)
     before = full_state(arr)
     calls = {"n": 0}
-    real = ErmChannel.advance_to
+    real = ErmChannel._advance  # Phase 4A.4: the array runs the channels' private execution path
 
-    def flaky(self, t, max_segments=None):
+    def flaky(self, t):
         calls["n"] += 1
         if calls["n"] == 5:  # channels 0-2 at the first time, then channel 0 at the second: fail on channel 1
             raise RuntimeError("injected mid-trace failure")
-        return real(self, t, max_segments)
+        return real(self, t)
 
-    monkeypatch.setattr(ErmChannel, "advance_to", flaky)
+    monkeypatch.setattr(ErmChannel, "_advance", flaky)
     with pytest.raises(RuntimeError, match="injected"):
         arr.trace([40_000, 80_000, 120_000])
-    monkeypatch.setattr(ErmChannel, "advance_to", real)
+    monkeypatch.setattr(ErmChannel, "_advance", real)
     assert full_state(arr) == before  # every channel, including committed segments, restored
     for t in (90_000, 200_000, 333_333):  # future trajectory equals an untouched control array
         arr.advance_to(t)
@@ -291,11 +291,11 @@ def test_diagnostic_segments_are_committed_work_only(monkeypatch):
     with pytest.raises(ValueError):
         arr.advance_to(100_000, max_segments=1)  # preflight rejection
     assert [c.segments for c in arr.channels] == [0, 0, 0]
-    real = arr.channels[2].advance_to
-    monkeypatch.setattr(arr.channels[2], "advance_to", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("x")))
+    real = arr.channels[2]._advance  # Phase 4A.4: the array runs the channels' private execution path
+    monkeypatch.setattr(arr.channels[2], "_advance", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("x")))
     with pytest.raises(RuntimeError):
         arr.advance_to(100_000)  # unexpected failure after channels 0 and 1 computed segments
-    monkeypatch.setattr(arr.channels[2], "advance_to", real)
+    monkeypatch.setattr(arr.channels[2], "_advance", real)
     assert [c.segments for c in arr.channels] == [0, 0, 0]
     with pytest.raises(ValueError):
         arr.trace([50_000, 40_000])  # failed compound operation
