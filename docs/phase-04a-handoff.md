@@ -263,8 +263,37 @@ Codex's review of 4A.4 (`771a115`) confirmed the 4A.4 fixes and raised one block
   - valid True/False semantics (explicit off, zero-duty active, pulse refresh, expiry, re-arm), identical through a channel and an array;
   - the 8 preset `config_id`s recorded before the change;
   - the expiry boundary.
-- **Repeated runs.** Tactile: 516 passed on 3 of 3 runs, including the analytic pulse example and the 50-digit oracle.
+- **Repeated runs.** Tactile: 517 passed on 3 of 3 runs (corrected in 4A.6; the original text said 516, Codex observed 517), including the analytic pulse example and the 50-digit oracle.
 - **Other suites.** Vision, feature-contract and continuity: 59 passed. Full backend: 1153 passed, 2 skipped.
 - **Scope.** Only `tactile/contracts.py` changed, plus the new tests, reproduction script and docs. `erm.py`, comms (Phase 3.9), vision, API and frontend are untouched.
 
 **Phase 4A remains unapproved until Codex verifies 4A.5.** Phase 4B is not started.
+
+## Phase 4A.6 remediation (2026-12-04)
+
+Codex's review of 4A.5 (`5eaa1bd`) confirmed the four `model_construct` routes were closed and raised one blocker. With pydantic 2.14.4, `model_validate(..., strict=False)` and `model_validate_json(..., strict=False)` override `StrictBool`, and `MappingEntry.model_validate_strings` turns `off="yes"` into `True`. The converted flag then switched a running motor off (30000 to 73000 us) through all four application routes.
+
+| | |
+|---|---|
+| **Root cause** | `StrictBool` is pydantic's strict mode for one field, and pydantic lets the caller's `strict=False` override it. String mode parses `"yes"`/`"true"` as booleans. The conversion happened before any tactile code ran, so the motor admission saw a genuine `True` |
+| **Correction** | Semantic types `ActualBool` and `ActualInt` in `tactile/contracts.py`, whose `BeforeValidator` checks the original input in every validation mode. Applied to the six behavioural flags and to the integers that select commands (wire state, intensity level, legacy state). `model_validate_strings` is documented as unsupported for these models: it always rejects (`tactile-components.md` §10) |
+| **Adjacent audit** | Wire state, intensity level, `LegacyMapping.entries` and `PatchResult.legacy_state` accepted `True`, `15.0` and `"15"` even in default mode. They now use `ActualInt`. Pattern timing, command duty and every `ErmParams` field already had raw `before` validators and were already safe under `strict=False` and strings mode (verified, unchanged) |
+
+**Evidence:**
+- **Reproductions.** `scripts/repro_phase4a6.py`, 14 cases: `strict=False` (Python and JSON) with `off="yes"` and `off=1`, `model_validate_strings`, a `True` legacy state, and the four routes for each value. All FAIL at `5eaa1bd` (t=73000, off=True, duty 0). All PASS now: the input is rejected and the motor state is unchanged (t=30000, off=False, duty 1.0). The 4A.1 to 4A.5 reproductions all pass.
+- **Tests.** `test_tactile_phase4a6.py` adds 151 tests:
+  - the six flags times seven entry points (constructor, `model_validate` default/strict/lax, `model_validate_json` default/strict/lax) with 16 malformed values each, plus valid `True`/`False` and round trips;
+  - wire-state and intensity integers in the same seven modes, and legacy states;
+  - `model_validate_strings` always rejected;
+  - nested flags (mapping entries, unavailable and unmapped fallbacks, result patches, mapping and normalization snapshots) and nested wire states under lax and strict modes;
+  - constructed, copied and nested `model_construct` instances;
+  - the four routes under three modes, comparing the full state before and after, with the future trajectory compared against an untouched control;
+  - valid behaviour (explicit off, zero-duty active, pulse refresh, expiry, re-arm, direct and receiver-side equivalence) through each mode;
+  - the 8 recorded preset `config_id`s through every JSON mode.
+
+  73 of these fail with the `5eaa1bd` contracts.
+- **Repeated runs.** Tactile: 668 passed on 3 of 3 runs.
+- **Other suites.** Vision, feature-contract and continuity: 59 passed. Analytical motor selection (`erm`, `pulse`, `oracle`, `analytic`): 36 passed. Full backend: 1403 passed, 2 skipped.
+- **Scope.** Only `tactile/contracts.py` changed, plus the new tests, reproduction script and docs. `erm.py`, comms (Phase 3.10), V1, UART, vision, API and frontend are untouched.
+
+**Phase 4A remains unapproved until Codex verifies 4A.6.** Phase 4B is not started.

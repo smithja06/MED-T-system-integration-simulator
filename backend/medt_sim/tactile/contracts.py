@@ -27,8 +27,8 @@ import numbers
 from collections.abc import Mapping
 from typing import Annotated, Any, ClassVar, Iterator, Literal, Optional
 
-from pydantic import (AfterValidator, BaseModel, ConfigDict, Field, PlainSerializer, StrictBool, field_validator,
-                      model_validator)
+from pydantic import (AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, PlainSerializer, StrictBool,
+                      field_validator, model_validator)
 
 from ..comms import v1
 
@@ -105,11 +105,37 @@ class _Revalidating:
         return type(self).model_validate(self.model_dump())
 
 
-# Phase 4A.5: every behaviour-affecting flag in these contracts is a StrictBool. Only the actual values True and
-# False are admitted, from Python and JSON alike (JSON true/false); 1, 0, 1.0, "yes", "true", "1", "", None and every
-# other value are refused, never coerced. Because ``revalidate_instances="always"`` re-validates the RAW stored value,
-# an instance built with ``model_construct`` cannot carry a coerced flag through a copy, a nested model or a motor
-# entry point. No boolean in this package is coerced.
+# Phase 4A.5/4A.6: semantic raw-type rules. ``StrictBool`` alone is NOT enough: a caller can pass ``strict=False`` to
+# model_validate / model_validate_json (and model_validate_strings parses strings), which overrides pydantic's strict
+# mode. The rule is therefore a BeforeValidator that sees the ORIGINAL input before any pydantic conversion and runs
+# in every mode, whatever strictness the caller selects:
+#   ActualBool  only the actual values True / False (Python bool, JSON true/false). 1, 0, 1.0, "yes", "true", "1",
+#               "", None and every other value are refused, never converted.
+#   ActualInt   only actual integers (Python int, JSON integer); booleans, floats (15.0), strings ("15") and every
+#               other value are refused. Used for wire-state and intensity-level integers, which select motor
+#               commands (the same rule command_for_wire_state already applied).
+# model_validate_strings presents every value as a string, so it can never satisfy these rules: it is NOT a supported
+# entry point for any model with such a field (every such input is rejected, never converted). Because
+# ``revalidate_instances="always"`` re-validates the RAW stored value, a model_construct instance cannot carry a
+# malformed value through a copy, a nested model or a motor entry point either.
+
+
+def _actual_bool(v):
+    if type(v) is not bool:
+        raise ValueError(f"Input should be a valid boolean: an actual true/false is required (never converted), "
+                         f"got {type(v).__name__}")
+    return v
+
+
+def _actual_int(v):
+    if type(v) is bool or not isinstance(v, int):
+        raise ValueError(f"Input should be a valid integer: an actual integer is required (never converted), "
+                         f"got {type(v).__name__}")
+    return v
+
+
+ActualBool = Annotated[StrictBool, BeforeValidator(_actual_bool)]
+ActualInt = Annotated[int, BeforeValidator(_actual_int)]
 
 
 class _M(_Revalidating, BaseModel):
@@ -176,7 +202,7 @@ class FeatureRange(_M):
     range map outside [0, 1]."""
     lo: float
     hi: float
-    clip: StrictBool = True
+    clip: ActualBool = True
 
     @model_validator(mode="after")
     def _check(self):
@@ -268,18 +294,18 @@ def _real_duty(v):
 
 
 class MappingEntry(_M):
-    wire_state: int = Field(ge=0, le=15, description="Experimental 4-bit V1 nibble (NOT legacy semantics)")
-    off: StrictBool = False
-    intensity_level: Optional[int] = Field(None, ge=0)
+    wire_state: ActualInt = Field(ge=0, le=15, description="Experimental 4-bit V1 nibble (NOT legacy semantics)")
+    off: ActualBool = False
+    intensity_level: Optional[ActualInt] = Field(None, ge=0)
     pattern: Optional[str] = Field(None, min_length=1)
 
 
 class WireCommand(_M):
     """Receiver-side meaning of one experimental wire state under one mapping (identified by mapping_id)."""
     mapping_id: str
-    wire_state: int = Field(ge=0, le=15)
-    off: StrictBool
-    intensity_level: Optional[int]
+    wire_state: ActualInt = Field(ge=0, le=15)
+    off: ActualBool
+    intensity_level: Optional[ActualInt]
     duty: float = Field(ge=0.0, le=1.0)
     pattern_spec: Optional[PatternSpec]
     categories: tuple[str, ...] = Field(description="All categories (aliases) that export this state")
@@ -302,7 +328,7 @@ class ExperimentalMapping(_M):
     name: str = Field(min_length=1)
     label: str = "EXPERIMENTAL EXAMPLE - not a team-approved mapping"
     intensity_duty: tuple[float, ...] = Field(description="Normalised drive (0..1) per intensity level")
-    off_is_intensity_level: StrictBool = Field(False, description="True: level 0 is the explicit off level (duty 0)")
+    off_is_intensity_level: ActualBool = Field(False, description="True: level 0 is the explicit off level (duty 0)")
     patterns: Frozen(PatternSpec)
     entries: Frozen(MappingEntry)
     unavailable: Optional[MappingEntry] = Field(None, description="Command for unavailable patches; None = no command")
@@ -368,7 +394,7 @@ class LegacyMapping(_M):
     firmware has no off: state 0 is 25 % intensity blinking at 1 Hz, so an unavailable patch never gets a state."""
     name: str = Field(min_length=1)
     label: str = "EXPERIMENTAL EXAMPLE - legacy 16-patch firmware states, not a team-approved mapping"
-    entries: Frozen(int)
+    entries: Frozen(ActualInt)
 
     @model_validator(mode="after")
     def _check(self):
@@ -389,9 +415,9 @@ def legacy_semantics(state: int) -> dict:
 
 class TactileCommand(_M):
     category: Optional[str]
-    wire_state: int = Field(ge=0, le=15)
-    off: StrictBool
-    intensity_level: Optional[int]
+    wire_state: ActualInt = Field(ge=0, le=15)
+    off: ActualBool
+    intensity_level: Optional[ActualInt]
     duty: float = Field(ge=0.0, le=1.0, description="Commanded normalised drive (PWM fraction); 0 when off")
     pattern: Optional[str] = Field(None, min_length=1)
     pattern_spec: Optional[PatternSpec]
@@ -479,11 +505,11 @@ class PatchResult(_M):
     edge_norm: Optional[float]
     motion_norm: Optional[float]
     category: Optional[str]
-    valid: StrictBool
+    valid: ActualBool
     unavailable_reasons: tuple[str, ...] = Field(description="Canonical, recomputable list: source reasons, then "
                                                  "normalisation, classifier, mapping and legacy reasons")
     experimental: Optional[TactileCommand] = None
-    legacy_state: Optional[int] = None
+    legacy_state: Optional[ActualInt] = None
 
     @model_validator(mode="after")
     def _check(self):

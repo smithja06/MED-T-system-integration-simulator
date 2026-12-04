@@ -414,6 +414,26 @@ Contract models re-validate the **raw stored** value (`revalidate_instances="alw
 
 Valid presets serialise identically, so every preset `config_id` is unchanged. No boolean in the tactile package is still coerced.
 
+### Non-overridable semantic validation (Phase 4A.6)
+
+`StrictBool` alone was not enough. Pydantic lets the **caller** override strictness: `model_validate(..., strict=False)` and `model_validate_json(..., strict=False)` turned `off="yes"` or `off=1` into a genuine `True`, and `model_validate_strings` parsed `"yes"` as `True`. After that conversion every later check, including motor admission, saw a legitimate boolean.
+
+The rule is now a semantic type whose `BeforeValidator` examines the **original** input before any pydantic conversion. It runs in every mode, whatever strictness the caller selects (verified with pydantic 2.14.4):
+- **`ActualBool`** (`Annotated[StrictBool, BeforeValidator(_actual_bool)]`): only `True`/`False` (Python `bool`, JSON `true`/`false`). Used by the six behavioural flags listed above.
+- **`ActualInt`**: only actual integers (Python `int`, JSON integer). Booleans, floats (`15.0`), strings (`"15"`) and every other value are refused. Used by the integers that select motor commands: `wire_state` (`MappingEntry`, `WireCommand`, `TactileCommand`), `intensity_level` (same three models), `LegacyMapping.entries` and `PatchResult.legacy_state`. This is the rule `command_for_wire_state` already applied.
+
+**Supported public deserialization modes** for every tactile contract:
+
+| Entry point | Behaviour |
+|---|---|
+| Constructor, `model_validate` (default, `strict=True`, `strict=False`) | Supported; the semantic rules hold in every mode |
+| `model_validate_json` (default, `strict=True`, `strict=False`) | Supported; JSON `true`/`false` and JSON integers only |
+| `model_copy`, `revalidated()` | Supported; always re-validated in full |
+| Nested models, `model_construct` instances passed to any of the above | Re-validated from the raw stored value (`revalidate_instances="always"`) |
+| `model_validate_strings` (any options) | **Not supported** for models with an `ActualBool` or `ActualInt` field. A string can never be an actual boolean or integer, so every such input is rejected, never converted into a command |
+
+`PatternSpec` timing, command `duty` and `ErmParams` values already had raw-value `before` validators (Phase 4A.4). These run in every mode as well and were already safe against `strict=False` and strings mode. Their rules are unchanged.
+
 ### Remaining limitations
 
 - **Plain attributes.** Channel state attributes (`omega_rpm`, `duty`, …) are ordinary Python attributes. Writing them directly is outside the public contract.
