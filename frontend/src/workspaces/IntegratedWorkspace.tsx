@@ -161,7 +161,8 @@ export function IntegratedWorkspace({ stream, live, liveSynced, decoder = defaul
             : "Production 16-patch LED firmware (unchanged sketch, native build, mock HAL). Legacy state 0 is NOT off (25 %, 1 Hz)."}
           {" "}Source and vision settings: configuration panel (right). Profile, classifier, mapping, UART and motor settings are pinned per session (Restart to change); normalization is live-editable.
         </p>
-        {s && <p className="mono small muted" data-testid="int-ids">classifier {s.classifier_strategy} {s.classifier_id} · normalization {s.normalization_id} · {s.mapping_id ? `mapping ${s.mapping_name} ${s.mapping_id}` : `legacy mapping ${s.legacy_mapping_name} ${s.legacy_mapping_id}`} · receiver nibbles {comms?.valid_nibbles.join(",") ?? "—"}</p>}
+        {s && <p className="mono small muted" data-testid="int-ids">classifier {s.classifier_strategy} {s.classifier_id} · normalization {s.normalization_id} · {s.mapping_id ? `mapping ${s.mapping_name} ${s.mapping_id}` : `legacy mapping ${s.legacy_mapping_name} ${s.legacy_mapping_id}`}</p>}
+        {s?.profile === "experimental24" && comms && <p className="notice warn small" data-testid="int-nibbles">Experimental receiver policy: this session's receiver accepts only the pinned mapping's wire states ({comms.valid_nibbles.join(", ")}). Fixed for the session; not production firmware behaviour.</p>}
       </section>
 
       {/* ---------------------------------------------------------------- B. vision */}

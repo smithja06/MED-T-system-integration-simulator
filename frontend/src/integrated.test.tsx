@@ -78,6 +78,7 @@ describe("IntegratedWorkspace", () => {
     expect(screen.getByTestId("int-labels").textContent).toMatch(/example/i);
     expect(screen.getByTestId("int-last-app").textContent).toContain(`packet ${exp.applications![0].packet_seq}`);
     expect(screen.queryByTestId("int-led-grid")).toBeNull();
+    expect(screen.getByTestId("int-nibbles").textContent).toMatch(/Experimental receiver policy.*pinned mapping/);
   });
 
   it("legacy profile: 4x4 canonical grid and firmware-observed LED output, no motor model", () => {
@@ -86,6 +87,7 @@ describe("IntegratedWorkspace", () => {
     expect(screen.getByTestId("int-led-grid").children).toHaveLength(16);
     expect(screen.queryByTestId("int-motor-grid")).toBeNull();
     expect(screen.getByTestId("int-labels").textContent).toMatch(/Legacy state 0 is NOT off/);
+    expect(screen.queryByTestId("int-nibbles")).toBeNull();
   });
 
   it("an unsynchronised link shows nothing as current", () => {

@@ -119,9 +119,11 @@ The vision rate (~30 Hz) is above the send rate (20 Hz), so about a third of act
 - All classifiers, mappings and motor parameters are examples (`EXPERIMENTAL EXAMPLE - not a team-approved configuration`). The modeled motor response is not measured behaviour.
 - The legacy profile has no motor model; its output is the firmware's LED drive.
 
-## 9. Open questions for review
+## 9. Decisions (project lead, after the Phase 4B report)
 
-- Which classifier, mapping and motor parameters should replace the examples?
-- Is pinning the experimental receiver's nibble set to the mapping acceptable, or should the experimental receiver accept all 16 nibbles?
-- Should `unavailable_policy` default to `no_command` (current) or a per-patch policy?
-- Should standalone exclusion move into the engines (TD-16)?
+| Question | Decision | Status in code |
+|---|---|---|
+| Which classifier, mapping and motor parameters replace the examples? | Keep the configurable examples until the team supplies its actual algorithms and hardware parameters. | As built: all presets selectable and labelled `EXPERIMENTAL EXAMPLE`. |
+| Should the experimental receiver accept exactly the mapping's wire states? | Yes, provided the mapping is pinned per session and the behaviour is explicitly experimental. | As built: mapping and nibble set fixed at session start (changing either needs a restart); the workspace shows an "Experimental receiver policy" notice listing the accepted states. |
+| Unavailable-patch policy default? | No new command for the entire batch. | As built: `unavailable_policy = "no_command"` is the default. |
+| Move standalone exclusion into the engines? | Defer unless a supported integrated workflow can bypass ownership. | Checked: every state-changing vision and comms route is guarded; `/api/config` is routed through the integrated session (grid refused); the webcam probe is refused while any webcam session runs and changes no engine state. Only direct in-process engine calls bypass it, which is not a supported workflow. TD-16 stays deferred. |

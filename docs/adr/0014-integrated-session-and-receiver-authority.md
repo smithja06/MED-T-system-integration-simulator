@@ -1,6 +1,6 @@
 # ADR-0014: Integrated session ownership and receiver-authorized tactile output
 
-**Status:** Accepted for implementation (Phase 4B). Independent review pending.
+**Status:** Accepted for implementation (Phase 4B). Decisions confirmed by the project lead (`phase-04b-handoff.md` §9); independent review pending.
 
 **Context.** Phase 4B connects the accepted vision engine, the Phase 4A tactile components and the Phase 3 comms runtime into one pipeline. Three questions had to be settled:
 - who owns the vision and comms engines while the pipeline runs;
@@ -20,4 +20,7 @@
 - The standalone Live and Communications workspaces keep working unchanged when no integrated session exists.
 - Applying a received packet under a different mapping is impossible by construction; a mismatch is reported as a skipped application.
 - The receiver-applied log is bounded (4 096 entries). Loss between polls is counted, never hidden.
-- Changing the nibble set for the experimental receiver is a simulator policy, not a protocol change. Production firmware semantics are represented only by the legacy profile.
+- Changing the nibble set for the experimental receiver is a simulator policy, not a protocol change. It is accepted only because the mapping is pinned per session and the behaviour is labelled experimental in the UI. Production firmware semantics are represented only by the legacy profile.
+- The default unavailable-patch policy is no new command for the entire batch.
+- Classifiers, mappings and motor parameters remain configurable examples until the team supplies its actual algorithms and hardware parameters.
+- Exclusion stays at the API (TD-16) unless a supported integrated workflow is found to bypass ownership.

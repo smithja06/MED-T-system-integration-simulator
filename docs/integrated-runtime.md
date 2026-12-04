@@ -31,7 +31,7 @@ No algorithm is duplicated. The coordinator only orchestrates `Engine`, `classif
 
 The profile fixes the vision grid. While an integrated session runs, a grid change is refused (`409`).
 
-**Receiver nibble set (experimental profile).** The Phase 4A nine-state example mapping uses wire states 1–8 and 15, which are not all legacy nibbles. For an integrated experimental session the encoder and the experimental receiver are therefore pinned to exactly the mapping's wire states (`CommsSession.valid_nibbles`). The V1 frame layout, CRC and COBS are unchanged; only the experimental receiver's validity set changes, and only for that session. A packet with a nibble outside the set is rejected by the receiver. The standalone comms workspace and the native profile are unaffected.
+**Receiver nibble set (experimental profile).** The Phase 4A nine-state example mapping uses wire states 1–8 and 15, which are not all legacy nibbles. For an integrated experimental session the encoder and the experimental receiver are therefore pinned to exactly the mapping's wire states (`CommsSession.valid_nibbles`). The V1 frame layout, CRC and COBS are unchanged; only the experimental receiver's validity set changes, and only for that session. A packet with a nibble outside the set is rejected by the receiver. The standalone comms workspace and the native profile are unaffected. This policy is explicitly experimental (the workspace shows an "Experimental receiver policy" notice) and is accepted only because the mapping is pinned for the session (project-lead decision, `phase-04b-handoff.md` §9).
 
 ## 3. Session lifecycle and ownership
 
