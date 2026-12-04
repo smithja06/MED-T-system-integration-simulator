@@ -9,7 +9,16 @@ FRAMING of one authentic reply (the content is never changed):
   exit-after-run the first RUN reply is forwarded complete (with its newline), then stdout is closed and the proxy exits
   crlf           every reply is forwarded with CRLF instead of LF
   passthrough    unchanged
+Phase 3.10 (actual terminators; "ready" is the startup READY line):
+  cr-eof-run     the first RUN reply ends with CR alone, then stdout is closed (a partial CRLF, then EOF)
+  cr-delayed-lf  the first RUN reply ends with CR; LF follows only after a pause (a CRLF split across writes)
+  cr-x-run       the first RUN reply ends with CR followed by a non-LF character, then LF
+  lf-run         every reply is forwarded with a bare LF (normalised from whatever the platform emitted)
+  eof-at-start   stdout is closed before READY
+  partial-ready  READY is forwarded without its terminator, then stdout is closed
+  ready-then-eof READY is forwarded complete, then stdout is closed
 """
+import time
 import os
 import subprocess
 import sys
@@ -18,6 +27,9 @@ import threading
 
 def main() -> int:
     mode, exe = sys.argv[1], sys.argv[2]
+    if mode == "eof-at-start":  # stdout closes before any READY can exist
+        os.close(1)
+        os._exit(0)
     child = subprocess.Popen([exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
     out = sys.stdout.buffer
 
@@ -42,11 +54,30 @@ def main() -> int:
                 out.write(line.rstrip(b"\r\n"))  # identical content, terminator removed
                 out.flush()
                 break
+            is_ready = b'"cmd":"ready"' in line
+            body = line.rstrip(b"\r\n")
+            if mode == "partial-ready" and is_ready:
+                out.write(body)
+                break
+            if mode == "cr-eof-run" and is_run:
+                out.write(body + b"\r")  # the first half of a CRLF, then EOF
+                break
+            if mode == "cr-delayed-lf" and is_run:
+                out.write(body + b"\r")
+                out.flush()
+                time.sleep(0.3)  # the LF arrives in a separate, later write
+                line = b"\n"
+            if mode == "cr-x-run" and is_run:
+                line = body + b"\rX\n"
             if mode == "crlf":
-                line = line.rstrip(b"\r\n") + b"\r\n"
+                line = body + b"\r\n"
+            if mode == "lf-run":
+                line = body + b"\n"
             out.write(line)
             out.flush()
             if mode == "exit-after-run" and is_run:
+                break
+            if mode == "ready-then-eof" and is_ready:
                 break
     finally:
         try:

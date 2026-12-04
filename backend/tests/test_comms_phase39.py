@@ -147,14 +147,14 @@ def test_a_crlf_framing_over_a_physical_pipe(eng, monkeypatch):
 
 
 # ============================================================================================ B: framing matrix
-def reader_over(text: str, closing=False):
-    """Run the REAL stdout reader over a scripted text stream (universal newlines, like the Popen pipe)."""
+def reader_over(data, closing=False):
+    """Run the REAL stdout reader over a scripted stream configured exactly like the Popen stdout (strict UTF-8,
+    Phase 3.10 newline="\\n": lines end only at LF and keep their actual terminator)."""
     h = NativeFirmwareHost(Path("unused"), owner="t39-reader", timeout_s=0.5)
 
     class P:
-        stdout = io.StringIO(newline=None)
-    P.stdout.write(text)
-    P.stdout.seek(0)
+        stdout = io.TextIOWrapper(io.BytesIO(data.encode() if isinstance(data, str) else data), encoding="utf-8",
+                                  errors="strict", newline="\n")
     h.proc = P
     h.readers["stdout"] = _Reader("stdout", threading.Thread(target=lambda: None))
     if closing:
@@ -166,15 +166,17 @@ def reader_over(text: str, closing=False):
     return h, items
 
 
-FRAMES = {
-    "LF": ('{"a":1}\n', ['{"a":1}\n', None]),
-    "CRLF": ('{"a":1}\r\n', ['{"a":1}\n', None]),
-    "exact maximum content": ("x" * MAX_REPLY_CHARS + "\n", ["x" * MAX_REPLY_CHARS + "\n", None]),
+FRAMES = {  # Phase 3.10: the reader publishes the validated frame CONTENT (terminator removed)
+    "LF": ('{"a":1}\n', ['{"a":1}', None]),
+    "CRLF": ('{"a":1}\r\n', ['{"a":1}', None]),
+    "exact maximum content": ("x" * MAX_REPLY_CHARS + "\n", ["x" * MAX_REPLY_CHARS, None]),
+    "exact maximum content, CRLF": ("x" * MAX_REPLY_CHARS + "\r\n", ["x" * MAX_REPLY_CHARS, None]),
     "one character over": ("x" * (MAX_REPLY_CHARS + 1) + "\n", [_OVERSIZE, None]),
-    "far over, then a valid frame": ("y" * (5 * MAX_REPLY_CHARS) + '\n{"b":2}\n', [_OVERSIZE, '{"b":2}\n', None]),
+    "one character over, CRLF": ("x" * (MAX_REPLY_CHARS + 1) + "\r\n", [_OVERSIZE, None]),
+    "far over, then a valid frame": ("y" * (5 * MAX_REPLY_CHARS) + '\n{"b":2}\n', [_OVERSIZE, '{"b":2}', None]),
     "unterminated valid JSON": ('{"ok":true,"cmd":"run"}', [_TRUNCATED, None]),
     "unterminated malformed JSON": ('{"ok":tr', [_TRUNCATED, None]),
-    "complete then partial": ('{"a":1}\n{"b"', ['{"a":1}\n', _TRUNCATED, None]),
+    "complete then partial": ('{"a":1}\n{"b"', ['{"a":1}', _TRUNCATED, None]),
     "empty EOF": ("", [None]),
 }
 
@@ -191,7 +193,7 @@ def test_b_framing_matrix_reader(name):
 
 def test_b_cleanup_time_eof_is_normal():
     h, items = reader_over('{"a":1}\n', closing=True)
-    assert items == ['{"a":1}\n', None] and h.failed is None
+    assert items == ['{"a":1}', None] and h.failed is None
 
 
 @pytest.mark.parametrize("marker,match", [(_TRUNCATED, "truncated"), (_OVERSIZE, "exceeds"),
@@ -238,7 +240,7 @@ def test_b_oversized_open_line_is_reported_immediately_with_bounded_reads():
     assert h.readers["stdout"].thread.is_alive()  # the reader still owns the open stream
     gate.set()
     h.readers["stdout"].thread.join(5)
-    assert not h.readers["stdout"].thread.is_alive() and set(sizes) == {MAX_REPLY_CHARS + 1}
+    assert not h.readers["stdout"].thread.is_alive() and set(sizes) == {MAX_REPLY_CHARS + 2}
 
 
 def test_b_eof_while_idle_fails_host_and_halts_session(eng):

@@ -73,6 +73,20 @@ Phase 3.9 (complete framing and EOF):
     reply followed by EOF is TRUNCATED (failure); (3) EOF while idle and (4) EOF during cleanup are distinguished by
     ``_closing``: an unexpected EOF (not during close()) marks the host FAILED at once (no further reply is possible)
     and calls ``on_unexpected_eof(why)`` so the owner stops advertising a healthy host; EOF during close() is normal.
+
+Phase 3.10 (ACTUAL terminators): universal-newline translation is gone from the reply path, because it turned a lone
+CR (e.g. the first half of a CRLF followed by EOF) into a complete line. The stdout text wrapper is reconfigured with
+``newline="\n"`` before the reader starts: lines then end ONLY at LF and come back UNTRANSLATED (a CRLF stays "\r\n",
+a lone CR stays inside the line). Encoding (strict UTF-8), stdin and stderr are exactly as before. The framer:
+  * a frame is complete only when its LF has been read: ``<content>\n`` or ``<content>\r\n`` (the CR is part of the
+    terminator only when IMMEDIATELY followed by that LF). Nothing else terminates a frame;
+  * a CR anywhere else inside the content (a lone CR, CR followed by another character) is a framing violation:
+    the BARE_CR marker fails the request closed; a CR, or anything else, followed by EOF is TRUNCATED;
+  * ``MAX_REPLY_CHARS`` bounds the content (terminator excluded); each read is bounded by ``MAX_REPLY_CHARS + 2``
+    characters (content + CRLF), so the exact maximum with either terminator is accepted and one character more is
+    OVERSIZE (reported immediately, the rest of the line discarded in bounded chunks);
+  * the reader publishes the validated CONTENT (terminator removed); JSON decoding and every later validation stage
+    are unchanged. Undecodable bytes still raise in the strict decoder: UNDECODABLE, and the reader ends.
 """
 from __future__ import annotations
 
@@ -93,6 +107,9 @@ MAX_REPLY_CHARS = 16384  # largest valid reply is < 3 KB (16-element arrays, at 
 _OVERSIZE = object()  # reader markers (never valid replies)
 _UNDECODABLE = object()
 _TRUNCATED = object()  # Phase 3.9: EOF before the frame terminator
+_BARE_CR = object()  # Phase 3.10: a CR inside a frame that is not the first half of its CRLF terminator
+_READ_LIMIT = MAX_REPLY_CHARS + 2  # content + CRLF: one bounded read can always hold a maximal complete frame
+_STDOUT_NEWLINE = "\n"  # Phase 3.10: lines end only at LF; terminators come back untranslated
 
 
 class NativeHostError(RuntimeError):
@@ -301,6 +318,10 @@ class NativeFirmwareHost:
         except OSError as e:  # nothing was acquired
             raise NativeHostError(f"could not start native host: {type(e).__name__}") from e
         self.proc = proc  # ownership of the child and its three pipes is established before anything else can fail
+        try:  # Phase 3.10: keep the ACTUAL terminators (nothing has been read yet, so this is always permitted)
+            proc.stdout.reconfigure(newline=_STDOUT_NEWLINE)
+        except Exception as e:  # without exact framing the stream cannot be trusted: fail; the caller closes proc
+            raise NativeHostError(f"host-side IPC initialisation failed (stdout framing): {e}") from e
         for stream, target in (("stdout", self._read_stdout), ("stderr", self._read_stderr)):
             rec = _Reader(stream, threading.Thread(target=target, name=f"fw-{stream}-{self.owner[:8]}", daemon=True))
             self._register_reader(stream, rec)  # registered (owned) before start
@@ -371,24 +392,31 @@ class NativeFirmwareHost:
         rec = self.readers["stdout"]
         end = "native host output ended unexpectedly (EOF)"  # the most specific reason the stream ended
         try:
-            f = self.proc.stdout
-            while True:  # bounded: never accumulates more than MAX_REPLY_CHARS + 1 characters of one line
-                chunk = f.readline(MAX_REPLY_CHARS + 1)
+            f = self.proc.stdout  # newline="\n": lines end only at LF, terminators untranslated (Phase 3.10)
+            while True:  # bounded: never holds more than _READ_LIMIT characters of one line
+                chunk = f.readline(_READ_LIMIT)
                 if not chunk:
                     break  # EOF at a frame boundary
-                if chunk.endswith("\n"):
-                    self._publish(chunk)  # a complete frame (content <= MAX_REPLY_CHARS)
+                if not chunk.endswith("\n"):
+                    if len(chunk) < _READ_LIMIT:  # stopped short without LF: only at EOF (incl. a lone CR + EOF)
+                        end = "malformed native reply (truncated: EOF before the message terminator)"
+                        self._publish(_TRUNCATED)
+                        continue  # the next readline returns "" (EOF)
+                    self._publish(_OVERSIZE)  # over the bound with no terminator yet: report now, then discard
+                    while chunk and not chunk.endswith("\n"):  # the rest of this line in bounded chunks
+                        chunk = f.readline(_READ_LIMIT)
                     continue
-                if len(chunk) <= MAX_REPLY_CHARS:  # readline stopped short without a terminator: only at EOF
-                    end = "malformed native reply (truncated: EOF before the message terminator)"
-                    self._publish(_TRUNCATED)
-                    continue  # the next readline returns "" (EOF)
-                self._publish(_OVERSIZE)  # over the bound with no terminator yet: report now, then discard the
-                while chunk and not chunk.endswith("\n"):  # rest of this line in bounded chunks
-                    chunk = f.readline(MAX_REPLY_CHARS + 1)
+                content = chunk[:-2] if chunk.endswith("\r\n") else chunk[:-1]  # LF or complete CRLF only
+                if len(content) > MAX_REPLY_CHARS:
+                    self._publish(_OVERSIZE)  # the line is already complete: nothing to discard
+                    continue
+                if "\r" in content:
+                    self._publish(_BARE_CR)  # a CR that is not the first half of this frame's CRLF terminator
+                    continue
+                self._publish(content)  # a complete, validated frame (content only)
         except UnicodeDecodeError:
             end = "malformed native reply (not valid UTF-8)"
-            self._publish(_UNDECODABLE)  # the stream can no longer be decoded: the host will fail closed
+            self._publish(_UNDECODABLE)  # the stream can no longer be decoded: the host fails closed
         except (ValueError, OSError):  # the pipe was closed by close() after the child exited
             pass
         except Exception as e:  # never lets cleanup be bypassed: recorded, the thread still ends
@@ -441,7 +469,9 @@ class NativeFirmwareHost:
             self._fail(f"malformed native reply (exceeds {MAX_REPLY_CHARS} characters)")
         if line is _UNDECODABLE:
             self._fail("malformed native reply (not valid UTF-8)")
-        if len(line) > MAX_REPLY_CHARS + 1:  # defence in depth: the reader already bounds every line
+        if line is _BARE_CR:  # Phase 3.10: a CR that does not belong to a complete CRLF terminator
+            self._fail("malformed native reply (CR not followed by LF inside the message)")
+        if len(line) > MAX_REPLY_CHARS:  # defence in depth: the reader already bounds every frame
             self._fail(f"malformed native reply (exceeds {MAX_REPLY_CHARS} characters)")
         try:
             return json.loads(line)

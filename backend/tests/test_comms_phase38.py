@@ -315,7 +315,7 @@ def test_bounded_reader_reports_oversized_lines_without_accumulating(monkeypatch
     class Chunked:
         def __init__(self, real):
             self._real, self.calls = real, 0
-            self._huge = iter(["y" * (MAX_REPLY_CHARS + 1)] * 4 + ["end\n"])
+            self._huge = iter(["y" * (MAX_REPLY_CHARS + 2)] * 4 + ["end\n"])  # bound: content + CRLF (3.10)
 
         def readline(self, limit=-1):
             self.calls += 1
@@ -340,7 +340,7 @@ def test_bounded_reader_reports_oversized_lines_without_accumulating(monkeypatch
     try:
         h.start()
         rejected_closed(h, h.state, "exceeds")
-        assert seen and all(lim == MAX_REPLY_CHARS + 1 for lim in seen)  # every read was bounded
+        assert seen and all(lim == MAX_REPLY_CHARS + 2 for lim in seen)  # every read bounded (content + CRLF)
     finally:
         h.close()
     assert released(h)
