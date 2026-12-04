@@ -172,6 +172,6 @@ The legacy virtual latency reflects the native host's observation window (`firmw
 - **Status publication (accepted, deferred).** Delayed background publication can briefly republish an old `running` snapshot after Stop has published `idle` (TD-18). The next publication is correct; control decisions never use published snapshots.
 - **Native EOF status (Phase 3.11, accepted, deferred).** After a valid Start, a delayed EOF callback can briefly leave the comms status `running` while native health already shows the failure (TD-17). Send fails closed and earlier confirmed history is intact.
 - The first frame of every vision session or continuity generation has no flow history. With `no_command` it produces no packet.
-- TD-13 (unbounded open-frame source provenance under sustained truncation) still applies to integrated sessions. See `technical-debt.md`.
+- TD-13 is resolved (Phase 5B): open-frame provenance is bounded (`FrameSources`; first/last 8 identities, exact total, truncation flag). See `technical-debt.md`.
 - Webcam sources are supported through the vision engine but are not covered by automated tests (no camera in CI).
 - Motor parameters, mappings and classifier thresholds are examples. Nothing here is a clinical or hardware-validated setting.

@@ -101,6 +101,11 @@ Phase 3.10 (one transaction model; see docs/native-firmware-host.md section 12 f
     (``sources``) and ``mixed``; a packet outcome from a mixed frame carries ``frame_provenance: "mixed"`` and says
     so in its reason: it is not an independent decode of that packet. (Sources come from transport byte provenance;
     legacy16 decoder events stay host-inferred.)
+  * Bounded frame provenance (Phase 5B, TD-13). A frame's sources are a ``FrameSources`` summary: the first and
+    last ``FRAME_SOURCE_KEEP`` packet sequences, the EXACT number of distinct packets and an explicit truncation
+    flag. Under sustained truncation an open frame may span thousands of packets; memory stays bounded, ``mixed``
+    is still decided by the exact total, and a truncated list says so (``sources_total``/``sources_truncated``,
+    ``frame_sources_total``/``frame_sources_truncated``) instead of silently dropping identities.
 """
 from __future__ import annotations
 
@@ -129,7 +134,67 @@ MAX_RX_EVENTS = 16  # receiver events kept per packet record (a 19-byte frame yi
 RATE_WINDOW_S = 2.0
 INTENSITY = {0: 25, 1: 60, 2: 100}
 ENCODE_HISTORY = 4096  # Phase 5A: bounded encode-duration history per comms session
-RX_APPLIED_LOG = 4096  # Phase 4B: receiver-applied events retained for the integration coordinator
+RX_APPLIED_LOG = 4096
+FRAME_SOURCE_KEEP = 8  # TD-13: first and last N packet identities retained per frame (exact total always kept)
+
+
+class FrameSources:
+    """Bounded provenance of one receiver frame (TD-13): the packets whose bytes entered it, in delivery order.
+
+    Keeps the first and last ``FRAME_SOURCE_KEEP`` distinct packet sequences and the exact count of distinct
+    packets (``total``). ``ids()`` is the retained identities; ``truncated`` says identities in the middle were not
+    retained. Packets' bytes arrive contiguously in delivery order, so a packet already in the frame is always the
+    most recent one (the duplicate check is exact)."""
+
+    __slots__ = ("head", "tail", "total")
+
+    def __init__(self, head=(), tail=(), total: int = 0):
+        self.head = list(head)
+        self.tail = deque(tail, maxlen=FRAME_SOURCE_KEEP)
+        self.total = total
+
+    def copy(self) -> "FrameSources":
+        return FrameSources(self.head, self.tail, self.total)
+
+    def last(self):
+        return self.tail[-1] if self.tail else (self.head[-1] if self.head else None)
+
+    def add(self, seq: int) -> None:
+        if self.total and self.last() == seq:
+            return
+        self.total += 1
+        if len(self.head) < FRAME_SOURCE_KEEP:
+            self.head.append(seq)
+        else:
+            self.tail.append(seq)
+
+    def ids(self) -> list:
+        return self.head + list(self.tail)
+
+    @property
+    def truncated(self) -> bool:
+        return self.total > len(self.head) + len(self.tail)
+
+    @property
+    def omitted(self) -> int:
+        return self.total - len(self.head) - len(self.tail)
+
+    def __len__(self) -> int:
+        return self.total
+
+    def __iter__(self):
+        return iter(self.ids())
+
+    def __eq__(self, other) -> bool:
+        if isinstance(other, FrameSources):
+            return (self.head, list(self.tail), self.total) == (other.head, list(other.tail), other.total)
+        return not self.truncated and self.ids() == list(other)
+
+    def describe(self) -> str:
+        if not self.truncated:
+            return str(self.ids())
+        return (f"[{', '.join(map(str, self.head))}, ... {self.omitted} more ..., "
+                f"{', '.join(map(str, self.tail))}] ({self.total} packets)")  # Phase 4B: receiver-applied events retained for the integration coordinator
 
 
 class CommsStopTimeout(RuntimeError):
@@ -276,7 +341,7 @@ class CommsSession:
         self.in_flight: dict[int, dict] = {}  # packet_seq -> record not yet delivered (queued / transmitting)
         # native: (global byte index, Arrival, host verdict or None = transport-incomplete marker, frame sources)
         self.awaiting: list[tuple[int, Any, Any, Any]] = []
-        self.rx_frame_sources: tuple = ()  # Phase 3.10: packets whose bytes are in the receiver's open frame
+        self.rx_frame_sources = FrameSources()  # Phase 3.10 / TD-13: packets whose bytes are in the open frame
         self.records: dict[int, dict] = {}  # packet_seq -> record still referenced by in_flight / awaiting
         self.counts = _new_counts()
         self.ledger = TransportLedger()  # Phase 3.10: authoritative transport accounting (one immutable value)
@@ -1044,19 +1109,19 @@ class CommsEngine:
         s.records.pop(seq, None)
 
     @staticmethod
-    def _frame_sources(s: CommsSession, arrivals: list) -> tuple[dict, tuple]:
+    def _frame_sources(s: CommsSession, arrivals: list) -> tuple[dict, "FrameSources"]:
         """Phase 3.10 (pure): transport byte provenance of every receiver frame. Both receivers end a frame exactly
         at a 0x00 byte (StreamDeframer), so the packets whose bytes entered the open frame since the previous 0x00
-        are known per delimiter. Returns ({delimiter event seq: (packet_seq, ...)}, still-open frame sources)."""
-        open_ = list(s.rx_frame_sources)
+        are known per delimiter. Returns ({delimiter event seq: FrameSources}, still-open FrameSources). TD-13: each
+        summary is bounded (FrameSources) whatever the number of packets in the frame."""
+        open_ = s.rx_frame_sources.copy()
         out = {}
         for a in arrivals:
-            if a.packet_seq not in open_:
-                open_.append(a.packet_seq)
+            open_.add(a.packet_seq)
             if a.value == 0:
-                out[a.seq] = tuple(open_)
-                open_ = []
-        return out, tuple(open_)
+                out[a.seq] = open_
+                open_ = FrameSources()
+        return out, open_
 
     @staticmethod
     def _rx_event(a, v, at_us, sources=None) -> dict:
@@ -1065,7 +1130,9 @@ class CommsEngine:
         return {"delivery_event": a.seq, "byte_index": a.index, "accepted": v.accepted, "reason": v.reason,
                 "basis": v.reason_basis, "at_us": at_us,
                 "decoded_frame_id": v.decoded.frame_id if v.decoded is not None else None,
-                "sources": list(sources) if sources else None, "mixed": bool(sources and len(sources) > 1)}
+                "sources": list(sources) if sources else None, "mixed": bool(sources and len(sources) > 1),
+                **({"sources_total": len(sources), "sources_truncated": True}
+                   if isinstance(sources, FrameSources) and sources.truncated else {})}
 
     @staticmethod
     def _provenance(upd: dict, sources) -> None:
@@ -1075,8 +1142,12 @@ class CommsEngine:
             return
         upd["frame_sources"] = list(sources)
         upd["frame_provenance"] = "mixed" if len(sources) > 1 else "single"
+        if isinstance(sources, FrameSources) and sources.truncated:  # TD-13: bounded, and says so
+            upd["frame_sources_total"] = len(sources)
+            upd["frame_sources_truncated"] = True
         if len(sources) > 1:
-            note = (f"mixed frame: bytes of packets {list(sources)}; not an independent decode of this packet")
+            desc = sources.describe() if isinstance(sources, FrameSources) else str(list(sources))
+            note = (f"mixed frame: bytes of packets {desc}; not an independent decode of this packet")
             upd["reason"] = f"{upd['reason']} [{note}]" if upd.get("reason") else note
 
     def _incomplete_proposal(self, s: CommsSession, rec: dict):
