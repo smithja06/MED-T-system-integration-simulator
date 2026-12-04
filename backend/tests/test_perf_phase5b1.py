@@ -110,6 +110,7 @@ class FakeDocker:
         self.run_dir_of, self.applied, self.kernel_at_start = run_dir_of, applied, kernel_at_start
         self.workload, self.exit_code, self.run_s = workload, exit_code, run_s
         self.running = False
+        self.stats = False  # serve stats samples (memory_stats.limit follows the applied memory ceiling)
         self.final_exit = None
         self.stopped = threading.Event()
         self.removed = False
@@ -159,6 +160,10 @@ class FakeDocker:
                               "OOMKilled": False, "Error": ""}}
         if path.startswith("/images/"):
             return {"Architecture": "amd64"}
+        if "/stats" in path and self.running and self.stats:
+            return {"read": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + ".%09dZ" % (time.time_ns() % 10**9),
+                    "cpu_stats": {"cpu_usage": {"total_usage": time.perf_counter_ns()}},
+                    "memory_stats": {"usage": 40 * MiB, "limit": int(self.applied[1] * MiB)}}
         return {}
 
 
@@ -335,15 +340,27 @@ def test_legacy_records_derive_their_verification_state():
 RT = {"mode": "realtime", "fps": 30.0, "instrumentation": "reduced"}
 
 
-def test_realtime_cancellation_uses_the_actual_interval():
+def test_realtime_cancellation_uses_the_actual_interval(monkeypatch):
+    import medt_sim.perf.embedded as E
     w = Workload(EmbeddedSpec(**RT, warmup_s=0.2, measure_s=12.0))
-    t0 = time.monotonic()
-    threading.Timer(1.2, w.cancel.set).start()
+    marks = {}
+    real_phase = E.phase
+
+    def phase(name):  # independent observation: cancel 1.0 s after the actual measure_start marker
+        marks[name] = time.perf_counter()
+        if name == "measure_start":
+            def cancel():
+                marks["cancel"] = time.perf_counter()
+                w.cancel.set()
+            threading.Timer(1.0, cancel).start()
+        real_phase(name)
+    monkeypatch.setattr(E, "phase", phase)
     res = w.run()
-    wall = time.monotonic() - t0
     win = res["window"]
     assert res["status"] == "cancelled" and win["end"] == "cancelled" and win["requested_measure_s"] == 12.0
-    assert 0.85 <= win["elapsed_s"] <= 1.3 and win["elapsed_s"] < wall  # was: 12.0
+    # was 12.0: the window ends when processing stops after the cancel (at most one in-flight frame later)
+    assert win["elapsed_s"] == pytest.approx(marks["measure_end"] - marks["measure_start"], abs=0.08)
+    assert marks["cancel"] - marks["measure_start"] - 0.01 <= win["elapsed_s"] <=         marks["cancel"] - marks["measure_start"] + 0.1
     assert win["rates"]["completed_fps"] == pytest.approx(res["counts"]["completed"] / win["elapsed_s"], rel=1e-3)
     assert win["rates"]["completed_fps"] == pytest.approx(30, abs=4)
     assert win["cpu"]["interval_s"] == pytest.approx(win["elapsed_s"], abs=0.15)
@@ -432,3 +449,184 @@ def test_docker_named_pipe_requests_are_serialized_and_busy_opens_retried(monkey
     state["fail"] = C.PIPE_OPEN_ATTEMPTS
     with pytest.raises(OSError):
         api.get("/x")  # bounded: a pipe that never frees is still an error
+
+
+# ------------------------------------------------------------------------------------------------ 5B.2 cap at completion
+def slow(w, monkeypatch, seconds, first_only=False):
+    """Deterministic in-flight frame cost (stands in for a long OpenCV operation; nothing is interrupted)."""
+    orig, n = w.compute, {"i": 0}
+
+    def compute(*a, **k):
+        n["i"] += 1
+        if not first_only or n["i"] == 1:
+            time.sleep(seconds)
+        return orig(*a, **k)
+    monkeypatch.setattr(w, "compute", compute)
+
+
+def test_realtime_frame_crossing_the_deadline_is_not_completed(monkeypatch):
+    # review reproduction: 0.5 s cap, the only frame finishes ~1.2 s in, zero frames within budget -> was 'completed'
+    w = Workload(EmbeddedSpec(**RT, warmup_s=0.0, measure_s=0.8, max_duration_s=0.5))
+    slow(w, monkeypatch, 1.2, first_only=True)
+    res = w.run()
+    d, win = res["duration"], res["window"]
+    assert res["status"] == "incomplete" and win["end"] == "max_duration" and "was in flight" in res["reason"]
+    assert d["frame_completed_after_deadline"] is not None
+    assert d["deadline_exceeded"] and d["deadline_overshoot_s"] == pytest.approx(0.7, abs=0.1)
+    assert d["processing_elapsed_s"] == pytest.approx(1.2, abs=0.1) and d["teardown_s"] < 0.5
+    assert win["elapsed_s"] == pytest.approx(0.5, abs=0.01)  # the window never extends past the deadline
+    assert res["counts"]["completed"] == 0  # the frame completed after the deadline is not a member
+
+
+def test_throughput_final_frame_crossing_the_deadline_is_not_completed(monkeypatch):
+    # review reproduction: 2-frame target, the final frame crosses the cap -> was 'completed'
+    w = Workload(EmbeddedSpec(mode="throughput", warmup_frames=0, measure_frames=2, max_duration_s=0.6,
+                              instrumentation="reduced"))
+    slow(w, monkeypatch, 0.4)
+    res = w.run()
+    d = res["duration"]
+    assert res["status"] == "incomplete" and "exceeded during frame 1 (measured" in res["reason"]
+    assert d["frame_completed_after_deadline"] == 1 and d["deadline_exceeded"]
+    assert d["deadline_overshoot_s"] == pytest.approx(0.2, abs=0.1)
+    assert res["counts"]["completed"] == 2  # truthful work count; the target is still not met within budget
+    assert res["window"]["elapsed_s"] == pytest.approx(0.8, abs=0.1)
+
+
+def test_completion_before_the_deadline_stays_completed(monkeypatch):
+    w = Workload(EmbeddedSpec(mode="throughput", warmup_frames=1, measure_frames=3, max_duration_s=3.0,
+                              instrumentation="reduced"))
+    slow(w, monkeypatch, 0.05)
+    res = w.run()
+    assert res["status"] == "completed" and not res["duration"]["deadline_exceeded"]
+    assert res["duration"]["frame_completed_after_deadline"] is None
+    rt = Workload(EmbeddedSpec(**RT, warmup_s=0.1, measure_s=0.5, max_duration_s=3.0)).run()
+    assert rt["status"] == "completed" and not rt["duration"]["deadline_exceeded"]
+
+
+def test_realtime_window_ending_inside_the_budget_is_completed():
+    # the window (0.2 + 0.25 s) ends inside a 0.455 s budget; a late wake-up must not turn it into a cap failure
+    res = Workload(EmbeddedSpec(**{**RT, "fps": 2.0}, warmup_s=0.2, measure_s=0.25, max_duration_s=0.455)).run()
+    assert res["status"] == "completed" and res["window"]["end"] == "window_end"
+
+
+def test_deadline_during_warmup(monkeypatch):
+    rt = Workload(EmbeddedSpec(**RT, warmup_s=0.5, measure_s=1.0, max_duration_s=0.2)).run()
+    assert rt["status"] == "incomplete" and rt["window"]["measurement_started"] is False
+    assert rt["window"]["elapsed_s"] == 0.0 and rt["counts"]["completed"] == 0
+    w = Workload(EmbeddedSpec(mode="throughput", warmup_frames=5, measure_frames=5, max_duration_s=0.25,
+                              instrumentation="reduced"))
+    slow(w, monkeypatch, 0.1)
+    tp = w.run()
+    assert tp["status"] == "incomplete" and "(warm-up;" in tp["reason"] and tp["window"] is None
+
+
+def test_realtime_deadline_between_frames():
+    # 2 fps source: the deadline passes while waiting for the next frame (no in-flight work)
+    res = Workload(EmbeddedSpec(**{**RT, "fps": 2.0}, warmup_s=0.0, measure_s=5.0, max_duration_s=0.3)).run()
+    d = res["duration"]
+    assert res["status"] == "incomplete" and res["window"]["end"] == "max_duration"
+    assert d["deadline_overshoot_s"] < 0.06 and res["window"]["elapsed_s"] == pytest.approx(0.3, abs=0.06)
+    assert d["frame_completed_after_deadline"] is None and "in flight" not in res["reason"]
+
+
+def test_cancellation_and_failure_keep_their_semantics_under_a_cap(monkeypatch):
+    w = Workload(EmbeddedSpec(mode="throughput", warmup_frames=0, measure_frames=100, max_duration_s=0.5,
+                              instrumentation="reduced"))
+    slow(w, monkeypatch, 0.05)
+    threading.Timer(0.2, w.cancel.set).start()
+    assert w.run()["status"] == "cancelled"
+    f = Workload(EmbeddedSpec(**RT, warmup_s=0.0, measure_s=1.0, max_duration_s=0.3))
+
+    def boom(*a, **k):
+        time.sleep(0.4)  # fails AFTER the deadline: still a failure, not a cap outcome
+        raise RuntimeError("opencv exploded")
+    monkeypatch.setattr(f, "compute", boom)
+    res = f.run()
+    assert res["status"] == "failed" and "opencv exploded" in res["reason"]
+
+
+# ------------------------------------------------------------------------------------------------ 5B.2 limits during the run
+def test_sampled_limits_policy():
+    seen = lambda *combos: [{"mem_limit": m * MiB, "cfg_nano_cpus": int(c * 1e9), "cfg_memory": cm * MiB,
+                             "cfg_memory_swap": cm * MiB, "first_daemon_t": i, "last_daemon_t": i + 1, "samples": 3}
+                            for i, (c, cm, m) in enumerate(combos)]
+    ok = C.verify_sampled(SEVERE, seen((1, 256, 256)))
+    assert ok["valid"] and ok["samples"] == 3
+    # memory raised then restored: the mismatching combination is kept, so the run is invalid
+    mid = C.verify_sampled(SEVERE, seen((1, 256, 256), (2, 512, 512), (1, 256, 256)))
+    assert not mid["valid"] and {c["limit"] for c in mid["checks"]} == {"cpu", "memory"}
+    mem = [c for c in mid["checks"] if c["limit"] == "memory"][0]
+    assert (mem["requested"], mem["docker_configured"], mem["kernel_observed"]) == (256 * MiB, 512 * MiB, 512 * MiB)
+    assert mem["samples"] == 3 and mem["first_daemon_t"] == 1
+    # CPU quota changed alone (observable only as Docker's configuration)
+    cpu = C.verify_sampled(SEVERE, seen((2, 256, 256)))
+    assert not cpu["valid"] and [c["limit"] for c in cpu["checks"]] == ["cpu"]
+    assert cpu["checks"][0]["kernel_observed"] is None
+    # swap enabled mid-run (MemorySwap > Memory) is a mismatch even with the right memory limit
+    sw = seen((1, 256, 256))[0] | {"cfg_memory_swap": 512 * MiB}
+    assert [c["limit"] for c in C.verify_sampled(SEVERE, [sw])["checks"]] == ["swap"]
+    # unobserved values are not a disagreement
+    assert C.verify_sampled(SEVERE, [{"mem_limit": None, "cfg_nano_cpus": None, "cfg_memory": None,
+                                      "samples": 2}])["valid"]
+    # memory CONSUMPTION never enters; with no memory limit requested the stats ceiling (VM memory) is not compared
+    desk = C.verify_sampled(C.resolve_profile("desktop"), [{"mem_limit": 15 * 1024 * MiB, "cfg_nano_cpus": 0,
+                                                             "cfg_memory": 0, "samples": 2}])
+    assert desk["valid"]
+    # sampled evidence can invalidate, never verify alone
+    v = C.verify_observations(SEVERE, [("controller_start", hc(), None)], ok)
+    assert v["state"] == "unavailable"
+    v = C.verify_observations(SEVERE, [("controller_start", hc(), kern())], mid)
+    assert v["state"] == "mismatch" and v["decisive_source"] == "sampled_during_run"
+
+
+def test_mismatch_survives_sample_eviction(monkeypatch):
+    monkeypatch.setattr(C, "MAX_SAMPLES", 3)
+    m = C.Monitor(api=None, cid="x")
+    for i, mem in enumerate([512, 256, 256, 256, 256, 256]):
+        x = {"daemon_t": float(i), "mem_limit": mem * MiB, "cfg_nano_cpus": int(1e9), "cfg_memory": mem * MiB,
+             "cfg_memory_swap": mem * MiB}
+        m._tally(x)
+        m.samples.append(x)
+    assert all(s["mem_limit"] == 256 * MiB for s in m.samples)  # the 512 MiB sample was evicted
+    assert not C.verify_sampled(SEVERE, list(m.limits_seen.values()))["valid"]
+
+
+def test_launcher_rejects_limits_changed_and_restored_during_the_run(fake):
+    # review reproduction: requested 1 CPU / 256 MiB; raised to 2 / 512 during measurement; restored before the end;
+    # every kernel reading (start and end) matches -> was 'completed' + 'verified'
+    f = fake["make"](workload=embedded_result(cg_start=kern(), cg_end=kern()), run_s=1.2)
+    f.stats = True
+
+    def change():
+        time.sleep(0.3)
+        f.applied = (2.0, 512)
+        time.sleep(0.4)
+        f.applied = (1.0, 256)
+    threading.Thread(target=change, daemon=True).start()
+    rec = runner(fake, f).run()
+    v = rec["verification"]
+    assert rec["status"] == "resource_limits_not_applied" and v["state"] == "mismatch"
+    assert v["decisive_source"] == "sampled_during_run" and rec["workload_status"] == "completed"
+    assert {o["source"]: o.get("valid") for o in v["observations"] if o["available"]} == {
+        "controller_start": True, "workload_start": True, "workload_end": True, "sampled_during_run": False}
+    assert any(c["mem_limit"] == 512 * MiB for c in rec["limits_sampled"]["combinations"])
+    row = summarize(rec)
+    assert row["verification_state"] == "mismatch" and not row["valid_constrained_trial"]
+    assert (row["docker_cpus"], row["docker_memory_mib"], row["kernel_memory_mib"]) == (2.0, 512, 512)
+    assert row["kernel_cpus_observed"] is False and row["kernel_cpus"] is None
+    cmp = compare([rec])
+    assert cmp["diagnostic_only"] == [rec["id"]] and any("MISMATCHED" in w for w in cmp["warnings"])
+    lines = export_csv([rec]).splitlines()
+    vals = dict(zip(lines[0].split(","), lines[1].split(",")))
+    assert vals["verification_state"] == "mismatch" and vals["verification_source"] == "sampled_during_run"
+    assert vals["valid_constrained_trial"] == "False"
+
+
+def test_launcher_with_matching_sampled_limits_stays_verified(fake):
+    f = fake["make"](workload=embedded_result(cg_start=kern(), cg_end=kern()), run_s=0.6)
+    f.stats = True
+    rec = runner(fake, f).run()
+    assert rec["status"] == "completed" and rec["verification"]["state"] == "verified"
+    sampled = [o for o in rec["verification"]["observations"] if o["source"] == "sampled_during_run"][0]
+    assert sampled["valid"] and sampled["samples"] >= 3
+

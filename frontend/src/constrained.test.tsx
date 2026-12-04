@@ -31,6 +31,11 @@ const mism: ConstrainedRow = { ...base, id: "r-mis", name: "mismatched severe", 
   verification_state: "mismatch", verification_source: "workload_start", limits_verified: false, valid_constrained_trial: false,
   status: "resource_limits_not_applied", workload_status: "completed", flags: ["limits_mismatch"] };
 
+// 5B.2: memory limit raised to 512 MiB during the run and restored before the end; detected from the sampled limits
+const midrun: ConstrainedRow = { ...mism, id: "r-mid", name: "mid-run mismatch", requested_cpus: 1, requested_memory_mib: 256,
+  docker_cpus: 1, docker_memory_mib: 512, kernel_cpus: null, kernel_memory_mib: 512, kernel_cpus_observed: false,
+  kernel_memory_observed: true, verification_source: "sampled_during_run" };
+
 let calls: { url: string; init?: RequestInit }[];
 beforeEach(() => {
   resetToken();
@@ -39,7 +44,7 @@ beforeEach(() => {
     calls.push({ url, init });
     const json = (b: unknown, status = 200) => ({ ok: status < 400, status, statusText: "", json: async () => b });
     if (url === "/api/session-token") return json({ token: "t".repeat(32) });
-    if (url === "/api/constrained") return json({ directory_configured: true, runs: [base, sim, mism] });
+    if (url === "/api/constrained") return json({ directory_configured: true, runs: [base, sim, mism, midrun] });
     if (url.startsWith("/api/constrained/compare")) return json({ rows: [base, sim], differences: [
       { field: "workload", label: "workload boundary", values: { "r-emb": "embedded_workload", "r-sim": "complete_simulator" } }],
       warnings: ["Different workload boundaries: not the same work", "no figure here is physical Raspberry Pi CM4 performance."],
@@ -107,5 +112,16 @@ describe("Constrained runs", () => {
     const lim2 = screen.getByTestId("cr-limits");
     expect(within(lim2).getByText("Kernel observed").nextSibling?.textContent).toBe("unavailable (no kernel reading)");
     expect(within(screen.getByTestId("cr-row-r-sim")).getByText("NOT verified")).toBeTruthy();
+  });
+
+  it("a mismatch sampled during the run shows the sampled ceiling and never an unobserved CPU value as 'no limit'", async () => {
+    render(<ConstrainedRuns />);
+    await waitFor(() => expect(screen.getByTestId("cr-table")).toBeTruthy());
+    expect(within(screen.getByTestId("cr-row-r-mid")).getByText("MISMATCH")).toBeTruthy();
+    fireEvent.click(screen.getByLabelText("select mid-run mismatch"));
+    const lim = screen.getByTestId("cr-limits");
+    expect(within(lim).getByText("Docker configured").nextSibling?.textContent).toBe("1 CPU · 512 MiB limit");
+    expect(within(lim).getByText("Kernel observed (MISMATCH)").nextSibling?.textContent).toBe("CPU not observed · 512 MiB limit");
+    expect(within(lim).getByText(/limits sampled during the run/)).toBeTruthy();
   });
 });

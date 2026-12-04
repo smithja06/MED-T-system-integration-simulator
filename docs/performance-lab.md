@@ -451,6 +451,12 @@ Containers and constrained experiments are launched OUTSIDE the simulator by `sc
     Process CPU uses the interval between its own two CPU readings. It is source-limited.
   - `max_duration_s` (both modes) bounds warm-up + measurement from the moment the input is open; start-up and
     result writing are outside it. Reaching it before the target is `incomplete` with the partial window kept.
+    One monotonic deadline is checked between frames, after every frame (OpenCV is never interrupted) and before
+    the outcome is committed (Phase 5B.2): a frame completing after the deadline never satisfies the target, even
+    the last one, and real-time membership ends at the deadline. `duration` records `processing_elapsed_s`,
+    `deadline_exceeded`, `deadline_overshoot_s` (processing past the deadline, e.g. an in-flight frame),
+    `frame_completed_after_deadline` and `teardown_s` (closing the input, not budgeted) separately. Cancellation and
+    failures keep their own outcomes.
   - Complete simulator: the Laboratory's own `processing_fps`.
   - Latency: embedded = per-frame total (pipeline + classify + export + V1 encode); simulator = the vision pipeline
     total only. They are not the same work: compare stage rows (Canny, DIS) instead.

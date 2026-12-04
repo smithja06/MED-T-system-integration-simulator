@@ -42,6 +42,7 @@ from . import cgroup
 RECORD_SCHEMA = "medt-sim/container-experiment/1"
 IMAGE = os.environ.get("MEDT_SIM_IMAGE_TAG", "medt-sim:local")
 PIPE_OPEN_ATTEMPTS = 8  # bounded retry of a busy Docker named pipe (~0.7 s in total)
+MAX_LIMIT_COMBINATIONS = 32  # distinct sampled limit combinations kept per run (then one "overflow" bucket)
 RESULT_WAIT_S = 30.0  # bounded wait for the lab's saved result after a launcher cancel / deadline (Mode A)
 MAX_SAMPLES = 21_600  # 6 h at 1 Hz
 MiB = 1024 * 1024
@@ -246,12 +247,69 @@ def _observed(kernel: Optional[dict]) -> bool:
     return not ({"cpu.max", "memory.max"} & missing)
 
 
-def verify_observations(p: dict, observations: list[tuple[str, dict, Optional[dict]]]) -> dict:
+def verify_sampled(p: dict, seen: list[dict]) -> Optional[dict]:
+    """Limits sampled DURING the run by the external collector, checked like any other reading.
+
+    Compared only where the semantics match the request: Docker's configured CPU quota and memory limit, and the
+    memory ceiling the kernel reports through stats (only when a memory limit was requested: without one, stats
+    report the VM's memory, not a limit). The CPU quota is not in the stats, so its kernel value is not sampled.
+    Returns None when nothing was sampled. A mismatch in ANY sampled combination is a mismatch for the run.
+    """
+    seen = [e for e in seen if "samples" in e]
+    if not seen:
+        return None
+    want_mem = p["memory_mib"] * MiB if p.get("memory_mib") is not None else None
+    bad, checks_ok = [], None
+    for e in seen:
+        if "mem_limit" not in e:  # the overflow bucket: too many distinct combinations is itself not a stable limit
+            bad.append({"limit": "sampled_limits", "requested": None, "docker_configured": None,
+                        "kernel_observed": None, "ok": False, "note": "more than "
+                        f"{MAX_LIMIT_COMBINATIONS} distinct limit combinations sampled during the run"})
+            continue
+        nano, mem, ceiling = e.get("cfg_nano_cpus"), e.get("cfg_memory"), e.get("mem_limit")
+        checks = []  # only values that were actually observed; a missing value is never a disagreement
+        if nano is not None:
+            cpu_cfg = nano / 1e9 or None
+            checks.append({"limit": "cpu", "requested": p.get("cpus"), "docker_configured": cpu_cfg,
+                           "kernel_observed": None, "ok": abs((cpu_cfg or 0) - (p.get("cpus") or 0)) < 1e-3,
+                           "note": "CPU quota sampled from Docker's configuration; the kernel quota is not in the "
+                                   "stats"})
+        if mem is not None or (want_mem is not None and ceiling is not None):
+            ok = True
+            if mem is not None:
+                ok = (mem or None) == want_mem
+            if want_mem is not None and ceiling is not None:
+                ok = ok and ceiling == want_mem
+            checks.append({"limit": "memory", "requested": want_mem, "docker_configured": mem or None if mem
+                           is not None else None, "kernel_observed": ceiling if want_mem is not None else None,
+                           "ok": ok, **({} if want_mem is not None else {
+                               "note": "no memory limit requested: the stats ceiling is the VM's memory and is "
+                                       "not compared"})})
+        swap = e.get("cfg_memory_swap")
+        if want_mem is not None and mem is not None and swap is not None:  # swap disabled = MemorySwap == Memory
+            checks.append({"limit": "swap", "requested": 0, "docker_configured": swap - mem, "kernel_observed": None,
+                           "ok": swap == mem, "note": "swap sampled from Docker's configuration only"})
+        if not checks:
+            continue
+        for c in checks:
+            c.update(first_daemon_t=e.get("first_daemon_t"), last_daemon_t=e.get("last_daemon_t"),
+                     samples=e.get("samples"))
+        if all(c["ok"] for c in checks):
+            checks_ok = checks_ok or checks
+        else:
+            bad.extend(c for c in checks if not c["ok"])
+    return {"valid": not bad, "checks": bad or checks_ok or [],
+            "combinations": len(seen), "samples": sum(e["samples"] for e in seen)}
+
+
+def verify_observations(p: dict, observations: list[tuple[str, dict, Optional[dict]]],
+                        sampled: Optional[dict] = None) -> dict:
     """One verification policy for EVERY piece of kernel evidence (controller reads and the workload's own reads).
 
     ``observations``: (source, Docker HostConfig at that time, cgroup reading or None). State:
-    * ``mismatch``: at least one available reading disagrees with the request (or Docker's configuration);
-    * ``verified``: at least one reading is available and every available reading matches;
+    * ``mismatch``: at least one available reading disagrees with the request (or Docker's configuration),
+      including limits sampled DURING the run (``sampled``, Phase 5B.2): a later restore cannot erase it;
+    * ``verified``: at least one kernel reading is available and every available reading matches;
     * ``unavailable``: no reading at all (never presented as verified).
     """
     per = []
@@ -261,10 +319,16 @@ def verify_observations(p: dict, observations: list[tuple[str, dict, Optional[di
             continue
         v = verify(p, {"HostConfig": host_config or {}}, kernel)
         per.append({"source": source, "available": True, "valid": v["valid"], "checks": v["checks"]})
+    if sampled is not None:
+        per.append({"source": "sampled_during_run", "available": True, "valid": sampled["valid"],
+                    "checks": sampled["checks"], "combinations": sampled["combinations"],
+                    "samples": sampled["samples"]})
     avail = [o for o in per if o["available"]]
     bad = [o for o in avail if not o["valid"]]
-    state = "unavailable" if not avail else "mismatch" if bad else "verified"
-    decisive = bad[0] if bad else (avail[0] if avail else None)
+    # sampled limits can INVALIDATE a run but never verify it alone: verification needs a full kernel reading
+    kernel = [o for o in avail if o["source"] != "sampled_during_run"]
+    state = "mismatch" if bad else "verified" if kernel else "unavailable"
+    decisive = bad[0] if bad else (kernel[0] if kernel else None)
     checks = decisive["checks"] if decisive else [
         {"limit": "kernel", "requested": None, "docker_configured": None, "kernel_observed": None, "ok": False,
          "note": "no kernel cgroup reading was available: limits not verified"}]
@@ -312,6 +376,9 @@ class Monitor(threading.Thread):
         self.dropped = 0
         self.errors: list[str] = []
         self.stop_evt = threading.Event()
+        # Phase 5B.2: every distinct resource-limit combination seen during the run, with first/last time and count.
+        # Bounded, and independent of the bounded sample deque, so evicted samples cannot erase a mismatch.
+        self.limits_seen: dict = {}
 
     def sample(self) -> Optional[dict]:
         s = self.api.get(f"/containers/{self.cid}/stats?stream=false&one-shot=true")
@@ -329,7 +396,31 @@ class Monitor(threading.Thread):
                 "mem_current": m.get("usage"), "mem_limit": m.get("limit"), "anon": st.get("anon"),
                 "file": st.get("file"), "inactive_file": st.get("inactive_file"),
                 "kernel": (st.get("kernel_stack") or 0) + (st.get("slab") or 0),
-                "pids": (s.get("pids_stats") or {}).get("current")}
+                "pids": (s.get("pids_stats") or {}).get("current"), **self._limits_now(m)}
+
+    def _limits_now(self, m: dict) -> dict:
+        """Limits in force at this sample: Docker's configured CPU/memory (inspect) and the memory CEILING the stats
+        report from the kernel cgroup (``memory_stats.limit``; memory USAGE is never a limit)."""
+        try:
+            h = (self.api.get(f"/containers/{self.cid}/json") or {}).get("HostConfig") or {}
+        except Exception:  # noqa: BLE001 - container may be gone; the stats part of the sample is still valid
+            h = {}
+        return {"cfg_nano_cpus": h.get("NanoCpus"), "cfg_memory": h.get("Memory"),
+                "cfg_memory_swap": h.get("MemorySwap")}
+
+    def _tally(self, x: dict) -> None:
+        key = (x.get("mem_limit"), x.get("cfg_nano_cpus"), x.get("cfg_memory"), x.get("cfg_memory_swap"))
+        e = self.limits_seen.get(key)
+        if e is None:
+            if len(self.limits_seen) >= MAX_LIMIT_COMBINATIONS:
+                key = ("overflow",)
+                e = self.limits_seen.setdefault(key, {"first_daemon_t": x["daemon_t"], "samples": 0})
+            else:
+                e = self.limits_seen[key] = {"mem_limit": key[0], "cfg_nano_cpus": key[1], "cfg_memory": key[2],
+                                             "cfg_memory_swap": key[3], "first_daemon_t": x["daemon_t"],
+                                             "samples": 0}
+        e["samples"] += 1
+        e["last_daemon_t"] = x["daemon_t"]
 
     def run(self):
         while not self.stop_evt.is_set():
@@ -337,6 +428,7 @@ class Monitor(threading.Thread):
             try:
                 x = self.sample()
                 if x is not None:
+                    self._tally(x)
                     if len(self.samples) == self.samples.maxlen:
                         self.dropped += 1
                     self.samples.append(x)
@@ -719,7 +811,11 @@ class ContainerRun:
                 obs.append(("workload_end", hc1, result.get("cgroup_end")))
             if self.workload == "complete_simulator":
                 obs.append(("controller_end", hc1, rec.get("kernel_observed_end")))
-            rec["verification"] = verify_observations(self.profile, obs)
+            seen = list(mon.limits_seen.values()) if mon else []
+            rec["limits_sampled"] = {"combinations": seen, "note": (
+                "limits sampled by the external collector at each stats sample (Docker configuration + the stats "
+                "memory ceiling); a change that starts and ends entirely between two samples cannot be detected")}
+            rec["verification"] = verify_observations(self.profile, obs, verify_sampled(self.profile, seen))
         samples = list(mon.samples) if mon else []
         cpus = self.profile.get("cpus")
         ph = rec.get("phases_daemon_t") or {}

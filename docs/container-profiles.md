@@ -58,6 +58,22 @@ inspected again at the end (`docker_configured_end`), so a limit changed during 
 An unusable controller start read does not refuse the run: verification is decided from every reading at the end.
 `verification.observations` lists each reading and its result; `decisive_source` names the one that decided.
 
+**Limits sampled during the run (Phase 5B.2).** The existing external monitor also records, at every stats sample,
+Docker's configured CPU quota and memory limit (`HostConfig`) and the memory ceiling the stats report
+(`memory_stats.limit`, the kernel cgroup limit, never memory consumption). Each distinct combination is tallied in
+`record.limits_sampled` with its first and last daemon time and sample count; the tally is kept apart from the bounded
+sample buffer, so an evicted sample cannot erase it (at most 32 combinations, then an `overflow` entry, itself a
+mismatch). It joins the policy as the `sampled_during_run` observation:
+
+- only equivalent semantics are compared: CPU = Docker's configured quota (the kernel CPU quota is not in the stats,
+  so `kernel_observed` is null and the panel says "CPU not observed"); memory = Docker's configured limit and the
+  stats ceiling. Without a requested memory limit the stats ceiling is the VM's memory and is not compared;
+- a disagreement at any sample makes the run `resource_limits_not_applied` (decided by `sampled_during_run`); restoring
+  the limits later cannot erase it. The workload's outcome and measurements are kept for diagnosis;
+- sampled evidence can invalidate a run but never verify it alone: `verified` still needs a kernel cgroup reading;
+- **limitation:** this is sampled verification. A change that starts and ends entirely between two samples (default
+  interval 1 s) cannot be detected. Kernel readings at start and end still catch any change that persists to the end.
+
 **Enforcement evidence** (`python scripts/medt_container.py verify --profile severe`): see `phase-05b-handoff.md` §6.
 The CPU check runs 2 busy processes under a 1-CPU quota: CPU equivalents settle at the quota and periods are
 throttled. The memory check allocates in a child process with swap disabled: the kernel OOM-kills the child at the

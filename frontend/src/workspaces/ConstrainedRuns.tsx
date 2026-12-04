@@ -44,8 +44,11 @@ function Limits({ r }: { r: ConstrainedRow }) {
     <table data-testid="cr-limits"><tbody>
       <tr><th>Requested</th><td>{lim(r.requested_cpus, r.requested_memory_mib)}</td></tr>
       <tr><th>Docker configured</th><td>{r.docker_limits_known ? lim(r.docker_cpus, r.docker_memory_mib) : NA}</td></tr>
-      <tr><th>{kernelLabel}</th><td>{r.kernel_limits_known ? lim(r.kernel_cpus, r.kernel_memory_mib) : "unavailable (no kernel reading)"}</td></tr>
-      <tr><th>Verification</th><td><Verified r={r} />{r.verification_source ? <span className="muted small"> · {r.verification_source}</span> : null}</td></tr>
+      <tr><th>{kernelLabel}</th><td>{!r.kernel_limits_known ? "unavailable (no kernel reading)"
+        : r.kernel_cpus_observed === false
+          ? `CPU not observed · ${r.kernel_memory_observed === false ? "memory not observed" : (r.kernel_memory_mib == null ? "no memory limit" : `${r.kernel_memory_mib} MiB limit`)}`
+          : lim(r.kernel_cpus, r.kernel_memory_mib)}</td></tr>
+      <tr><th>Verification</th><td><Verified r={r} />{r.verification_source ? <span className="muted small"> · {r.verification_source === "sampled_during_run" ? "limits sampled during the run" : r.verification_source}</span> : null}</td></tr>
     </tbody></table>
   );
 }

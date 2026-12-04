@@ -92,6 +92,8 @@ export interface ConstrainedRow {
   requested_cpus: number | null; requested_memory_mib: number | null;
   docker_limits_known: boolean; docker_cpus: number | null; docker_memory_mib: number | null;
   kernel_limits_known: boolean; kernel_cpus: number | null; kernel_memory_mib: number | null;
+  /** 5B.2: false when the deciding evidence did not observe that kernel value (sampled CPU quota) */
+  kernel_cpus_observed?: boolean; kernel_memory_observed?: boolean;
   verification_state: "verified" | "mismatch" | "unavailable" | "not_applicable";
   verification_source?: string | null;
   limits_verified: boolean | null; valid_constrained_trial: boolean; workload_status?: string | null;

@@ -150,11 +150,23 @@ def _limits(rec: dict) -> dict:
         out["docker_cpus"] = (dc.get("NanoCpus") or 0) / 1e9 or None
         out["docker_memory_mib"] = round(dc["Memory"] / MiB, 2) if dc.get("Memory") else None
     checks = {c.get("limit"): c for c in (_g(rec, "verification", "checks") or [])}
+    sampled = _g(rec, "verification", "decisive_source") == "sampled_during_run"
+    if state == "mismatch" and ("cpu" in checks or "memory" in checks):
+        # the Docker values that go with the deciding evidence (a later restore must not hide them)
+        if "cpu" in checks:
+            out["docker_cpus"] = checks["cpu"].get("docker_configured") or None
+        if "memory" in checks:
+            dm = checks["memory"].get("docker_configured")
+            out["docker_memory_mib"] = round(dm / MiB, 2) if isinstance(dm, (int, float)) and dm else None
+        out["docker_limits_known"] = True
     if state in ("verified", "mismatch") and ("cpu" in checks or "memory" in checks):
         out["kernel_limits_known"] = True
         out["kernel_cpus"] = _g(checks, "cpu", "kernel_observed")
         km = _g(checks, "memory", "kernel_observed")
         out["kernel_memory_mib"] = round(km / MiB, 2) if isinstance(km, (int, float)) else None
+    # a value that was not observed is not "no limit" (sampled CPU quota: Docker's configuration only)
+    out["kernel_cpus_observed"] = out["kernel_limits_known"] and not (sampled or "cpu" not in checks)
+    out["kernel_memory_observed"] = out["kernel_limits_known"] and "memory" in checks
     return out
 
 
@@ -221,7 +233,8 @@ def compare(recs: list[dict]) -> dict:
 
 CSV_FIELDS = ["id", "name", "status", "workload_status", "valid_constrained_trial", "workload", "execution",
               "benchmark_mode", "profile", "requested_cpus", "requested_memory_mib", "docker_cpus", "docker_memory_mib",
-              "kernel_cpus", "kernel_memory_mib", "verification_state", "verification_source", "limits_verified",
+              "kernel_cpus", "kernel_cpus_observed", "kernel_memory_mib", "verification_state",
+              "verification_source", "limits_verified",
               "architecture", "emulated", "input", "instrumentation", "receiver_profile", "process_width",
               "compensation", "cv_threads", "opencv_threads", "fps", "processing_only_fps", "input_fps",
               "superseded_fraction", "latency_p50_ms", "latency_p95_ms", "frames", "packets", "cpu_equivalents",
