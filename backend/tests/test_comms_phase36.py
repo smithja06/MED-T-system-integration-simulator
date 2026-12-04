@@ -152,11 +152,21 @@ def test_d_stale_reply_to_an_earlier_request_rejected(host):
 
 def test_d_repeated_same_operation_reply_cannot_satisfy_a_later_request(host):
     h = host()
+    real = h.run(8000)  # a GENUINE RUN reply
+    h._replies.put(json.dumps(real))  # a repeated copy of it (same id, same operation)
+    with pytest.raises(NativeProtocolError, match=f"reply to request {real['id']}"):
+        h.run(12000)  # the repeated reply can never satisfy the next request
+    assert h.failed
+
+
+def test_d_injected_duplicate_with_impossible_content_is_rejected_immediately(host):
+    # Phase 3.7: a correctly addressed RUN reply copied from a STATE reply (time 0 for RUN 8000) is now rejected on
+    # semantics at once, instead of being accepted once as indistinguishable.
+    h = host()
     dup = next_reply_template(h)
-    h._replies.put(json.dumps(dup))  # an extra copy with the right id and operation
-    assert h.run(8000)["id"] == dup["id"]  # indistinguishable from the real one, so it is accepted once ...
-    with pytest.raises(NativeProtocolError, match=f"reply to request {dup['id']}"):
-        h.run(12000)  # ... but the child's real reply to that request can never satisfy the next request
+    h._replies.put(json.dumps(dup))
+    with pytest.raises(NativeProtocolError, match="semantic violation"):
+        h.run(8000)
     assert h.failed
 
 

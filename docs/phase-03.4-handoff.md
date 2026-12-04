@@ -120,6 +120,26 @@ PASS  Scenario B: start=CommsStartRollbackIncomplete; failed child still owned b
 - **Frontend types.** The frontend TypeScript union does not list the new `start_failed` state. The UI shows the state verbatim and offers Stop (its existing behaviour for non-idle states), so the UI can retry cleanup, but no dedicated failed-startup view was added (frontend out of scope).
 - **Truthful, not forced.** A resource that never releases (for example a child that survives kill) keeps the subsystem in `start_failed`/`retiring` indefinitely. This is intended.
 
+## Phase 3.7 closure: native IPC semantic integrity and atomic application accounting (2026-12-03)
+
+Codex's review of `399a457` found two problems:
+- **Impossible but well-formed reply:** a correctly correlated, well-formed RUN reply with an impossible timeline (`now_us` 0 and `rx_pending` 0 for `RUN 50000`, before the bytes had even arrived) was counted as a firmware application at 0 µs.
+- **Huge integer:** a JSON integer `10**400` in `led_on` raised a raw `OverflowError` (HTTP 500, packet unresolved, host healthy).
+
+**Correction:**
+- total numeric validators;
+- a firmware model used for per-operation semantic checks (`native-firmware-host.md` §9);
+- a fail-closed catch-all for validator exceptions;
+- an atomic `RX` in the internal C++ host;
+- runtime accounting that keeps genuine transport events and marks receiver outcomes failed;
+- output published only while running.
+
+**Evidence:**
+- `scripts/repro_phase37.py`: both cases FAIL on `399a457` and fail closed after. For A, the child's true state is read independently: `now_us` 0, 15 bytes pending, depth 0.
+- `backend/tests/test_comms_phase37.py`: 147 tests on real children, including a 121-case numeric matrix and 12 time/output consistency cases.
+- IPC and ownership suites: 408 passed, 2 skipped, 5/5 runs, with 0 `medt_fw_host` processes left.
+- **One Phase 3.6 test changed.** `test_d_repeated_same_operation_reply_…` now duplicates a *genuine* RUN reply to keep its purpose. Its old STATE-derived injection is rejected immediately on semantics and has its own new test.
+
 ## Phase 3.6 closure: native IPC reply validation and request correlation (2026-12-03)
 
 Codex's review of `1aac2ca` found two problems:

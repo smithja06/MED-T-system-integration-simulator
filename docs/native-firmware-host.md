@@ -126,3 +126,49 @@ This applies to the internal host IPC only. The MED-T V1 UART format, the sketch
   - Ownership of the process, pipes and readers is unaffected: Stop and shutdown retire a failed host with the normal cleanup contract.
 - **Correlated errors.** An `ok:false` reply carrying the right id (for example "RUN span exceeds 10 s") rejects only that request; the host stays usable.
 - **Runtime.** Any `NativeHostError` puts the session in `error`. Manual Send gets a structured error (API 502 `native_host_failed`, then 409 while the session is not running). A continuous worker stops making requests and stays owned until reaped. Packet traces record `native_host_failed`; success counters are not incremented.
+
+## 9. IPC validation boundary and operation semantics (Phase 3.7)
+
+A reply reaches the runtime only after all of these stages pass, in order:
+1. JSON syntax;
+2. object shape;
+3. request id;
+4. operation;
+5. exact field set;
+6. total numeric domains;
+7. operation semantics against the host's firmware model (`_FwModel`).
+
+The model is committed only after every stage passes. Any failure, including an unexpected exception inside a validator, raises `NativeProtocolError` and fails the host closed (§8). A correlated `ok:false` rejection is still not a protocol violation.
+
+**Numeric validation is total.** Types are checked before any arithmetic or conversion:
+- `bool` never counts as a number;
+- integers must be `type(v) is int`, compared with exact bounds (int64; arbitrarily large JSON integers are rejected by comparison, never converted);
+- floats must be finite;
+- strings, null and fractions are rejected where an integer is required.
+
+**Firmware facts the checks rely on** (derived from the pinned sketch and the mock HAL):
+- The mock advances time only in `delayMicroseconds`. `loop()` runs 4 rows × `delayMicroseconds(1000)`, so `LOOP_US = 4000`.
+- `RUN <until>` takes an **absolute** virtual time; the C++ host calls `loop()` while `now < until`.
+- The sketch reads Serial at the start of `loop()` and after every row, so the last read happens at the reply's `now_us`. Each read stops at the first byte that has not arrived.
+- `depthIntensity = {25, 60, 100}` and the globals are zero-initialised, so depth ∈ {0, 25, 60, 100} and blink ∈ {0, 1, 2}.
+- Each loop makes exactly 16 `setPin` calls and 20–24 `digitalWrite` calls. `setPWMFreq` runs only in `setup()`.
+- An LED is lit only while its row is HIGH (1000 of every 4000 µs).
+
+| Operation | Advances firmware time | Changes receiver state | Consumes pending bytes | Semantic checks |
+|---|---|---|---|---|
+| Handshake (`ready`) | – | – | – | Exact shape, no id. Model starts at `now_us`, nothing pending, zero outputs, window 0, empty trace. |
+| `RX t0 byte_us hex` (FW-01) / `RXV hex t…` (runtime) | no | queue only | no | `queued` = n; `rx_pending` = previous + n. The arrival times are computed exactly as the C++ host computes them. **`RX` is now atomic** in the host (parse-then-queue, like `RXV`), so a rejected request changes nothing. |
+| `RUN until` (`until > now`) | yes | yes | yes | `until ≤ now_us < until + LOOP_US` (at most one loop of overshoot); `window_us = now_us − previous now`; `1 ≤ loops ≤ window_us`. `rx_pending` = previous − exactly the longest FIFO prefix with arrival ≤ `now_us` (nothing is consumed before it arrives; everything that has arrived is consumed). Depth/blink/input index/discarding change only if bytes were consumed. Events: Δpca = 16·loops, Δgpio ∈ [20·loops, 24·loops], Δfreq = 0. Trace is non-empty, time-ordered and inside `[now_us − window_us, now_us]`. `led_on ≤ 0.25`. |
+| `RUN until` (`until ≤ now`) | no | no | no | `now_us` unchanged, loops 0, window 0, nothing consumed, outputs unchanged |
+| `STATE` | no | no | no | Must repeat the last confirmed state exactly: time, pending count, window, outputs, LED drive, events, trace |
+| `QUIT` | – | – | – | Cleanup only; no reply is read (ownership-aware `close()`) |
+
+Trace retrieval is part of the `RUN`/`STATE` replies (`tail`, `events`); there is no separate operation.
+
+**Trust boundary.** These checks reject structurally valid but impossible replies, using the request parameters, the virtual timeline and the known receive queue. They do not re-implement the firmware's packet decoding in Python, and a child that fabricates an entirely self-consistent execution history is outside the threat model. Nothing here proves firmware execution cryptographically.
+
+**Runtime accounting.**
+- **Validation before commit:** a RUN is resolved only after its reply passes every check, and receiver outcomes are planned first and committed together.
+- **Transport kept:** on any native failure, the virtual-transport events that genuinely happened stay recorded (`stage` keeps `delivered` / `transmitting` / `queued`, along with delivery times and byte counts).
+- **Outcomes marked failed:** each unresolved receiver outcome becomes `native_host_failed` (never accepted, rejected or applied), and no success counter moves.
+- **Health:** the session goes to `error`, the published output is withheld, and a non-protocol exception in receiver processing also fails the host closed.

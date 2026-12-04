@@ -141,13 +141,15 @@ int main() {
       if (!in || hex.size() % 2 || byte_us < 0) { reply_error("bad RX"); continue; }
       size_t n = hex.size() / 2;
       bool okhex = true;
+      std::vector<std::pair<uint64_t, uint8_t>> items;  // Phase 3.7: parse everything first, then queue (atomic)
       for (size_t i = 0; i < n; i++) {
         unsigned v;
         if (std::sscanf(hex.c_str() + 2 * i, "%2x", &v) != 1) { okhex = false; break; }
         uint64_t at = (uint64_t)t0 + (uint64_t)((double)(i + 1) * byte_us + 0.5);
-        Serial.rx.emplace_back(at, (uint8_t)v);
+        items.emplace_back(at, (uint8_t)v);
       }
       if (!okhex) { reply_error("bad hex"); continue; }
+      for (auto& it : items) Serial.rx.push_back(it);
       std::cout << "{\"ok\":true,\"cmd\":\"rx\"" << idf() << ",\"queued\":" << n << ",\"rx_pending\":" << Serial.rx.size() << "}" << std::endl;
       continue;
     }

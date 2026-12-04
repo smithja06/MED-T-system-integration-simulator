@@ -124,3 +124,14 @@ Codex's review of `1aac2ca` left native IPC reply validation and request correla
 | 6 | Native output traces observable | **Pass**: replies are validated before use, so traces come only from correlated, well-formed firmware replies |
 | 17 | Obsolete telemetry cannot become current | **Pass**: a stale, duplicate, foreign or delayed reply can never satisfy a later request (the host fails closed) |
 | 20 | Automated validation | **Pass**: IPC/ownership suites 260 passed / 2 skipped, 5/5 runs; full backend 471 passed / 2 skipped |
+
+## Phase 3.7 update (2026-12-03)
+
+Codex's review of `399a457` raised B-03G.1 (an impossible correlated RUN reply produced an application) and B-03G.2 (a numeric validation exception escaped). Both are resolved (`native-firmware-host.md` §9; Phase 3.7 closure in `phase-03.4-handoff.md`). **Phase 3 is not declared approved until Codex verifies this.**
+
+| # | Criterion | Phase 3.7 result |
+|---|---|---|
+| 2 | A packet cannot reach a receiver (or be applied) before complete scheduled delivery | **Pass**: RUN replies must consume exactly the bytes that have arrived by `now_us`; an earlier "application" is rejected |
+| 6 | Native output traces observable | **Pass**: traces must be time-ordered inside the reported window, with exact per-loop event counts |
+| 14 | Fault injection produces testable outcomes | **Pass**: structural, numeric and semantic violations all fail closed with diagnostics; transport history is kept |
+| 20 | Automated validation | **Pass**: IPC/ownership suites 408 passed / 2 skipped, 5/5 runs; full backend 655 passed / 2 skipped |

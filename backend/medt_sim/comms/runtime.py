@@ -625,16 +625,27 @@ class CommsEngine:
                         self._on_arrivals(s, arrivals)
                         for a, v in verdicts:
                             self._resolve_experimental(s, a.packet_seq, v)
-            except NativeHostError as e:
+            except Exception as e:
+                # Phase 3.7: nothing from the failed operation has been committed (validation precedes commit).
+                # Genuine virtual-transport events are kept; every unresolved receiver outcome becomes an explicit
+                # failure (never a firmware acceptance, rejection or application). Any non-protocol exception here
+                # fails the host closed too, so the request/reply channel can never be reused.
+                if not isinstance(e, NativeHostError):
+                    if s.host is not None and not s.host.failed:
+                        s.host.failed = f"receiver processing failure: {type(e).__name__}: {e}"
+                    e = NativeHostError(f"receiver processing failure: {type(e).__name__}: {e}")
                 with s.lock:
+                    self._on_arrivals(s, arrivals)  # what the UART actually delivered stays recorded
                     s.counts["failed"] += 1
                     s.state, s.error = "error", f"native firmware host failed: {e}"
                     for r in list(s.records.values()):
-                        r["result"], r["stage"], r["reason"] = "native_host_failed", "failed", str(e)
+                        if r["result"] is None:
+                            r["result"], r["reason"], r["applied"] = "native_host_failed", str(e), None
+                            r["receiver_time_basis"] = None  # stage keeps the genuine transport stage reached
                     s.in_flight.clear()
                     s.awaiting.clear()
                     s.records.clear()
-                raise
+                raise e
             with s.lock:
                 for seq, r in list(s.records.items()):  # release finished records (verdicts attached first)
                     if r["result"] is not None:
@@ -735,44 +746,59 @@ class CommsEngine:
 
     def _resolve_native(self, s: CommsSession, out: dict, horizon: int) -> None:
         # The firmware's clock ends the window at out["now_us"] >= horizon (RUN finishes the loop() in progress).
-        # Consumption and application are only known to have happened BY that firmware time.
+        # Consumption and application are only known to have happened BY that firmware time. ``out`` has passed
+        # the host's structural and semantic validation. Phase 3.7: every outcome is PLANNED first and committed
+        # afterwards, so a failure while planning leaves no partial counters, records or output behind.
         fw_now = out["now_us"]
         consumed = s.receiver.consumed
         ready = [x for x in s.awaiting if x[0] < consumed]
-        s.awaiting = [x for x in s.awaiting if x[0] >= consumed]
         last_acc = max((i for i, (_, _, v) in enumerate(ready) if v.accepted), default=None)
+        plan, deltas, last_accepted, last_applied = [], {}, s.last_accepted_seq, s.last_applied_seq
         for i, (_, seq, v) in enumerate(ready):
             rec = s.records.get(seq)
             if rec is None or rec["result"] == "incomplete":
-                if rec is not None:
-                    self._maybe_release(s, rec)
+                plan.append((rec, None))
                 continue
-            self._apply_verdict_fields(rec, v)
-            rec["vt_receiver_us"], rec["receiver_time_basis"] = fw_now, "firmware_consumed_by_window_end"
+            upd = {"vt_receiver_us": fw_now, "receiver_time_basis": "firmware_consumed_by_window_end",
+                   "reason_basis": v.reason_basis}
+            if v.decoded is not None and v.decoded.frame_id is not None:
+                upd["decoded_frame_id"] = v.decoded.frame_id
+            if v.accepted:
+                upd["decoded_states"] = list(v.decoded.states)
             if not v.accepted:
-                rec["result"], rec["reason"], rec["stage"], rec["applied"] = "rejected", v.reason, "decoded", False
-                s.counts["rejected"] += 1
+                upd.update(result="rejected", reason=v.reason, stage="decoded", applied=False)
+                deltas["rejected"] = deltas.get("rejected", 0) + 1
             elif i == last_acc:
                 states = v.decoded.states
                 holds = (out["depth"] == [INTENSITY[x & 3] for x in states] and out["blink"] == [x >> 2 for x in states])
-                s.counts["accepted"] += 1
-                s.last_accepted_seq = seq
+                deltas["accepted"] = deltas.get("accepted", 0) + 1
+                last_accepted = seq
                 if holds:
-                    rec["result"], rec["reason"], rec["stage"], rec["applied"] = "accepted", None, "applied", True
-                    rec["reason_basis"], rec["vt_applied_us"] = "firmware_observed", fw_now
-                    s.counts["applied"] += 1
-                    s.last_applied_seq = seq
+                    upd.update(result="accepted", reason=None, stage="applied", applied=True,
+                               reason_basis="firmware_observed", vt_applied_us=fw_now)
+                    deltas["applied"] = deltas.get("applied", 0) + 1
+                    last_applied = seq
                 else:
-                    rec["result"], rec["stage"], rec["applied"] = "accepted_not_observed", "decoded", False
-                    rec["reason"] = "host decoder accepted, firmware state does not match"
-                    s.counts["not_observed"] += 1
+                    upd.update(result="accepted_not_observed", stage="decoded", applied=False,
+                               reason="host decoder accepted, firmware state does not match")
+                    deltas["not_observed"] = deltas.get("not_observed", 0) + 1
             else:
-                rec["result"], rec["stage"], rec["applied"] = "accepted", "decoded", None
-                rec["reason"] = "overwritten by a later accepted frame in the same firmware window (not observable)"
-                s.counts["accepted"] += 1
-                s.counts["not_observed"] += 1
-                s.last_accepted_seq = seq
-            self._maybe_release(s, rec)
+                upd.update(result="accepted", stage="decoded", applied=None,
+                           reason="overwritten by a later accepted frame in the same firmware window (not observable)")
+                deltas["accepted"] = deltas.get("accepted", 0) + 1
+                deltas["not_observed"] = deltas.get("not_observed", 0) + 1
+                last_accepted = seq
+            plan.append((rec, upd))
+        # ---- commit (plain assignments only)
+        s.awaiting = [x for x in s.awaiting if x[0] >= consumed]
+        for rec, upd in plan:
+            if rec is not None and upd is not None:
+                rec.update(upd)
+            if rec is not None:
+                self._maybe_release(s, rec)
+        for k, n in deltas.items():
+            s.counts[k] += n
+        s.last_accepted_seq, s.last_applied_seq = last_accepted, last_applied
 
     def _update_in_flight(self, s: CommsSession, horizon: int) -> None:
         for r in s.uart.pending():
@@ -829,7 +855,8 @@ class CommsEngine:
                     "ipc_ms_p50": ipc[len(ipc) // 2] if ipc else None, "ipc_ms_p95": ipc[int(len(ipc) * 0.95)] if ipc else None},
                 "last_accepted_seq": s.last_accepted_seq,
                 "last_applied_seq": s.last_applied_seq,
-                "output": s.last_output if current else None,  # never present an old session's output as current
+                # never present an old session's output, or the output of a failed receiver, as current
+                "output": s.last_output if current and s.state == "running" else None,
                 "packets": [_summary(r) for r in list(s.history)[-history:]][::-1],
             }
 
