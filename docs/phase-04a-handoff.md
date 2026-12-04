@@ -136,3 +136,54 @@ The Codex review of Phase 4A.1 (`231ad0c`) found all seven 4A.1 cases fixed and 
 - **Cost:** results re-derive every patch on validation (and again at export and application). This is cheap for 16 or 24 patches.
 - **Size:** results are larger because they carry their configuration snapshots.
 - **Open debt:** TD-07 (pulsed advancement cost) remains deferred.
+
+## Phase 4A.3 remediation (2026-12-03)
+
+The Codex review of Phase 4A.2 (`aeac2a3`) confirmed the 4A.1/4A.2 fixes (including a 50-digit oracle at 107 points, max error 1.82e-12 rpm). It raised **C-04** (a non-exportable result still drove motors) and **C-05** (a rejected trace partially advanced the array), plus three non-blocking gaps.
+
+**Implementation:** `3f0119c`. **Documentation:** the docs commit. Details are in `tactile-components.md` §9, including the public operation contract matrix.
+
+| Finding | Root cause | Correction |
+|---|---|---|
+| **C-04** | `apply_result` built commands patch by patch and turned a missing command into an implicit off, so it accepted batches that export refused | One path: re-validate → `experimental_wire_states()` → `apply_wire_states`. Explicit `unmapped` fallback; a missing command is never off |
+| **C-05** | `trace` called `advance_to` per step, so each step committed independently | Whole-sequence preflight (finite sequence, bounded length, int domain, monotonic, first ≥ channels) with a **total** work budget, then one transaction |
+| `segments` changed on failed operations | It was not part of the transactional state | It now counts committed work only and is restored on rollback |
+| Deserialization erased reasons | Reasons were free-form and not recomputed | Source reasons stored as validated metadata; `unavailable_reasons` must equal the canonical recomputed list |
+| Copies kept unvalidated nested entries | Pydantic does not re-validate nested instances by default | `revalidate_instances="always"` on every contract model |
+
+**Evidence:**
+- `scripts/repro_phase4a3.py`: all 5 cases FAIL on `aeac2a3` and PASS after.
+- `scripts/repro_phase4a1.py` (7) and `scripts/repro_phase4a2.py` (7) still pass.
+- **Tests:** 48 new regressions, and no existing test changed. All 169 tactile tests pass on 3 consecutive runs, including the independent 50-digit oracle and the 9000 rpm pulse example.
+- **Vision, engine and continuity:** 55 pass. **Full backend:** 703 passed, 2 skipped.
+- **Scope:** only `backend/medt_sim/tactile/` changed; Phase 3.7 (`dd4e90d`) and all other subsystems are untouched.
+
+### Phase 4A.3 acceptance
+
+| # | Criterion | Result |
+|---|---|---|
+| 1 | Non-exportable results cannot drive motors | Pass |
+| 2 | Missing commands never become explicit off | Pass |
+| 3 | Explicit exportable fallbacks (`unavailable`, `unmapped`) supported | Pass |
+| 4 | Direct and receiver-side application share eligibility (one path) | Pass |
+| 5 | Rejected applications do not modify motor state | Pass |
+| 6 | Invalid trace sequences rejected before mutation | Pass |
+| 7 | Mid-trace failures restore the complete array (future trajectory equals a control) | Pass |
+| 8 | Valid trace behaviour unchanged (analytic values, historical snapshots) | Pass |
+| 9 | Work budgets cannot be split across compound operations | Pass |
+| 10 | `segments` counts committed work only | Pass |
+| 11 | Unavailable-feature provenance survives round trips; tampering rejected | Pass |
+| 12 | Nested configuration copies, construction and deserialization fully validated | Pass |
+| 13 | Configuration identity deterministic and immutable | Pass |
+| 14 | ERM mathematics and event timing unchanged | Pass |
+| 15 | All previous Phase 4A regressions pass | Pass |
+| 16 | Contract matrix matches the implementation (property table over public operations) | Pass |
+| 17 | Tactile components independent of the comms lifecycle | Pass |
+
+**Phase 4A remains unapproved until Codex reviews 4A.3.**
+
+### Remaining limitations
+
+- **Source reasons are not authenticated.** They are validated for coherence, not proven.
+- **Snapshot cost.** `trace` copies channel state once per call, which is negligible next to the solver.
+- **TD-07** (pulsed advancement cost) remains deferred.

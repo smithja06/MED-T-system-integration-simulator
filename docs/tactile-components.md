@@ -248,3 +248,86 @@ A rejected operation leaves no channel with any change. The ERM equation, event 
 - **Session identity** must carry the experimental mapping (or its snapshot and id). The receiver side must decode with `apply_wire_states(states, mapping)` under that mapping, and the transmit side may apply `apply_result`. Both produce identical motor state.
 - **Results are self-describing.** Persisting or transmitting a `TactileFrameResult` keeps its configuration snapshots; never strip them and re-attach other ones.
 - **Advancement** should pass `max_segments` sized for the update rate.
+
+## 9. Actionability, transactions and the public operation contract (Phase 4A.3)
+
+### Diagnostic vs actionable results
+
+Every classification produces a **diagnostic** `TactileFrameResult`, which is always representable. It may contain patches without an experimental command:
+- an unclassified patch when the mapping has no `unavailable` entry;
+- a classified category absent from the mapping when there is no `unmapped` entry.
+
+A result is **actionable** (exportable and able to drive motors) only if `experimental_wire_states()` succeeds: it has its mapping snapshot, and **every** patch has a canonical command. Otherwise the whole batch is refused, and the error names every patch without a command. A missing command is **never** turned into an implicit off.
+
+There are two explicit, validated fallbacks; both take part in the one-meaning-per-wire-state check:
+- `ExperimentalMapping.unavailable`: for unclassified patches;
+- `ExperimentalMapping.unmapped` (new): for classified categories that have no entry.
+
+### One application path
+
+`ErmArray.apply_result(t, result)` has no command interpretation of its own. It runs these steps in order:
+1. re-validate the result (identities, snapshots, recomputed patches and provenance);
+2. check its grid against the array;
+3. `experimental_wire_states()`, the authoritative actionability check;
+4. `apply_wire_states(t, states, result.mapping)`.
+
+Direct and receiver-side application therefore share eligibility, errors and execution by construction. Tests show identical full channel state across refresh, expiry and re-arm.
+
+### Transactions and diagnostics
+
+Every public `ErmArray` operation validates everything first, then executes under one snapshot of every channel's state:
+- `t_us`, `omega_rpm`, `duty`, `off`, `pattern`, `pattern_t0_us`, `command_t_us`;
+- `segments`.
+
+On any failure, every channel is restored; the channel objects themselves are kept.
+
+**`segments` counts COMMITTED analytic segments only.** It is part of the transactional state, so a rejected or failed operation leaves it unchanged. There is no separate attempted-work counter.
+
+### `trace(times, max_segments=None)`
+
+- **Accepted input.** A finite `list`/`tuple`/`range` (other iterables are refused) of at most `MAX_TRACE_POINTS` (100 000) integer times in `0..2^63−1`. Times must be non-decreasing; a repeated time is a zero-length step that repeats the snapshot. The first time must not be earlier than any channel.
+- **Work budget.** `max_segments` bounds the **whole trace**: the sum, over every step and every channel, of the conservative per-step bounds (pulse edges, partial periods, expiry). It cannot be bypassed by splitting work across steps.
+- **Execution.** Everything is validated before any change, then the trace runs as one transaction; a failure at any step restores every channel and returns nothing.
+- **On success.** The array is left at the final time (unchanged behaviour). The returned snapshots are independent dicts that keep their historical values.
+
+### Work-budget policy
+
+Every `max_segments` argument must be an `int` ≥ 1, and it is a budget for the **whole public operation**:
+- `advance_to`, `apply`, `apply_wire_states` and `apply_result`: one advancement of all channels;
+- `trace`: all of its steps.
+
+`work_bound(t)` and `segments_bound` give the conservative bound; the cap is accepted at exactly the bound and refused one below it. Single-channel `ErmChannel.command` has no budget argument: it advances one channel only.
+
+### Unavailable-feature provenance
+
+- **Stored fields.** Results store the input's source reasons (`edge_unavailable`, `motion_unavailable`) as **validated source metadata**. These hold the text the source gave (for example `no_flow_history: …`, `compensated_motion_unavailable: compensation disabled`, `… (synthetic input)`); they are not independently authenticated.
+- **Canonical list.** `unavailable_reasons` must equal the canonical list recomputed from those source reasons, the raw values and the configuration snapshots. That covers the normalisation reasons (`*_non_finite`, `*_out_of_domain`, `*_normalisation_overflow`) and the classifier, mapping and legacy reasons.
+- **Rejected tampering.** Erasing, reordering or inventing a reason is rejected, and so is a source reason on a present value.
+- **Non-finite values.** A non-finite raw value is identifiable without a source reason, because inputs are availability-coherent.
+
+### Nested configuration validation
+
+Every contract model sets `revalidate_instances="always"`, so nested model **instances** (including `model_construct` objects) are fully validated in constructors, validated copies and deserialization. That covers mapping entries, patterns, fallbacks, legacy entries, classifier tables and thresholds, and normalisation ranges. Identity rules are unchanged: sorted, key-order independent, signed zero canonicalised, `revision` excluded, immutable.
+
+### Public operation contract matrix
+
+| Operation | Kind | Input contract | Actionability | Time | Budget | Preflight → transaction | Errors |
+|---|---|---|---|---|---|---|---|
+| `classify_inputs` / `classify_feature_frame` | pure | Canonical grid; coherent availability; inputs re-validated | Produces a diagnostic result | – | – | Validation, then construction | `ValueError` / `ValidationError` |
+| `TactileFrameResult` construction, `model_copy`, `model_validate(_json)` | pure | Snapshots and ids, layout, recomputed patches and provenance | Diagnostic | – | – | Full validation | `ValidationError` |
+| Config construction / `model_copy` / deserialization | pure | Frozen, finite, nested instances re-validated | – | – | – | Full validation | `ValidationError` |
+| `experimental_wire_states()` | pure | Re-validated result with mapping | **The actionability check** | – | – | – | `ValueError` naming patches |
+| `legacy_wire_states()` | pure | Canonical 4×4, legacy snapshot, all patches classified | Legacy only | – | – | – | `ValueError` |
+| `ErmChannel.advance_to` | mutating (1 channel) | int time ≥ channel time | – | yes | optional `max_segments` | Validate, then execute (cannot fail midway) | `TypeError` / `ValueError` |
+| `ErmChannel.command` / `apply` | mutating (1 channel) | Validated duty and `PatternSpec`, or command model | – | to t | – | Validate, then execute | `TypeError` / `ValueError` / `ValidationError` |
+| `ErmArray.advance_to` | mutating | int time ≥ every channel | – | yes | per operation | Preflight, then snapshot/restore | as above |
+| `ErmArray.apply` | mutating | One validated command per channel | Commands given directly | to t | per operation | Preflight, then snapshot/restore | as above |
+| `ErmArray.apply_wire_states` | mutating | One state per channel, decoded under the mapping | Mapping decodes every state | to t | per operation | Decode all, then `apply` | as above |
+| `ErmArray.apply_result` | mutating | Re-validated actionable result | Via `experimental_wire_states` | to t | per operation | Export, then `apply_wire_states` | as above |
+| `ErmArray.trace` | mutating (compound) | Finite sequence, whole-sequence checks | – | to the last time | **whole trace** | Whole preflight, then one transaction | as above |
+| `snapshot` / `sample` / `work_bound` | observational | – | – | – | – | No mutation | `work_bound` raises for a time behind a channel |
+
+### Phase 4B requirements
+
+- Drive motors only from **actionable** batches, through `apply_result` or `apply_wire_states`. Treat a refused batch as "no new command" for that tick (motors keep their committed state), never as off.
+- Carry the experimental mapping (snapshot or id) in session/trace identity. Size `max_segments` and trace lengths for the update rate.

@@ -52,6 +52,10 @@ This guidance applies to every coding agent (Claude Code, Codex, others) working
   - (Phase 4A.2) a `TactileFrameResult` embeds its classifier, normalization and mapping snapshots, and every patch is re-derived on validation. Never build a result whose commands do not come from its mapping;
   - motor commands are applied via `apply_result` or `apply_wire_states` (equivalent);
   - every `ErmArray` operation must stay validate-then-execute with rollback;
+  - (Phase 4A.3) a batch is actionable only if `experimental_wire_states()` succeeds, and a missing command is never an implicit off;
+  - `apply_result` must stay a thin wrapper over export plus `apply_wire_states`;
+  - `trace` is one transaction with a whole-operation `max_segments` budget, and `segments` counts committed work only;
+  - contract models use `revalidate_instances="always"`;
   - do not connect any of this to the comms runtime before the Phase 3 gate.
 - `None`/`null` means unavailable. Never substitute 0.
 - Contracts: `backend/medt_sim/contracts.py` is authoritative. After changing it, run `python scripts/export_schemas.py` and `cd frontend && npm run gen:types`. Never hand-edit `generated.ts`.
