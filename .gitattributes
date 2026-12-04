@@ -1,2 +1,9 @@
 # Vendored production firmware must stay byte-identical to upstream (hash-pinned).
 backend/medt_sim/comms/native/vendored/** -text
+
+# Container build inputs are read by Linux tools: always LF (Phase 5B)
+Dockerfile text eol=lf
+.dockerignore text eol=lf
+compose.yaml text eol=lf
+constraints.txt text eol=lf
+requirements*.txt text eol=lf
