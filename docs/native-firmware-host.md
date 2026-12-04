@@ -292,3 +292,18 @@ The runtime's `on_unexpected_eof` handler moves a running session to `error` at 
 - **Whole transactions only.** Every UART mutation (enqueue and the transport transaction) happens under the session lock, so a status snapshot sees whole transactions. During a native RUN it shows the committed transport state at the new `vt_us` and the previous window's output.
 - **No waiting.** Snapshots never wait for IPC: they take only the session lock, never the tick lock.
 - **No aliasing.** Packet records, the output, `send_once` results and the worker log are deep copies, so caller mutation cannot reach runtime history.
+
+### Public communication operation matrix (Phase 3.9)
+
+| Operation | Owner / locks | Inputs | Time | Transport events | Accounting commit | Receiver-outcome commit | Snapshot semantics | Failure state | Recovery / cleanup |
+|---|---|---|---|---|---|---|---|---|---|
+| `start()` | lifecycle lock; new session owns source, UART, receiver, host | requested config (validated) | `vt_us` 0 | none | – | – | `starting` → `running` | `start_failed` if rollback is incomplete; otherwise cleared | rollback with `close()`/`released`; Stop retries |
+| `send_once()` | `op_lock` (tick); `s.lock` per transaction | none (idle transmission required) | +1 period | generated → UART journal | transport transaction under `s.lock` (UART advance, `vt_us`, cursor commit, ack) | planned per packet, then committed under `s.lock` | whole transactions only | `error` on accounting (`CommsAccountingError`), IPC (`NativeHostError`/`NativeProtocolError`) or receiver failure | Stop |
+| `advance_once()` | same | none | +1 period | delivers only | same | same | same | same | Stop |
+| `set_continuous(True/False)` | lifecycle lock; worker owned until its thread ends | bool | worker ticks as `send_once` | as `send_once` | as `send_once` | as `send_once` | as `send_once` | worker records the error and ends; session `error` | Off/Stop reap confirmed-dead threads |
+| `snapshot()` / status / publisher | `s.lock` only (never `op_lock`, never IPC) | history length | – | reads journal size | – | – | deep copies of output, worker log and records; committed state only | – | observational |
+| `packet(session, seq)` | `s.lock` | session id, packet seq | – | – | – | – | deep copy of the stored record | – | observational |
+| `stop()` | lifecycle lock → workers joined → `op_lock` → host closed | – | – | retained journal reconciled first | `_account_transport` before classification | none (unresolved packets classified: delivered → `receiver_unresolved`, otherwise `not_delivered`) | `stopping` → `stopped` / `retiring` | `retiring` + `CommsStopTimeout` while resources stay owned | retry Stop |
+| `shutdown()` | `stop()` + publisher join | – | – | as Stop | as Stop | as Stop | – | `released: False` + outstanding | retry |
+| Native `launch`/`handshake` | host owns the child, pipes and readers | – | – | – | – | – | – | `NativeHostError`; a truncated, oversized or undecodable READY gives "malformed startup handshake" | `close()` |
+| Native `request` (RX/RXV/RUN/STATE) | host `_lock` (one request in flight) | correlated `@id` line | RUN: exact clock | – | firmware model committed only after framing, decoding, shape, correlation and semantics pass | – | replies never alias the confirmed state | any violation: host failed closed; an unexpected EOF fails it at once | owner Stop / `close()` |
