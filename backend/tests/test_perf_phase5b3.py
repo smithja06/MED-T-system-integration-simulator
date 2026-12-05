@@ -242,6 +242,7 @@ def test_rt_normal_completion(monkeypatch, clock):
     assert ev(r)["scheduled_measurement_end"] <= ev(r)["success"] <= ev(r)["scheduled_measurement_end"] + 0.05
 
 
+@pytest.mark.timing
 def test_rt_window_end_before_cap_in_flight_frame_crosses_cap(monkeypatch, clock):
     # review reproduction (defect A): window 0.4 s, cap 0.8 s, the only frame finishes at ~2.0 s -> was 'completed'
     r = rt(monkeypatch, clock, {0: [2.0]})
@@ -281,6 +282,7 @@ def test_rt_cancel_before_cap_operation_ends_before_cap(monkeypatch, clock):
     assert r["status"] == "cancelled" and not r["duration"]["deadline_exceeded"]
 
 
+@pytest.mark.timing
 def test_rt_cancel_before_cap_operation_ends_after_cap(monkeypatch, clock):
     # review reproduction (defect B): cancel at ~0.375 s, the in-flight frame finishes ~0.7 s after the 1.3 s cap
     r = rt(monkeypatch, clock, {0: [.375, "cancel", 1.6]}, measure_s=3.0, max_duration_s=1.3)

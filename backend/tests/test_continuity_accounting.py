@@ -166,6 +166,7 @@ def test_accounting_invariant_holds_under_concurrent_snapshots(engine):
     assert a.superseded > 0 and a.queued == 0 and a.in_flight == 0 and invariant(a)
 
 
+@pytest.mark.timing
 def test_common_window_reconciles_with_drops(engine):
     """Same window for capture and completion: superseded frames show up as a rate difference (Codex PERF-01)."""
     engine.update_config({"source": {"synthetic": {"fps": 60}}, "processing": {"max_fps": 20}})

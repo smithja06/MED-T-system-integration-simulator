@@ -240,6 +240,7 @@ def _free_port():
         return s.getsockname()[1]
 
 
+@pytest.mark.timing
 def test_slow_websocket_client_does_not_block_processing():
     """A client that never reads must not slow processing or starve other clients."""
     from websockets.sync.client import connect

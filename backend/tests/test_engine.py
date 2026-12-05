@@ -209,6 +209,7 @@ def test_inaccessible_webcam_reports_error(engine, monkeypatch):
     assert engine.workers_alive() == 0
 
 
+@pytest.mark.timing
 def test_processing_rate_limit(engine):
     engine.update_config({"processing": {"max_fps": 10}})
     engine.start()
