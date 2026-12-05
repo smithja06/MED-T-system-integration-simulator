@@ -1,0 +1,497 @@
+"""Phase 6A V1 packet transport boundary (SIMULATOR-SPECIFIC; carries the EXISTING V1 bytes unchanged).
+
+    python -m medt_sim.hardware.transport list-ports
+    python -m medt_sim.hardware.transport send-test --target serial:COM5 --profile legacy16 --count 10 --arm
+
+Evidence levels are kept apart and never promoted:
+  intended   a classification produced wire states            (not this module)
+  encoded    V1 bytes exist (raw + CRC + COBS)                   (not this module)
+  offered    the bytes were handed to this transport
+  queued     accepted into the bounded send queue (armed, compatible)
+  written    the sender's OS call reported N bytes written (``bytes_written``)
+  received / accepted / applied   ONLY a receiver can say this. V1 has no acknowledgment: a successful serial write
+             never proves that a physical ESP32 decoded, accepted or applied a packet.
+
+Lifecycle: ``connect`` (exclusive claim of the endpoint; NOTHING is sent) -> ``arm`` (explicit; only now are actuator
+packets written) -> ``disarm`` -> ``disconnect`` (bounded join of the writer, close, release). Endpoints are never
+probed by transmitting. A packet whose patch count differs from the configured receiver's is refused, never resized.
+Disconnecting does NOT stop a physical receiver that retains its last command.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as _dt
+import json
+import socket
+import sys
+import threading
+import time
+from collections import deque
+from pathlib import Path
+from typing import Optional
+
+from ..comms import v1
+
+QUEUE_MAX = 64
+_claims: dict[str, str] = {}
+_claims_lock = threading.Lock()
+
+
+class TransportError(RuntimeError):
+    pass
+
+
+def _now_iso() -> str:
+    return _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="milliseconds")
+
+
+def claim(key: str, owner: str) -> None:
+    with _claims_lock:
+        if key in _claims and _claims[key] != owner:
+            raise TransportError(f"{key} is already owned by {_claims[key]} (one owner per endpoint)")
+        _claims[key] = owner
+
+
+def release(key: str, owner: str) -> None:
+    with _claims_lock:
+        if _claims.get(key) == owner:
+            del _claims[key]
+
+
+def claims() -> dict:
+    with _claims_lock:
+        return dict(_claims)
+
+
+# ------------------------------------------------------------------------------------------------ sinks
+class Sink:
+    kind = "none"
+    physical = False
+    key = "none"
+
+    def open(self) -> None: ...
+
+    def write(self, data: bytes) -> int:
+        return 0
+
+    def close(self) -> None: ...
+
+    def describe(self) -> dict:
+        return {"kind": self.kind, "physical": self.physical, "endpoint": self.key}
+
+
+class NullSink(Sink):
+    """Dry run: nothing leaves the process (counts only)."""
+    kind = "dry_run"
+
+
+class SerialSink(Sink):
+    """pyserial. A device path / COM port is a PHYSICAL serial endpoint; a pyserial URL (loop://, socket://, spy://)
+    is a test endpoint and is labelled as such."""
+
+    def __init__(self, port: str, baud: int = 115200, write_timeout_s: float = 0.2):
+        self.port, self.baud, self.write_timeout_s = port, baud, write_timeout_s
+        self.url = "://" in port
+        self.kind = "serial_url_test_endpoint" if self.url else "serial"
+        self.physical = not self.url
+        self.key = f"serial:{port}"
+        self.ser = None
+
+    def open(self) -> None:
+        try:
+            import serial  # pyserial (maintained; requirements.txt)
+        except ImportError as e:
+            raise TransportError("pyserial is not installed (pip install pyserial)") from e
+        try:
+            if self.url:
+                self.ser = serial.serial_for_url(self.port, baudrate=self.baud, timeout=0,
+                                                 write_timeout=self.write_timeout_s)
+            else:
+                kw = {"exclusive": True} if sys.platform != "win32" else {}  # Windows COM ports are exclusive
+                self.ser = serial.Serial(self.port, self.baud, timeout=0, write_timeout=self.write_timeout_s, **kw)
+        except (serial.SerialException, OSError, ValueError) as e:
+            raise TransportError(f"cannot open {self.port}: {e}") from e
+
+    def write(self, data: bytes) -> int:
+        import serial
+        try:
+            n = self.ser.write(data)
+            return len(data) if n is None else int(n)
+        except serial.SerialTimeoutException as e:
+            raise TimeoutError(f"write timeout after {self.write_timeout_s} s") from e
+        except (serial.SerialException, OSError) as e:
+            raise TransportError(f"serial write failed: {e}") from e
+
+    def close(self) -> None:
+        if self.ser is not None:
+            try:
+                self.ser.close()
+            finally:
+                self.ser = None
+
+    def describe(self) -> dict:
+        return {**super().describe(), "port": self.port, "baud": self.baud, "write_timeout_s": self.write_timeout_s}
+
+
+class TcpConnectSink(Sink):
+    """Raw V1 bytes over TCP to a listening bridge or virtual receiver endpoint (bench use)."""
+    kind = "tcp_connect"
+
+    def __init__(self, host: str, port: int, timeout_s: float = 2.0):
+        self.host, self.port, self.timeout_s = host, port, timeout_s
+        self.key = f"tcp:{host}:{port}"
+        self.sock: Optional[socket.socket] = None
+
+    def open(self) -> None:
+        try:
+            self.sock = socket.create_connection((self.host, self.port), timeout=self.timeout_s)
+            self.sock.settimeout(self.timeout_s)
+            self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError as e:
+            raise TransportError(f"cannot connect to {self.host}:{self.port}: {e}") from e
+
+    def write(self, data: bytes) -> int:
+        try:
+            self.sock.sendall(data)
+            return len(data)
+        except socket.timeout as e:
+            raise TimeoutError("tcp send timeout") from e
+        except OSError as e:
+            raise TransportError(f"tcp send failed: {e}") from e
+
+    def close(self) -> None:
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            finally:
+                self.sock = None
+
+
+class TcpListenSink(Sink):
+    """Listens for ONE peer (e.g. the host-side serial bridge connecting into a container on a loopback-published
+    port). Packets written while no peer is connected are counted as ``no_peer`` and dropped (never buffered)."""
+    kind = "tcp_listen"
+
+    def __init__(self, bind: str, port: int, timeout_s: float = 2.0):
+        self.bind, self.port, self.timeout_s = bind, port, timeout_s
+        self.key = f"tcp-listen:{bind}:{port}"
+        self.srv: Optional[socket.socket] = None
+        self.peer: Optional[socket.socket] = None
+        self.peer_addr = None
+        self.lock = threading.Lock()
+        self.stop = threading.Event()
+        self.thread: Optional[threading.Thread] = None
+
+    def open(self) -> None:
+        try:
+            self.srv = socket.create_server((self.bind, self.port))
+            self.srv.settimeout(0.2)
+        except OSError as e:
+            raise TransportError(f"cannot listen on {self.bind}:{self.port}: {e}") from e
+        self.thread = threading.Thread(target=self._accept, name="medt-tcp-accept", daemon=True)
+        self.thread.start()
+
+    def _accept(self) -> None:
+        while not self.stop.is_set():
+            try:
+                s, addr = self.srv.accept()
+            except (socket.timeout, OSError):
+                continue
+            s.settimeout(self.timeout_s)
+            with self.lock:
+                if self.peer is not None:
+                    s.close()  # exclusive: one peer
+                    continue
+                self.peer, self.peer_addr = s, addr
+
+    def write(self, data: bytes) -> int:
+        with self.lock:
+            peer = self.peer
+        if peer is None:
+            raise ConnectionError("no_peer")
+        try:
+            peer.sendall(data)
+            return len(data)
+        except OSError as e:
+            with self.lock:
+                self.peer = None
+            peer.close()
+            raise ConnectionError(f"peer lost: {e}") from e
+
+    def close(self) -> None:
+        self.stop.set()
+        if self.thread is not None:
+            self.thread.join(timeout=2)
+        with self.lock:
+            if self.peer is not None:
+                self.peer.close()
+                self.peer = None
+        if self.srv is not None:
+            self.srv.close()
+            self.srv = None
+
+    def describe(self) -> dict:
+        with self.lock:
+            return {**super().describe(), "peer": f"{self.peer_addr[0]}:{self.peer_addr[1]}" if self.peer else None}
+
+
+class FileSink(Sink):
+    """Captures the exact V1 byte stream for REPLAY (replay is not live integration)."""
+    kind = "capture_file"
+
+    def __init__(self, path: str):
+        self.path = Path(path)
+        self.key = f"file:{self.path.resolve()}"
+        self.f = None
+
+    def open(self) -> None:
+        try:
+            self.f = open(self.path, "ab", buffering=0)
+        except OSError as e:
+            raise TransportError(f"cannot open {self.path}: {e}") from e
+
+    def write(self, data: bytes) -> int:
+        return self.f.write(data)
+
+    def close(self) -> None:
+        if self.f is not None:
+            self.f.close()
+            self.f = None
+
+
+def parse_target(target: str, baud: int = 115200, write_timeout_s: float = 0.2) -> Sink:
+    """serial:<port or pyserial URL> | tcp:<host>:<port> | tcp-listen:<bind>:<port> | file:<path> | none"""
+    kind, _, rest = target.partition(":")
+    if kind == "serial" and rest:
+        return SerialSink(rest, baud, write_timeout_s)
+    if kind in ("tcp", "tcp-listen"):
+        host, _, port = rest.rpartition(":")
+        if not host or not port.isdigit():
+            raise ValueError(f"{kind} target needs <host>:<port>, got {rest!r}")
+        return TcpConnectSink(host, int(port)) if kind == "tcp" else TcpListenSink(host, int(port))
+    if kind == "file" and rest:
+        return FileSink(rest)
+    if target in ("none", "dry-run"):
+        return NullSink()
+    raise ValueError(f"unknown transport target {target!r} (serial:PORT | tcp:HOST:PORT | tcp-listen:BIND:PORT | "
+                     "file:PATH | none)")
+
+
+def patch_count(wire: bytes) -> Optional[int]:
+    """Patch count from an encoded V1 frame (COBS + 0x00), or None if it cannot be parsed."""
+    try:
+        raw = v1.cobs_decode(wire[:-1] if wire.endswith(b"\x00") else wire)
+        return raw[3] if len(raw) >= 4 else None
+    except Exception:
+        return None
+
+
+# ------------------------------------------------------------------------------------------------ the boundary
+class PacketTransport:
+    def __init__(self, sink: Sink, expected_patches: Optional[int], owner: str = "transport",
+                 queue_max: int = QUEUE_MAX, join_timeout_s: float = 3.0):
+        self.sink, self.expected_patches, self.owner = sink, expected_patches, owner
+        self.state = "disconnected"  # disconnected | connected | armed | failed | closing
+        self.error: Optional[str] = None
+        self.q: deque = deque()
+        self.queue_max = queue_max
+        self.cv = threading.Condition()
+        self.thread: Optional[threading.Thread] = None
+        self.join_timeout_s = join_timeout_s
+        self.connected_utc: Optional[str] = None
+        self.armed_utc: Optional[str] = None
+        self.counts = {"offered": 0, "refused_not_armed": 0, "refused_incompatible": 0, "queued": 0,
+                       "dropped_queue_full": 0, "written_packets": 0, "bytes_written": 0, "write_timeouts": 0,
+                       "write_errors": 0, "no_peer": 0, "short_writes": 0}
+        self.last_write_utc: Optional[str] = None
+        self.last_error_utc: Optional[str] = None
+        self.write_ms_max = 0.0
+
+    # --------------------------------------------------------------- lifecycle
+    def connect(self) -> None:
+        with self.cv:
+            if self.state != "disconnected":
+                raise TransportError(f"transport is {self.state}")
+            claim(self.sink.key, self.owner)
+            try:
+                self.sink.open()
+            except Exception as e:
+                release(self.sink.key, self.owner)
+                self.state, self.error, self.last_error_utc = "disconnected", str(e), _now_iso()
+                raise
+            self.state, self.error, self.connected_utc = "connected", None, _now_iso()
+            self.thread = threading.Thread(target=self._writer, name="medt-transport-writer", daemon=True)
+            self.thread.start()
+
+    def arm(self) -> None:
+        with self.cv:
+            if self.state != "connected":
+                raise TransportError(f"cannot arm: transport is {self.state}")
+            self.state, self.armed_utc = "armed", _now_iso()
+
+    def disarm(self) -> None:
+        with self.cv:
+            if self.state == "armed":
+                self.state = "connected"
+            self.q.clear()  # nothing queued while armed is sent after disarm
+
+    def disconnect(self) -> dict:
+        with self.cv:
+            if self.state == "disconnected":
+                return self.status()
+            self.state = "closing"
+            self.q.clear()
+            self.cv.notify_all()
+        t = self.thread
+        if t is not None:
+            t.join(timeout=self.join_timeout_s)
+        alive = t is not None and t.is_alive()
+        try:
+            self.sink.close()
+        finally:
+            release(self.sink.key, self.owner)
+        with self.cv:
+            self.state = "disconnected"
+            self.thread = None
+            if alive:
+                self.error = "writer thread did not exit within the bound (sink closed underneath it)"
+        return self.status()
+
+    # --------------------------------------------------------------- data path
+    def offer(self, wire: bytes) -> str:
+        """Hand one encoded V1 frame to the transport. Returns the disposition (never blocks on I/O)."""
+        with self.cv:
+            self.counts["offered"] += 1
+            if self.state != "armed":
+                self.counts["refused_not_armed"] += 1
+                return "refused_not_armed"
+            n = patch_count(wire)
+            if self.expected_patches is not None and n != self.expected_patches:
+                self.counts["refused_incompatible"] += 1
+                return "refused_incompatible"
+            if len(self.q) >= self.queue_max:
+                self.q.popleft()
+                self.counts["dropped_queue_full"] += 1
+            self.q.append(bytes(wire))
+            self.counts["queued"] += 1
+            self.cv.notify()
+            return "queued"
+
+    def flush(self, timeout_s: float = 2.0) -> bool:
+        end = time.monotonic() + timeout_s
+        with self.cv:
+            while self.q and time.monotonic() < end and self.state in ("armed", "connected"):
+                self.cv.wait(0.02)
+            return not self.q
+
+    def _writer(self) -> None:
+        while True:
+            with self.cv:
+                while not self.q and self.state in ("connected", "armed"):
+                    self.cv.wait(0.2)
+                if self.state not in ("connected", "armed"):
+                    return
+                data = self.q.popleft()
+                self.cv.notify_all()
+            t0 = time.perf_counter()
+            try:
+                n = self.sink.write(data)
+            except TimeoutError as e:
+                self._err("write_timeouts", str(e))
+                continue
+            except ConnectionError as e:
+                self._err("no_peer" if str(e) == "no_peer" else "write_errors", str(e), fail=False)
+                continue
+            except Exception as e:  # device gone: the connection failed; stop writing until reconnected
+                self._err("write_errors", str(e), fail=True)
+                return
+            dt = (time.perf_counter() - t0) * 1e3
+            with self.cv:
+                self.counts["written_packets"] += 1
+                self.counts["bytes_written"] += n
+                if n != len(data):
+                    self.counts["short_writes"] += 1
+                self.last_write_utc = _now_iso()
+                self.write_ms_max = max(self.write_ms_max, dt)
+
+    def _err(self, key: str, msg: str, fail: bool = False) -> None:
+        with self.cv:
+            self.counts[key] += 1
+            self.error, self.last_error_utc = msg, _now_iso()
+            if fail and self.state in ("connected", "armed"):
+                self.state = "failed"
+                self.q.clear()
+
+    def status(self) -> dict:
+        with self.cv:
+            return {"state": self.state, "error": self.error, "last_error_utc": self.last_error_utc,
+                    "sink": self.sink.describe(), "expected_patches": self.expected_patches,
+                    "connected_utc": self.connected_utc, "armed_utc": self.armed_utc,
+                    "last_write_utc": self.last_write_utc, "queue_depth": len(self.q), "queue_max": self.queue_max,
+                    "write_ms_max": round(self.write_ms_max, 3), "counts": dict(self.counts),
+                    "evidence": "bytes_written = the sender's OS write calls. V1 has no acknowledgment: this is NOT "
+                                "evidence that a receiver decoded, accepted or applied any packet."}
+
+
+# ------------------------------------------------------------------------------------------------ CLI
+def list_ports() -> list[dict]:
+    """Enumerates serial devices WITHOUT opening them or sending anything."""
+    try:
+        from serial.tools import list_ports as lp
+    except ImportError:
+        return []
+    return [{"device": p.device, "description": p.description, "hwid": p.hwid,
+             "vid": p.vid, "pid": p.pid, "manufacturer": p.manufacturer} for p in lp.comports()]
+
+
+def test_frames(profile: str, count: int) -> list[bytes]:
+    """Bench test frames: every patch carries the same LEGACY-VALID state, cycling through the nine states. These are
+    ordinary V1 frames (no special 'all off' packet exists; legacy state 0 is NOT off)."""
+    n = 16 if profile == "legacy16" else 24
+    out = []
+    for k in range(count):
+        s = v1.LEGACY_VALID_STATES[k % len(v1.LEGACY_VALID_STATES)]
+        out.append(v1.build_packet(k & 0xFFFF, [s] * n))
+    return out
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="python -m medt_sim.hardware.transport")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("list-ports", help="list serial devices (nothing is opened or sent)")
+    t = sub.add_parser("send-test", help="send a few V1 test frames (requires --arm)")
+    t.add_argument("--target", required=True, help="serial:PORT | tcp:HOST:PORT | file:PATH | serial:loop://")
+    t.add_argument("--profile", choices=["legacy16", "experimental24"], default="legacy16")
+    t.add_argument("--baud", type=int, default=115200)
+    t.add_argument("--count", type=int, default=9)
+    t.add_argument("--interval-s", type=float, default=0.5)
+    t.add_argument("--arm", action="store_true", help="actually transmit (without it nothing is sent)")
+    a = ap.parse_args(argv)
+    if a.cmd == "list-ports":
+        print(json.dumps(list_ports(), indent=1))
+        return 0
+    if not 1 <= a.count <= 1000:
+        ap.error("--count must be 1..1000")
+    tr = PacketTransport(parse_target(a.target, a.baud), 16 if a.profile == "legacy16" else 24, owner="send-test")
+    try:
+        tr.connect()
+    except TransportError as e:
+        print(json.dumps({"connected": False, "error": str(e)}))
+        return 2
+    try:
+        if a.arm:
+            tr.arm()
+        else:
+            print("not armed: connected, nothing will be sent (add --arm)", file=sys.stderr)
+        for f in test_frames(a.profile, a.count):
+            print(f"{tr.offer(f):<20} {f.hex()}", file=sys.stderr)
+            time.sleep(a.interval_s)
+        tr.flush()
+    finally:
+        st = tr.disconnect()
+    print(json.dumps(st, indent=1))
+    return 0 if st["counts"]["write_errors"] == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

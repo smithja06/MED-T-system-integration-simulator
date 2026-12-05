@@ -33,6 +33,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 \
     MEDT_SIM_CONTAINER=1 \
     MEDT_SIM_MEDIA_DIR=/data/media \
     MEDT_SIM_RESULTS_DIR=/data/results/experiments \
+    MEDT_SIM_HARDWARE_DIR=/data/results/hardware \
     MEDT_SIM_COMMIT=${MEDT_SIM_COMMIT} \
     MEDT_SIM_IMAGE=${MEDT_SIM_IMAGE}
 LABEL org.opencontainers.image.title="medt-sim" org.opencontainers.image.revision="${MEDT_SIM_COMMIT}" \

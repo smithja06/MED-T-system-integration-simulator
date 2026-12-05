@@ -394,6 +394,10 @@ class CommsEngine:
         self._message: tuple[int, str] = (0, "")
         self._pub_stop = threading.Event()
         self._test_hooks: dict = {}
+        # Phase 6A transport boundary: an optional non-blocking tap that receives every ENCODED V1 frame after its
+        # enqueue commit (the bytes as generated, before virtual-UART fault injection). Used to mirror packets to a
+        # physical transport; it never changes this runtime's accounting or virtual receiver.
+        self.packet_tap = None
         self._publisher = threading.Thread(target=self._publish_loop, name="comms-publisher", daemon=True)
         self._publisher.start()
 
@@ -1096,6 +1100,12 @@ class CommsEngine:
                     s.records[seq] = rec
                 s.tx_host_ns.append(host_ns)
                 s.history.append(rec)
+            tap = self.packet_tap
+            if tap is not None:
+                try:
+                    tap(wire, rec)
+                except Exception:  # a transport problem never fails the virtual send (it is recorded there)
+                    log.exception("packet tap failed")
             return rec
         except BaseException:
             s.source = source_cp  # the command was never sent: the source state is restored too

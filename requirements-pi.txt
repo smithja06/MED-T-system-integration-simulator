@@ -1,0 +1,13 @@
+# Phase 6A: Raspberry Pi (headless deployment runner / preflight). Minimum versions, NOT the validated desktop pins
+# (the exact desktop/container set is requirements.txt + constraints.txt). On 64-bit Raspberry Pi OS:
+#   python3 -m venv ~/medt-venv && ~/medt-venv/bin/pip install -r requirements-pi.txt
+# The dashboard (fastapi/uvicorn) is not needed for the headless runner. Original Pi Zero / Zero W (ARMv6): there is no
+# PyPI OpenCV wheel; use `sudo apt install python3-opencv python3-numpy python3-psutil python3-serial` and a venv
+# created with --system-site-packages, then pip-install pydantic 2 (its compiled pydantic-core needs an armv6l wheel
+# from piwheels or a long local Rust build; the apt python3-pydantic is 1.x and NOT usable). See
+# docs/physical-deployment.md. ARMv6 compatibility is unverified.
+numpy>=1.24
+opencv-python-headless>=4.8
+pydantic>=2.7,<3
+psutil>=5.9
+pyserial>=3.5

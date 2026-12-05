@@ -53,8 +53,8 @@ from ..comms import v1
 from ..comms.states import PROFILES
 from ..contracts import SimulatorConfig
 from ..integration import IntegrationConfig, export_wire_states, mapping_wire_states
-from ..sources import SyntheticSource, VideoFileSource, resolve_media
-from ..contracts import SyntheticSourceConfig, VideoSourceConfig
+from ..sources import SyntheticSource, VideoFileSource, WebcamSource, resolve_media
+from ..contracts import SyntheticSourceConfig, VideoSourceConfig, WebcamSourceConfig
 from ..tactile.classify import classify_feature_frame
 from ..vision.pipeline import FeaturePipeline
 from . import cgroup
@@ -81,7 +81,7 @@ class EmbeddedSpec(BaseModel):
     profile: Literal["experimental24", "legacy16"] = "experimental24"
     strategy: Literal["combined_table", "combined_weighted", "edge_only", "motion_only"] = "combined_table"
     unavailable_policy: Literal["no_command", "mapping"] = "no_command"
-    source: Literal["synthetic", "video"] = "synthetic"
+    source: Literal["synthetic", "video", "webcam"] = "synthetic"
     scene: Literal["uniform", "static_shapes", "translating_object", "global_translation"] = "global_translation"
     width: int = Field(640, ge=64, le=1920)
     height: int = Field(480, ge=64, le=1920)
@@ -89,6 +89,7 @@ class EmbeddedSpec(BaseModel):
     speed_px_per_frame: float = Field(2.0, ge=-64, le=64)
     seed: int = 1234
     video: Optional[str] = Field(None, description="bare file name in the media directory")
+    webcam_device: int = Field(0, ge=0, le=16, description="Phase 6A: camera index for source 'webcam' (real time)")
     process_width: int = Field(320, ge=64, le=1920)
     flow_preset: Literal["ultrafast", "fast", "medium"] = "ultrafast"
     compensation: Literal["none", "homography_orb"] = "none"
@@ -106,11 +107,14 @@ class EmbeddedSpec(BaseModel):
     instrumentation: Literal["full", "reduced"] = "full"
     trace_frames: int = Field(24, ge=0, le=500, description="per-frame correctness trace (full instrumentation)")
     packets_keep: int = Field(64, ge=0, le=4096)
+    hardware: Optional[dict] = Field(None, description="Phase 6A: hardware configuration snapshot (provenance only)")
 
     @model_validator(mode="after")
     def _check(self):
         if self.source == "video" and not self.video:
             raise ValueError("source 'video' needs 'video' (a file name in the media directory)")
+        if self.source == "webcam" and self.mode != "realtime":
+            raise ValueError("source 'webcam' is a live input: use mode 'realtime'")
         if self.canny_low >= self.canny_high:
             raise ValueError("canny_low must be less than canny_high")
         return self
@@ -122,7 +126,9 @@ def resolve(spec: EmbeddedSpec) -> tuple[SimulatorConfig, IntegrationConfig]:
         "source": {"kind": spec.source, "playback": "realtime" if spec.mode == "realtime" else "every_frame",
                    "synthetic": {"scene": spec.scene, "width": spec.width, "height": spec.height, "fps": spec.fps,
                                  "speed_px_per_frame": spec.speed_px_per_frame, "seed": spec.seed},
-                   "video": {"file": spec.video, "loop": False}},
+                   "video": {"file": spec.video, "loop": False},
+                   "webcam": {"device_index": spec.webcam_device, "width": spec.width, "height": spec.height,
+                              "fps": spec.fps}},
         "preprocessing": {"process_width": spec.process_width},
         "grid": {"mode": f"{rows}x{cols}"},
         "edge": {"canny_low": spec.canny_low, "canny_high": spec.canny_high},
@@ -176,6 +182,8 @@ class _MemSampler(threading.Thread):
 
 
 def _input_identity(spec: EmbeddedSpec) -> dict:
+    if spec.source == "webcam":
+        return {"kind": "webcam", "device_index": spec.webcam_device, "deterministic": False}
     if spec.source == "synthetic":
         return {"kind": "synthetic", "deterministic": True,
                 "settings": {k: getattr(spec, k) for k in ("scene", "width", "height", "fps", "speed_px_per_frame",
@@ -191,6 +199,8 @@ def _input_identity(spec: EmbeddedSpec) -> dict:
 def _open_source(spec: EmbeddedSpec, vision: SimulatorConfig):
     if spec.source == "synthetic":
         src = SyntheticSource(SyntheticSourceConfig.model_validate(vision.source.synthetic.model_dump()))
+    elif spec.source == "webcam":
+        src = WebcamSource(WebcamSourceConfig.model_validate(vision.source.webcam.model_dump()))
     else:
         src = VideoFileSource(VideoSourceConfig(file=spec.video, loop=False))
     src.open()
@@ -206,8 +216,11 @@ def environment() -> dict:
 
 
 class Workload:
-    def __init__(self, spec: EmbeddedSpec, cancel: Optional[threading.Event] = None):
+    def __init__(self, spec: EmbeddedSpec, cancel: Optional[threading.Event] = None, sink=None):
         self.spec = spec
+        # Phase 6A: optional packet sink (deployment runner). Called with every prepared V1 frame AFTER the measured
+        # boundary (commit), so it never changes the timed stages; it must not block (the transport queues).
+        self.sink = sink
         self.cancel = cancel or CancelSignal()
         self.vision, self.integ = resolve(spec)
         self.mapping = self.integ.exp_mapping() if spec.profile == "experimental24" else None
@@ -262,6 +275,8 @@ class Workload:
     def commit(self, rec: tuple, measured: bool, acquire_ms: Optional[float]) -> None:
         """Record one computed frame. The wire id advances for every prepared packet (measured or not)."""
         frame, frame_id, f, result, states, reason, wire, (t0, t1, t2, t3, t4) = rec
+        if wire is not None and self.sink is not None:
+            self.sink(wire, frame_id)
         if not measured:
             if wire is not None:
                 self.wire_id = (self.wire_id + 1) & 0xFFFF

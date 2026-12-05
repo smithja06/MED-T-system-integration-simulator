@@ -5,3 +5,5 @@ pydantic==2.14.4
 numpy==2.5.5
 opencv-python-headless==5.1.0.95
 psutil==7.2.2
+# Phase 6A: physical serial transport (pure Python; also provides loop:// / socket:// test endpoints)
+pyserial==3.5
