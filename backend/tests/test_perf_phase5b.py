@@ -120,6 +120,7 @@ def test_throughput_reports_an_exhausted_finite_input_as_incomplete():
     assert res["counts"]["completed"] == 15
 
 
+@pytest.mark.timing
 def test_realtime_mode_supersedes_frames_when_the_pipeline_cannot_keep_pace(monkeypatch):
     w = Workload(EmbeddedSpec(mode="realtime", warmup_s=0.3, measure_s=1.5, fps=30.0, instrumentation="reduced"))
     orig = w.compute

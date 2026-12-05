@@ -84,7 +84,12 @@ test("session replacement with reused frame ids updates the presentation", async
   await expect(page.getByTestId("toolbar")).not.toHaveAttribute("data-frame-key", "", { timeout: 10_000 });
   const before = (await page.getByTestId("toolbar").getAttribute("data-frame-key"))!.split(":")[0];
   await page.getByRole("button", { name: "Restart" }).click();
-  await expect.poll(async () => (await page.getByTestId("toolbar").getAttribute("data-frame-key"))!.split(":")[0]).not.toBe(before);
+  // wait for the NEW session's first frame: right after Restart the key is briefly empty (no frame yet), which is
+  // "different" but not yet a frame (a race on slow machines, seen on the macOS CI runner)
+  await expect.poll(async () => {
+    const k = (await page.getByTestId("toolbar").getAttribute("data-frame-key")) ?? "";
+    return k !== "" && k.split(":")[0] !== before;
+  }, { timeout: 10_000 }).toBe(true);
   const keys = await frameKeys(page);
   expect(new Set(keys.filter((k) => k)).size).toBe(1);
 });
