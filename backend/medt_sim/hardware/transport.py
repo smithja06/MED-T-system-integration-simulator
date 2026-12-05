@@ -85,15 +85,40 @@ class NullSink(Sink):
     kind = "dry_run"
 
 
+# Phase 6A.2: explicit, conservative capability policy for pyserial URL handlers (pyserial.readthedocs.io,
+# "URL Handlers"). A URL scheme alone never makes an endpoint non-physical. Only these schemes are supported:
+#   loop://    in-process loopback, no device behind it                   -> virtual test endpoint (non-physical)
+#   socket://  raw TCP; the documented TD-38 TCP class (a bridge re-applies the policy at its port) -> non-physical
+#   spy://     a logging WRAPPER around another port, normally a real device -> PHYSICAL (always; never inspected)
+# Every other handler (rfc2217://, hwgrep://, alt://, cp2110://, unknown or third-party schemes, anything pyserial
+# would treat as a URL) is refused before anything is opened: fail closed.
+SERIAL_URL_SCHEMES = {
+    "loop": ("serial_loopback_test_endpoint", False),
+    "socket": ("serial_url_tcp_endpoint", False),
+    "spy": ("serial_spy_wrapped_device", True),
+}
+
+
+def serial_scheme(port: str) -> Optional[str]:
+    """The scheme pyserial's ``serial_for_url`` would dispatch on (case-insensitive), or None for a device path."""
+    return port.split("://", 1)[0].lower() if "://" in port else None
+
+
 class SerialSink(Sink):
-    """pyserial. A device path / COM port is a PHYSICAL serial endpoint; a pyserial URL (loop://, socket://, spy://)
-    is a test endpoint and is labelled as such."""
+    """pyserial. A device path / COM port is a PHYSICAL serial endpoint. pyserial URLs are classified by the explicit
+    allowlist above (``SERIAL_URL_SCHEMES``); unsupported handlers are refused."""
 
     def __init__(self, port: str, baud: int = 115200, write_timeout_s: float = 0.2):
         self.port, self.baud, self.write_timeout_s = port, baud, write_timeout_s
-        self.url = "://" in port
-        self.kind = "serial_url_test_endpoint" if self.url else "serial"
-        self.physical = not self.url
+        scheme = serial_scheme(port)
+        self.url = scheme is not None
+        if scheme is None:
+            self.kind, self.physical = "serial", True
+        elif scheme in SERIAL_URL_SCHEMES:
+            self.kind, self.physical = SERIAL_URL_SCHEMES[scheme]
+        else:
+            raise TransportError(f"unsupported serial URL handler {scheme + '://'!r}: only a device path, loop://, "
+                                 "socket:// and spy:// (treated as physical) are supported")
         self.key = f"serial:{port}"
         self.ser = None
 
@@ -235,12 +260,37 @@ class TcpListenSink(Sink):
             return {**super().describe(), "peer": f"{self.peer_addr[0]}:{self.peer_addr[1]}" if self.peer else None}
 
 
+_WIN_DEVICES = {"con", "prn", "aux", "nul", "conin$", "conout$"}
+
+
+def _is_device_path(path: str) -> bool:
+    """True for anything that is (or names) a device rather than a regular file: existing non-regular files
+    (character/block devices, FIFOs, sockets), /dev paths, Windows device namespaces and reserved names (COMn, LPTn,
+    CON, NUL, ...). Conservative: such paths are refused as capture targets."""
+    import os
+    import re
+    import stat
+    norm = path.replace("\\", "/")
+    if norm.startswith(("//./", "//?/", "/dev/")):
+        return True
+    stem = Path(norm).name.split(".")[0].lower().rstrip(":")
+    if stem in _WIN_DEVICES or re.fullmatch(r"(com|lpt)\d+", stem):
+        return True
+    try:
+        return not stat.S_ISREG(os.stat(path).st_mode)
+    except OSError:
+        return False  # does not exist yet: a new capture file
+
+
 class FileSink(Sink):
     """Captures the exact V1 byte stream for REPLAY (replay is not live integration)."""
     kind = "capture_file"
 
     def __init__(self, path: str):
         self.path = Path(path)
+        if _is_device_path(path):  # Phase 6A.2: a capture target must not be a device (e.g. file:/dev/ttyUSB0, COM5)
+            raise TransportError(f"file target {path!r} is a device, not a capture file; use serial:{path} (physical "
+                                 "arming policy) instead")
         self.key = f"file:{self.path.resolve()}"
         self.f = None
 
@@ -312,6 +362,9 @@ def arm_admission(sink: Sink, expected_patches: Optional[int], output_profile: O
     themselves; a bridge forwarding to a physical port applies this policy again at its own serial transport."""
     if shutdown_ack is not None and type(shutdown_ack) is not bool:
         raise ArmRefused(f"invalid shutdown acknowledgement {shutdown_ack!r}: only the boolean true is accepted")
+    if getattr(sink, "kind", None) == NullSink.kind:  # Phase 6A.2: nothing can be written, so arming is meaningless
+        raise ArmRefused("the dry-run target ('none') has no transport and cannot be armed; run without --arm for a "
+                         "compute-only run, or choose a real target")
     physical = bool(getattr(sink, "physical", False))
     if output_profile is not None:
         want = _OUTPUT_PATCHES.get(output_profile)
@@ -468,12 +521,15 @@ class PacketTransport:
                 self._err("write_errors", str(e), fail=True)
                 return
             dt = (time.perf_counter() - t0) * 1e3
+            n = max(0, int(n or 0))
             with self.cv:
-                self.counts["written_packets"] += 1
-                self.counts["bytes_written"] += n
-                if n != len(data):
+                self.counts["bytes_written"] += n  # bytes the sink actually reported written
+                if n == len(data):  # Phase 6A.2: a written PACKET is a complete, successful write only
+                    self.counts["written_packets"] += 1
+                    self.last_write_utc = _now_iso()
+                else:
                     self.counts["short_writes"] += 1
-                self.last_write_utc = _now_iso()
+                    self.error, self.last_error_utc = f"incomplete write: {n} of {len(data)} bytes", _now_iso()
                 self.write_ms_max = max(self.write_ms_max, dt)
 
     def _err(self, key: str, msg: str, fail: bool = False) -> None:
@@ -537,7 +593,12 @@ def main(argv=None) -> int:
         return 0
     if not 1 <= a.count <= 1000:
         ap.error("--count must be 1..1000")
-    tr = PacketTransport(parse_target(a.target, a.baud), 16 if a.profile == "legacy16" else 24, owner="send-test")
+    try:
+        sink = parse_target(a.target, a.baud)
+    except (TransportError, ValueError) as e:  # e.g. an unsupported serial URL handler: refused, nothing opened
+        print(json.dumps({"connected": False, "refused": str(e)}))
+        return 3
+    tr = PacketTransport(sink, 16 if a.profile == "legacy16" else 24, owner="send-test")
     try:
         tr.connect()
     except TransportError as e:

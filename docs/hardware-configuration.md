@@ -220,7 +220,22 @@ mechanisms:
 - **Ownership.** Each endpoint has one process-wide owner (exclusive; on POSIX also an `exclusive=True` open).
 - **Disconnect.** Disconnect stops the writer and releases the endpoint.
 - **Byte fidelity.** Bytes are forwarded verbatim. The patch-count check decodes a copy for inspection only.
-- **Endpoint labels.** Test endpoints (`loop://`, `socket://`) are labelled `physical: false`.
+- **Endpoint classification (Phase 6A.2).** It is an explicit allowlist; a URL scheme alone never makes an endpoint
+  non-physical.
+
+  | Target | Class |
+  |---|---|
+  | `serial:<device path or COM port>` | **physical** |
+  | `serial:spy://<device>` | **physical**: a logging wrapper around a real port; never inspected |
+  | `serial:loop://` | virtual loopback test endpoint (non-physical) |
+  | `serial:socket://host:port` | TCP endpoint (non-physical; TD-38 TCP class) |
+  | `serial:` with any other pySerial URL handler (`alt://`, `rfc2217://`, `hwgrep://`, `cp2110://`, unknown) | **refused** before anything is opened |
+  | `file:<path>` | capture file (non-physical); a device path (`/dev/...`, `COMn`, `NUL`, `\\.\COMn`, or any existing non-regular file) is **refused** |
+  | `tcp:` / `tcp-listen:` | TCP (non-physical; TD-38) |
+  | `none` | dry run: nothing is written, and it **cannot be armed** |
+- **Write accounting.** `written_packets` counts complete, successful writes only, and `bytes_written` counts the bytes
+  the sink reported. An incomplete write is counted in `short_writes`, sets the transport error, and makes an armed
+  deployment's transport outcome `failed`.
 
 | Level | Meaning | Available |
 |---|---|---|
@@ -269,11 +284,13 @@ host.
 point arms through it: the in-app API, `transport send-test`, the deployment runner (also checked before anything is
 opened), the serial bridge for forwarded and replayed (`--replay`) frames.
 
-| Resolved output (configuration first, else the transport's patch count) | Physical endpoint | Non-physical endpoint (test URL, TCP, file, none) |
+| Resolved output (configuration first, else the transport's patch count) | Physical endpoint | Non-physical endpoint (`loop://`, `socket://`, TCP, capture file) |
 |---|---|---|
 | `led`: `legacy_led`, or a 16-patch legacy V1 transport | arms | arms |
 | `motor_capable`: `direct_erm`, `dual_pca9685`, or any 24-patch transport | arms **only** with the acknowledgement exactly `true` | arms (no actuator; a bridge re-applies the policy at its serial port) |
 | `unknown`: no patch count, or a profile contradicting it | **refused (fails closed)**, even with the acknowledgement | arms |
+
+Endpoint classes are listed in §8. Unsupported serial URL handlers and device paths given as `file:` are refused outright, and the dry-run target `none` cannot be armed (Phase 6A.2).
 
 - The acknowledgement is the API's `output_shutdown_verified` or the CLI flag `--i-have-verified-output-shutdown`.
   Only the JSON boolean `true` counts: strings (`"true"`), numbers (`1`) and `null` are rejected (API 422), never

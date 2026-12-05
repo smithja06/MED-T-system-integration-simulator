@@ -142,8 +142,14 @@ def main(argv=None) -> int:
     if not 0 < a.duration_s <= 3600 or not 0.5 <= a.send_hz <= 60:
         ap.error("--duration-s must be in (0, 3600] and --send-hz in [0.5, 60]")
     from ..perf.embedded import CancelSignal, Workload, _watch_signal_receipt
+    if a.arm and a.target in ("none", "dry-run"):  # Phase 6A.2: contradictory; rejected before anything runs
+        ap.error("--target none is a compute-only dry run and cannot be armed: nothing would be written. Drop --arm "
+                 "for a compute-only run, or choose a real target (serial:, tcp:, tcp-listen:, file:)")
     hw, spec, expected = build(a)
-    sink = parse_target(a.target, hw.serial.baud if hw else a.baud, hw.serial.write_timeout_s if hw else 0.2)
+    try:
+        sink = parse_target(a.target, hw.serial.baud if hw else a.baud, hw.serial.write_timeout_s if hw else 0.2)
+    except (TransportError, ValueError) as e:  # e.g. an unsupported serial URL handler: refused, nothing opened
+        ap.error(str(e))
     output_profile = hw.output if hw else None  # profile-only: the policy classifies by patch count (24 = motors)
     ack = True if a.shutdown_ok else None
     if a.arm:
@@ -223,7 +229,7 @@ def outcome(res: dict, status: dict, armed: bool, sched: dict) -> dict:
     sent = sched.get("sent_to_transport", 0)
     if not armed:
         tr_out, tr_reason = "not_required (compute-only: not armed)", None
-    elif status.get("error") or c["write_errors"] or c["write_timeouts"]:
+    elif status.get("error") or c["write_errors"] or c["write_timeouts"] or c.get("short_writes"):
         tr_out = "failed"
         tr_reason = (f"transport: {status.get('error') or 'write errors'} (written {c['written_packets']} of {sent} "
                      f"sent; no_peer {c['no_peer']}, errors {c['write_errors']}, timeouts {c['write_timeouts']})")

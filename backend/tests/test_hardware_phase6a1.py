@@ -127,10 +127,10 @@ def test_unknown_output_capability_fails_closed_on_a_physical_endpoint(expected,
 
 
 def test_non_physical_endpoints_record_the_policy_without_requiring_the_acknowledgement():
-    rec = T.arm_admission(T.NullSink(), 24, None, None)
+    rec = T.arm_admission(T.SerialSink("loop://"), 24, None, None)
     assert rec["physical_endpoint"] is False and rec["acknowledgement_required"] is False
     with pytest.raises(T.ArmRefused):  # invalid values are rejected everywhere
-        T.arm_admission(T.NullSink(), 24, None, 1)
+        T.arm_admission(T.SerialSink("loop://"), 24, None, 1)
 
 
 def test_send_test_cli_needs_the_explicit_acknowledgement_for_motor_frames(monkeypatch, capsys):
@@ -680,3 +680,154 @@ def test_compute_only_deployment_stays_completed(tmp_path):
     assert deploy.main(["--target", "none", "--profile", "legacy16", "--duration-s", "0.5", "--out", str(out)]) == 0
     r = json.loads(out.read_text())
     assert r["status"] == "completed" and r["deployment"]["transport"].startswith("not_required")
+
+
+# ================================================================================================ Phase 6A.2
+@pytest.mark.parametrize("port, kind, physical", [
+    ("COM5", "serial", True), ("/dev/ttyUSB0", "serial", True),
+    ("loop://", "serial_loopback_test_endpoint", False), ("LOOP://?logging=debug", "serial_loopback_test_endpoint", False),
+    ("socket://127.0.0.1:9761", "serial_url_tcp_endpoint", False),
+    ("spy:///dev/ttyUSB0", "serial_spy_wrapped_device", True), ("SPY://COM5", "serial_spy_wrapped_device", True),
+    ("spy://loop://", "serial_spy_wrapped_device", True),  # a wrapper is never inspected: always physical
+])
+def test_serial_endpoint_classification_is_an_explicit_allowlist(port, kind, physical):
+    sink = T.SerialSink(port)
+    assert (sink.kind, sink.physical) == (kind, physical)
+
+
+@pytest.mark.parametrize("port", ["alt:///dev/ttyUSB0?class=Serial", "rfc2217://127.0.0.1:2217", "hwgrep://USB",
+                                  "cp2110://0001:0002:00", "foo:///dev/ttyUSB0", "/dev/tty://x"])
+def test_unsupported_serial_url_handlers_fail_closed(port, capsys):
+    with pytest.raises(T.TransportError, match="unsupported serial URL handler"):
+        T.parse_target(f"serial:{port}")
+    assert T.main(["send-test", "--target", f"serial:{port}", "--profile", "experimental24", "--count", "1",
+                   "--interval-s", "0", "--arm"]) == 3
+    assert "unsupported serial URL handler" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        deploy.main(["--target", f"serial:{port}", "--profile", "experimental24", "--duration-s", "0.5", "--arm"])
+
+
+@pytest.mark.parametrize("path", ["/dev/ttyUSB0", "COM5", "com12.log", "NUL", r"\.\COM3", "//./COM3", "CON"])
+def test_capture_file_target_refuses_device_paths(path):
+    with pytest.raises(T.TransportError, match="is a device"):
+        T.parse_target(f"file:{path}")
+
+
+def test_capture_file_target_accepts_regular_files(tmp_path):
+    p = tmp_path / "cap.v1"
+    assert T.parse_target(f"file:{p}").physical is False
+    p.write_bytes(b"")
+    assert T.parse_target(f"file:{p}").kind == "capture_file"
+
+
+def test_loop_virtual_endpoint_still_arms_and_writes(capsys):
+    assert T.main(["send-test", "--target", "serial:loop://", "--profile", "experimental24", "--count", "3",
+                   "--interval-s", "0", "--arm"]) == 0
+    assert json.loads(capsys.readouterr().out)["counts"]["written_packets"] == 3
+
+
+def test_dry_run_target_cannot_be_armed(tmp_path, capsys):
+    tr = T.PacketTransport(T.NullSink(), 16, owner="t")
+    tr.connect()
+    with pytest.raises(T.ArmRefused, match="dry-run"):
+        tr.arm()
+    tr.disconnect()
+    out = tmp_path / "d.json"
+    with pytest.raises(SystemExit):
+        deploy.main(["--target", "none", "--profile", "legacy16", "--duration-s", "0.5", "--arm", "--out", str(out)])
+    assert not out.exists()  # rejected before execution
+    assert T.main(["send-test", "--target", "none", "--count", "1", "--interval-s", "0", "--arm"]) == 3
+    capsys.readouterr()
+
+
+def test_compute_only_dry_run_writes_nothing(tmp_path):
+    out = tmp_path / "d.json"
+    assert deploy.main(["--target", "none", "--profile", "legacy16", "--duration-s", "0.5", "--out", str(out)]) == 0
+    r = json.loads(out.read_text())
+    c = r["transport"]["counts"]
+    assert r["status"] == "completed" and c["written_packets"] == 0 and c["bytes_written"] == 0
+    assert r["scheduler"]["prepared"] > 0  # packets were generated, and counted apart from writes
+
+
+def test_written_packets_count_only_complete_writes():
+    class Partial(T.Sink):
+        kind, key = "partial_test", "partial:x"
+
+        def write(self, data):
+            return len(data) - 1
+    tr = T.PacketTransport(Partial(), 16, owner="t")
+    tr.connect()
+    tr.arm()
+    fs = frames(3, 16)
+    for f in fs:
+        tr.offer(f)
+    tr.flush(1.0)
+    st = tr.disconnect()
+    c = st["counts"]
+    assert c["written_packets"] == 0 and c["short_writes"] == 3 and c["bytes_written"] == sum(len(f) - 1 for f in fs)
+    assert "incomplete write" in st["error"]
+    assert deploy.outcome({"status": "completed", "reason": None}, st, True, {"sent_to_transport": 3})["overall"] == \
+        "failed"
+
+
+def test_armed_file_deploy_counts_match_the_bytes_written(tmp_path):
+    cap, out = tmp_path / "cap.v1", tmp_path / "d.json"
+    assert deploy.main(["--target", f"file:{cap}", "--profile", "legacy16", "--duration-s", "1", "--arm",
+                        "--out", str(out)]) == 0
+    c = json.loads(out.read_text())["transport"]["counts"]
+    data = cap.read_bytes()
+    assert c["written_packets"] == len([f for f in data.split(b"\x00") if f]) > 0 and c["bytes_written"] == len(data)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX pseudo-terminal")
+@pytest.mark.parametrize("fmt", ["serial:spy://{p}", "serial:alt://{p}?class=Serial", "file:{p}", "serial:{p}"])
+def test_wrapped_or_aliased_pseudo_terminal_cannot_bypass_admission(fmt):
+    import pty
+    import select
+    import tty
+    m, s = pty.openpty()
+    tty.setraw(m)
+    tty.setraw(s)
+    path = os.ttyname(s)
+
+    def drain():
+        data, end = b"", time.monotonic() + 0.5
+        while time.monotonic() < end:
+            if select.select([m], [], [], 0.05)[0]:
+                data += os.read(m, 4096)
+        return data
+    try:
+        target = fmt.format(p=path)
+        assert T.main(["send-test", "--target", target, "--profile", "experimental24", "--count", "1",
+                       "--interval-s", "0", "--arm"]) == 3
+        assert drain() == b""
+        if fmt.startswith(("serial:spy", "serial:/")):  # supported physical forms: the acknowledgement works
+            assert T.main(["send-test", "--target", target, "--profile", "experimental24", "--count", "1",
+                           "--interval-s", "0", "--arm", T.SHUTDOWN_ACK_FLAG]) == 0
+            assert drain() == b"".join(T.test_frames("experimental24", 1))
+    finally:
+        os.close(m)
+        os.close(s)
+
+
+def test_api_spy_wrapped_port_needs_the_acknowledgement_and_unknown_handlers_are_refused(app, monkeypatch):
+    client, a = app
+    # no device is opened here (spy:// wraps a real port; the pseudo-terminal tests cover the real open on POSIX)
+    monkeypatch.setattr(T.SerialSink, "open", lambda self: None)
+    monkeypatch.setattr(T.SerialSink, "close", lambda self: None)
+
+    def activate(port):
+        cfg = H.HardwareConfig(receiver_mode="physical_esp32", receiver_firmware="user_test_firmware_24",
+                               output="direct_erm", serial={"port": port}).model_dump(mode="json")
+        assert client.put("/api/hardware/active", json=cfg, headers=HDR).status_code == 200
+    activate("spy:///dev/ttyUSB7")
+    assert client.post("/api/hardware/transport/connect", json={}, headers=HDR).status_code == 200
+    assert a.state.hardware.transport.sink.physical is True
+    assert client.post("/api/hardware/transport/arm", json={}, headers=HDR).status_code == 409
+    r = client.post("/api/hardware/transport/arm", json={"output_shutdown_verified": True}, headers=HDR)
+    assert r.status_code == 200 and r.json()["arm"]["physical_endpoint"] is True
+    client.post("/api/hardware/transport/disconnect", json={}, headers=HDR)
+    activate("alt:///dev/ttyUSB7?class=Serial")
+    r = client.post("/api/hardware/transport/connect", json={}, headers=HDR)
+    assert r.status_code >= 400 and "unsupported serial URL handler" in r.text
+    assert a.state.hardware.transport is None or a.state.hardware.transport.state == "disconnected"
