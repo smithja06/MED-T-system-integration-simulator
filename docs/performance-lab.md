@@ -482,6 +482,31 @@ Containers and constrained experiments are launched OUTSIDE the simulator by `sc
   costs the host and Docker VM something: daemon stats requests, `docker exec` cgroup probes (inside the
   container's cgroup), log reads and, in Mode A, HTTP polling of the lab.
 
+## 11a. Hardware provenance (Phase 6A)
+
+Every experiment record carries a `hardware` block with:
+
+- the configuration and its `config_id`;
+- the nominal module and the requested budget (`describe`);
+- the execution class, with a note on what is enforced;
+- the output profile, and `output_evidence: modeled`;
+- `cv_threads` {requested, applied, auto_default};
+- the transport status, when one is connected.
+
+Experiment specifications accept `output` (`direct_erm` | `dual_pca9685`). legacy16 always uses no motor stage.
+
+Comparisons list `hardware`, `execution`, `cv_threads_applied` and `output` as conditions. They warn that a
+virtual-desktop configuration does not enforce its budget. The CSV export adds the hardware columns.
+
+The labels are:
+
+- *virtual desktop* (nothing enforced);
+- *constrained container* (verified limits, launcher records);
+- *ARM64 emulated*;
+- *physical device* (deployment runner output on the Pi);
+- *modeled output*;
+- *confirmed output* (only what was observed on hardware).
+
 ## 12. Phase 5C: optimization and evaluation (`phase-05c-handoff.md`)
 
 - **Optimization.** Configuration identities and wire-state commands are memoised per frozen instance

@@ -293,8 +293,22 @@ Also reported:
 | Playwright 1.65 (Chromium) | browser tests against the real backend |
 | json-schema-to-typescript | generates `generated.ts` from Pydantic JSON Schema |
 | Native C++ firmware host (g++ C++14, subprocess) | Phase 3 (built by `scripts/build_native.py`) |
-| PySerial | not used (virtual UART only) |
+| PySerial 3.5 | Phase 6A physical transport (`hardware/transport.py`); the integrated runtime still uses the virtual UART |
 | Docker / WSL2 | optional, not required (Docker is not on PATH on the dev machine) |
+
+### 6.1 Phase 6A hardware layer (ADR-0016)
+
+`backend/medt_sim/hardware/`:
+
+- **Configuration.** The `HardwareConfig` registry and `HardwareManager` handle activation at idle boundaries and
+  apply OpenCV threads in Mode A.
+- **Output stage.** A virtual dual PCA9685 + I²C stage sits between the receiver-authorized ERM commands and a second
+  instance of the existing ERM model. It is used only when `IntegrationConfig.output = dual_pca9685`.
+- **Transport.** `PacketTransport` is the single boundary for V1 bytes leaving the process. Inputs are the comms
+  runtime's `packet_tap` (Mode A) and the `Workload` sink (Mode B deployment runner). Outputs are serial, TCP or file.
+- **Host-side tools.** Bridges and preflight are host-side command-line tools.
+
+The application never runs Docker or shell commands. See [hardware-configuration.md](hardware-configuration.md).
 
 ## 7. UI
 

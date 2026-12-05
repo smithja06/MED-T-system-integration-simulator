@@ -248,7 +248,7 @@ Not repeated, as directed: the 34-run matrix, ARM64, TD-13 endurance, Mode A aud
 From the repository root, with Docker Desktop running and the image built from the commit under test:
 
 ```sh
-docker build -t medt-sim:5c-after --build-arg MEDT_SIM_COMMIT=$(git rev-parse --short HEAD) .
+docker build --target runtime -t medt-sim:5c-after --build-arg MEDT_SIM_COMMIT=$(git rev-parse --short HEAD) .
 
 # baseline / matched case (repeat 3x, interleave with the image built from 07c8be5)
 python scripts/medt_container.py embedded --image medt-sim:5c-after --profile cm4_budget \

@@ -138,6 +138,18 @@ motor power: separate regulated supply, common ground with the logic
 - PWM frequency;
 - supply.
 
+### 4.4 Phase 6A: configurable targets and the modeled PCA9685 stage
+
+Phase 6A makes the processing host selectable and models the §4.3 controller layer in software:
+
+- **Compute modules.** Pi Zero / Zero W, Zero 2 W, CM4 (1/2/4/8 GB), CM5 (2/4/8/16 GB) and a custom board, with nominal
+  specifications kept apart from requested budgets.
+- **Output profiles.** `legacy_led`, `direct_erm` (default) and `dual_pca9685`. The last is a virtual NXP PCA9685
+  pair at 0x40/0x41 on a modeled I²C bus, driving the existing ERM model with the quantized effective duty.
+
+See [hardware-configuration.md](hardware-configuration.md). §4.3 remains a **proposal**. The model does not
+validate the electrical design, and nothing has been tested on the physical board.
+
 ## 5. Constraints for CM4 realism (simulator settings, not emulation)
 
 | Profile | Purpose |

@@ -23,7 +23,7 @@ Re-check with `python scripts/medt_container.py env` (JSON: Docker, VM and host 
 
 ```powershell
 # from the repository root (the build context is an allow-list: .dockerignore)
-docker build -t medt-sim:local --build-arg MEDT_SIM_COMMIT=$(git rev-parse --short HEAD) .
+docker build --target runtime -t medt-sim:local --build-arg MEDT_SIM_COMMIT=$(git rev-parse --short HEAD) .
 # validation image (runtime + tests + pytest; not the runtime image)
 docker build --target test -t medt-sim:test .
 # ARM64 (emulated on x86-64 hosts)
@@ -112,6 +112,25 @@ Profiles, verification, monitoring and outcome rules: `container-profiles.md`.
   the native firmware host compiles (AArch64 ELF) and runs, and the selected test suites pass (see the handoff).
 - Emulated timing is **not** native ARM64 performance and never CM4 performance. Native ARM64 hardware was not
   available.
+
+## 5a. Hardware configurations (Phase 6A)
+
+`--hardware-config hw.json` on `embedded`, `simulator` and `deploy` derives the limits from a saved configuration:
+
+- `--cpus` from the CPU quota;
+- `--memory` from the application budget (default 75 % of the nominal RAM);
+- `--cpuset-cpus` from the cpuset;
+- swap disabled.
+
+It cannot be combined with `--profile`, `--cpus`, `--memory-mib` or `--cpuset`. The limits are verified exactly as in
+Phase 5B, and the configuration (nominal and requested) is stored in the record's `hardware` block. `simulator` also
+activates the configuration inside the container (`MEDT_SIM_HARDWARE_CONFIG`).
+
+`deploy` runs the headless deployment runner (`medt_sim.hardware.deploy --target tcp-listen:0.0.0.0:PORT`) with the
+port published on **127.0.0.1 only**. A host-side `python -m medt_sim.hardware.bridge serial --connect
+127.0.0.1:PORT --serial COMx` forwards the exact bytes to a serial device (Docker Desktop cannot pass USB serial
+through). Saved configurations inside the simulator container live in `/data/results/hardware`. A quota is never ARM
+processor speed.
 
 ## 6. Troubleshooting
 
