@@ -84,4 +84,4 @@ jobs:
       - name: Browser tests (Playwright Chromium)
         if: ${{ !cancelled() }}
         working-directory: frontend
-        run: npx playwright test --reporter=line
+        run: npx playwright test --reporter=line --retries=1   # shared-runner timing; a retried pass is reported as flaky

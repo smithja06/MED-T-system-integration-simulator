@@ -198,6 +198,7 @@ def test_2_offered_and_retained_match_an_independent_membership_oracle(rig, monk
     assert pe["history_missed_in_window"] == 0 and pe["population"] == f"all {exp} in-window encodes"
 
 
+@pytest.mark.timing
 def test_2_more_encodes_than_history_capacity(rig, monkeypatch):
     def tick(el):
         if el > 0.3 and not tick.done:
