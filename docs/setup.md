@@ -1,4 +1,7 @@
-# Setup and Windows Development
+# Setup (Windows, Linux, Docker)
+
+Release 0.9.0rc1. Raspberry Pi (headless runner): [raspberry-pi.md](raspberry-pi.md). Example hardware
+configurations: [examples/hardware/](../examples/hardware/).
 
 Validated on 2026-11-29 with Windows 11 Pro, **Python 3.14.2**, **Node 24.13** and npm 11.21. These are the only versions that have been exercised. Docker is **not** required.
 
@@ -16,7 +19,8 @@ Versions between the floor and the validated version have **not** been tested. T
 
 **Reproducibility limits:**
 - The frontend is locked (`package-lock.json`, `npm ci`).
-- Python pins only direct dependencies (`requirements*.txt`) and upgrades pip during setup, so transitive packages can differ between machines. A hash-locked environment is Phase 7 scope.
+- Python: `requirements*.txt` pin the direct dependencies and `constraints.txt` pins the transitive set validated on the Windows host. Both setup scripts and the container build install with `-c constraints.txt`. Setup upgrades pip itself, and there are no hashes (a hash-locked environment remains deferred).
+- `python scripts/doctor.py` checks an installation (Python, pinned packages, OpenCV DIS, frontend build, Node, native host, Docker, media, port) and prints the fix for anything missing. It installs nothing.
 
 ## 2. One-command setup (PowerShell)
 
@@ -36,11 +40,22 @@ powershell -ExecutionPolicy Bypass -File scripts\setup_windows.ps1 -Python "C:\P
 powershell -ExecutionPolicy Bypass -File scripts\setup_windows.ps1 -Python py -PythonArgs "-3.14"
 ```
 
+## 2a. Linux / WSL
+
+```sh
+sh scripts/setup_linux.sh            # PYTHON=python3.14 to choose the interpreter; --dev for pytest + Playwright
+sh scripts/run_linux.sh              # PORT=8780 / --dev-origin / --hardware-config also work
+```
+
+Same steps as the Windows script: `.venv`, pinned dependencies with constraints, `npm ci && npm run build` (skipped
+with a warning if npm is missing and `frontend/dist` exists), the native host if `g++` is present, then `doctor.py`.
+Prerequisites it reports but never installs: `python3-venv`, Node.js, `g++`.
+
 ## 3. Manual setup (any shell)
 
 ```bash
 python -m venv .venv
-.venv/Scripts/python -m pip install -r requirements-dev.txt     # Linux/macOS/WSL: .venv/bin/python
+.venv/Scripts/python -m pip install -r requirements-dev.txt -c constraints.txt     # Linux/macOS/WSL: .venv/bin/python
 cd frontend && npm ci && npm run build && cd ..
 ```
 
@@ -65,7 +80,9 @@ powershell -ExecutionPolicy Bypass -File scripts\run_windows.ps1
 # or:  $env:PYTHONPATH="backend"; .\.venv\Scripts\python.exe -m medt_sim
 ```
 
-Open http://127.0.0.1:8765.
+Open http://127.0.0.1:8765. **Stop with Ctrl+C**: the server shuts down the physical transport, experiments, the
+integrated session, the engine and the native host, in that order. `-HardwareConfig file.json` (Linux:
+`--hardware-config`) activates a saved configuration at start.
 
 - The server binds to **127.0.0.1 only**. Requests with a non-localhost `Host` header are rejected (400).
 - `--host` can change the bind address, but the API is unauthenticated, so the program prints a warning.

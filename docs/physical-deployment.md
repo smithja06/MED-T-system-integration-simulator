@@ -7,6 +7,11 @@ test.
 
 Background: [hardware-configuration.md](hardware-configuration.md).
 
+**Release 0.9.0rc1:** step-by-step guides now live in [raspberry-pi.md](raspberry-pi.md) (Pi identification, install,
+preflight, workloads, ARMv6 reduced path), [esp32.md](esp32.md) (board, firmware, send-test, capture, errors) and
+[bench-checklist.md](bench-checklist.md) (stages A–G with fallbacks). This document remains the reference for the
+safety rules (§8) and the combinations C–F. Ready-made configurations: [examples/hardware/](../examples/hardware/).
+
 ## 1. What to bring
 
 The parts:
