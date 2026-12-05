@@ -481,3 +481,18 @@ Containers and constrained experiments are launched OUTSIDE the simulator by `sc
   the measured workload process (the embedded workload has no HTTP server, publisher or live sampler). It still
   costs the host and Docker VM something: daemon stats requests, `docker exec` cgroup probes (inside the
   container's cgroup), log reads and, in Mode A, HTTP polling of the lab.
+
+## 12. Phase 5C: optimization and evaluation (`phase-05c-handoff.md`)
+
+- **Optimization.** Configuration identities and wire-state commands are memoised per frozen instance
+  (`tactile/contracts.py`). `experimental24` classification + export: 3.0 + 1.4 → 1.1 + 0.5 ms per frame in
+  `cm4_budget`; total throughput 151.5 → 269.8 FPS (3 matched repeats each). Output is identical (feature replay,
+  96 configurations). Vision stages are unchanged.
+- **Equivalence check.** `scripts/classification_equivalence.py` replays captured features, because DIS is not
+  bit-reproducible between runs (TD-30). Use it for any future classification-path optimization.
+- **OpenCV threads.** Keep the default (it follows the CPU quota). Never set more threads than the quota: at 1 CPU,
+  4 threads cost 47 % throughput. `--cv-threads 1` is the CPU-efficient choice. The setting is process-global and
+  applied once at Mode B workload start.
+- **Parameters and compensation.** Width and DIS preset dominate vision cost; Canny thresholds barely affect it.
+  Width also rescales motion units (TD-28). `homography_orb` costs 4–9 ms per frame and changes nothing under the
+  example normalization (TD-29). Defaults are unchanged.

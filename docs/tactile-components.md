@@ -129,6 +129,7 @@ Other settings:
   - It **excludes `revision`**, which is a separate, human-managed counter recorded next to the id in results (`classifier_revision`).
   - Dictionary insertion order never changes the id. Any semantic change (a threshold, a duty, a pattern timing, a state) does.
   - IDs differ from the Phase 4A ones, which hashed insertion-ordered JSON and included `revision`.
+  - **Memoised per instance (Phase 5C).** Because instances are frozen and deeply immutable, `config_id()` and `ExperimentalMapping.command_for_wire_state()` are computed once per instance. The memo is a side table keyed by `id()` and guarded by a weak reference, so model equality is unchanged and entries are released with their instance. It never crosses instances: every embedded snapshot and revalidated copy computes its own identity, so stale or substituted identities are still rejected by `verify_result`. Errors are never memoised. Values are byte-identical to the uncached computation.
 
 ### Wire-state meaning (C-01)
 
