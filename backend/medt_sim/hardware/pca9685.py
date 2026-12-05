@@ -25,8 +25,9 @@ Transactions are serialised on one bus. No clock stretching, bus capacitance or 
 """
 from __future__ import annotations
 
+import heapq
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Callable, Optional
 
 MODE1, MODE2, LED0, ALL_LED, PRE_SCALE = 0x00, 0x01, 0x06, 0xFA, 0xFE
 M1_RESTART, M1_AI, M1_SLEEP, M1_ALLCALL = 0x80, 0x20, 0x10, 0x01
@@ -176,6 +177,9 @@ class I2cBus:
                                                  "busy_us": 0})
     log: list = field(default_factory=list)
     log_max: int = 64
+    # Phase 6A.1: when set, an acknowledged write is NOT applied to the device at call time but handed to this
+    # callback with its STOP time (``defer(end_us, address, device, register, data)``); the owner applies it then.
+    defer: Optional[Callable] = None
 
     def bit_us(self, bits: int) -> int:
         return max(1, -(-bits * 1_000_000 // self.hz))  # ceil to integer microseconds
@@ -194,7 +198,10 @@ class I2cBus:
             self.stats["nack"] += 1
         else:
             end = start + self.bit_us(9 * (2 + len(data)) + 2)
-            dev.write(register, data)  # takes effect at the STOP (OCH = 0)
+            if self.defer is not None:
+                self.defer(end, address, dev, register, bytes(data))  # applied at the STOP by the owner
+            else:
+                dev.write(register, data)  # takes effect at the STOP (OCH = 0)
             tx = Transaction(self.seq, address, register, len(data), start, end, True)
             self.stats["ok"] += 1
             self.stats["data_bytes"] += len(data)
@@ -222,13 +229,23 @@ class DualPca9685:
     previously applied PWM ('hold', what the chip itself does). ``failure_policy = 'disable_outputs'`` is an explicit
     CONTROLLER policy that de-asserts that controller's OE after a failure; it is not PCA9685 behaviour, and nothing
     here guarantees that physical motors stop on a communication failure.
+
+    Phase 6A.1, timing: register writes and OE changes are EVENTS applied to the chips at their effective times
+    (an I2C write at its STOP, a GPIO OE change at its time), in time order, by ``advance(t)``. Every applied event
+    appends the resulting effective output of each channel whose output changed to ``transitions`` (time, patch,
+    effective duty or None for high impedance): that stream, not the chips' latest state, is what drives the motor
+    model. Chip state and diagnostics always describe the time last advanced to.
     """
 
     def __init__(self, settings, present: tuple[bool, bool] = (True, True)):
         self.s = settings
         self.addresses = (settings.address_a, settings.address_b)
         self.chips = tuple(Pca9685(a, settings.oscillator_hz) for a in self.addresses)
-        self.bus = I2cBus(hz=settings.i2c_hz)
+        self.events: list = []  # heap of (t_us, seq, kind, payload)
+        self._evseq = 0
+        self.transitions: list[tuple[int, int, Optional[float]]] = []
+        self.t_us = 0  # time the chips' state describes
+        self.bus = I2cBus(hz=settings.i2c_hz, defer=self._defer_write)
         self.present = list(present)
         self._attach()
         self.prescale = prescale_for(settings.carrier_hz, settings.oscillator_hz)
@@ -238,6 +255,41 @@ class DualPca9685:
         self.status = ["uninitialised", "uninitialised"]
         self.last_error: list[Optional[str]] = [None, None]
         self.failed_writes = 0
+
+    # --------------------------------------------------------------- event stream (Phase 6A.1)
+    def _push(self, t_us: int, kind: str, payload) -> None:
+        self._evseq += 1
+        heapq.heappush(self.events, (t_us, self._evseq, kind, payload))
+
+    def _defer_write(self, end_us: int, address: int, dev, register: int, data: bytes) -> None:
+        self._push(end_us, "write", (self.addresses.index(address), dev, register, data))
+
+    def advance(self, t_us: int) -> None:
+        """Apply every event with effective time <= t_us in order, recording output transitions."""
+        while self.events and self.events[0][0] <= t_us:
+            te, _, kind, pl = heapq.heappop(self.events)
+            ctl = pl[0]
+            before = [self.effective(p) for p in self._patches(ctl)]
+            if kind == "write":
+                _, dev, register, data = pl
+                dev.write(register, data)
+            elif kind == "oe":
+                self.chips[ctl].oe_high = pl[1]
+            elif kind == "reset":
+                self.chips[ctl].reset()
+            for p, b in zip(self._patches(ctl), before):
+                e = self.effective(p)
+                if e != b:
+                    self.transitions.append((te, p, e))
+        self.t_us = max(self.t_us, t_us)
+
+    def drain_transitions(self) -> list[tuple[int, int, Optional[float]]]:
+        out, self.transitions = self.transitions, []
+        return out
+
+    @staticmethod
+    def _patches(ctl: int) -> range:
+        return range(ctl * CHANNELS, min(24, (ctl + 1) * CHANNELS))
 
     def _attach(self) -> None:
         self.bus.devices = {a: c for a, c, p in zip(self.addresses, self.chips, self.present) if p}
@@ -269,18 +321,24 @@ class DualPca9685:
         return t
 
     def recover(self, t_us: int) -> int:
-        """Reinitialisation after a fault: software reset of every responding chip, then ``init``; OE re-enabled."""
-        for c, p in zip(self.chips, self.present):
+        """Reinitialisation after a fault: software reset of every responding chip, then ``init``; OE re-enabled.
+        All of it takes effect at its modeled time (events), never retroactively: OE (a GPIO) at t_us; the software
+        reset (an I2C transaction) after any write already queued on the bus, so it cannot overtake one."""
+        t_reset = max(t_us, self.bus.busy_until_us)
+        for i, p in enumerate(self.present):
             if p:
-                c.reset()
-        for c in self.chips:
-            c.oe_high = False
-        return self.init(t_us)
+                self._push(t_reset, "reset", (i,))
+            self._push(t_us, "oe", (i, False))
+        return self.init(t_reset)
 
-    def set_oe(self, enabled: bool, idx: Optional[int] = None) -> None:
-        for i, c in enumerate(self.chips):
+    def set_oe(self, enabled: bool, idx: Optional[int] = None, t_us: Optional[int] = None) -> None:
+        """OE (GPIO, active low) for one or both controllers at ``t_us`` (default: the time last advanced to)."""
+        t = self.t_us if t_us is None else t_us
+        for i in range(2):
             if idx is None or i == idx:
-                c.oe_high = not enabled
+                self._push(t, "oe", (i, not enabled))
+        if t_us is None:
+            self.advance(t)
 
     def set_duties(self, t_us: int, duties: dict[int, float]) -> tuple[int, list[tuple[int, int, bool]]]:
         """Write the changed channels. Returns (bus time after the writes, [(patch, effect time, ok)])."""
@@ -309,7 +367,8 @@ class DualPca9685:
                     self.failed_writes += 1
                     self.status[ctl], self.last_error[ctl] = "write_failed", tx.error
                     if self.s.failure_policy == "disable_outputs":
-                        self.chips[ctl].oe_high = True  # explicit controller policy (OE GPIO, not over I2C)
+                        # explicit controller policy (OE GPIO, not over I2C), effective when the failure is detected
+                        self._push(tx.end_us, "oe", (ctl, True))
                 elif self.status[ctl] == "write_failed":
                     self.status[ctl] = "ready"
         return t, out
@@ -338,5 +397,6 @@ class DualPca9685:
                 "i2c": {"hz": self.bus.hz, **self.bus.stats, "failed_writes": self.failed_writes,
                         "last": [vars(t) for t in self.bus.log[-8:]]},
                 "failure_policy": self.s.failure_policy,
+                "model_t_us": self.t_us, "pending_events": len(self.events),
                 "note": "Modeled register/transaction behaviour; bus times are modeled, not measured. A failed write "
                         "is never shown as an applied output."}

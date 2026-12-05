@@ -32,7 +32,6 @@ class PcaOutputStage:
         self.driven = ErmArray(24, ErmParams(**{**motor.model_dump(), "command_timeout_us": None}), t_us=t_us)
         self.t_us = t_us
         self.init_done_us = self.hw.init(t_us)
-        self.pending: list[tuple[int, int]] = []  # (effect time, patch) not yet pushed into the driven motors
         self.writes = 0
         self.undefined_outputs = 0
 
@@ -43,11 +42,8 @@ class PcaOutputStage:
 
     def _write(self, intent: ErmArray, t_us: int) -> None:
         duties = {p: self.requested(ch, t_us) for p, ch in enumerate(intent.channels)}
-        _, out = self.hw.set_duties(max(t_us, self.init_done_us), duties)
+        self.hw.set_duties(max(t_us, self.init_done_us), duties)
         self.writes += 1
-        for p, t_eff, ok in out:
-            if ok:
-                self.pending.append((t_eff, p))
 
     def sync(self, intent: ErmArray, t_us: int) -> None:
         """Process every requested-drive edge in (self.t_us, t_us] with the command model's CURRENT state (call before
@@ -68,12 +64,13 @@ class PcaOutputStage:
         self._drive(t_us)
 
     def _drive(self, t_us: int) -> None:
-        """Push register changes whose effect time has passed into the driven motors, in time order."""
-        due = sorted(x for x in self.pending if x[0] <= t_us)
-        self.pending = [x for x in self.pending if x[0] > t_us]
-        for t_eff, p in due:
+        """Phase 6A.1: advance the controllers to t_us and drive the motors from the AUTHORITATIVE effective-output
+        transition stream, in time order: each motor runs on its previous effective duty up to a transition's time
+        and on the new one from then (``ErmChannel.command`` advances to the event time first). A later pending write
+        never reaches an earlier transition; OE and failure-policy changes reach the motors at their own times."""
+        self.hw.advance(t_us)
+        for t_eff, p, eff in self.hw.drain_transitions():
             ch = self.driven.channels[p]
-            eff = self.hw.effective(p)
             if eff is None:  # high impedance: the drive is undefined -> reported; the model does not guess a value
                 self.undefined_outputs += 1
                 continue
@@ -82,9 +79,7 @@ class PcaOutputStage:
             self.driven.advance_to(t_us)
 
     def refresh_outputs(self, t_us: int) -> None:
-        """Re-evaluate every channel's effective output (after OE / presence / recovery changes)."""
-        for p in range(24):
-            self.pending.append((max(t_us, self.driven.t_us), p))
+        """Apply events due by t_us (OE / recovery changes are events at their own times)."""
         self._drive(max(t_us, self.driven.t_us))
 
     # --------------------------------------------------------------- views
