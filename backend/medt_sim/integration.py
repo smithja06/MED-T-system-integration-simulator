@@ -56,6 +56,7 @@ from .tactile.classify import classify_feature_frame
 from .tactile.contracts import (ClassifierConfig, ExperimentalMapping, LegacyMapping, MappingEntry,
                                 NormalizationConfig, PatternSpec)
 from .tactile.erm import ErmArray, ErmParams
+from .hardware.profiles import Pca9685Settings
 
 log = logging.getLogger(__name__)
 
@@ -126,9 +127,17 @@ class IntegrationConfig(BaseModel):
                              description="Illustrative motor parameters (EXAMPLE; not measured)")
     send_hz: float = Field(20.0, ge=0.5, le=60.0, description="Comms send rate (reference sender: 20 Hz = 50 ms)")
     uart: UartConfig = UartConfig()
+    # Phase 6A output hardware (experimental24 only). direct_erm = the accepted Phase 4B behaviour (default).
+    output: Literal["direct_erm", "dual_pca9685"] = Field(
+        "direct_erm", description="dual_pca9685: receiver-applied commands drive the motors THROUGH the modeled "
+                                  "2x PCA9685 / I2C layer (requested vs effective duty)")
+    pca9685: Pca9685Settings = Pca9685Settings()
 
     @model_validator(mode="after")
     def _check(self):
+        if self.output == "dual_pca9685" and self.profile != "experimental24":
+            raise ValueError("output 'dual_pca9685' needs profile experimental24 (24 channels); legacy16 uses the "
+                             "native LED firmware output")
         exp, leg = DEFAULT_MAPPINGS[self.strategy]
         name = self.experimental_mapping or exp
         if name not in EXPERIMENTAL_MAPPINGS:
@@ -251,6 +260,10 @@ class IntegratedSession:
         rows, cols = PROFILES[cfg.profile]["rows"], PROFILES[cfg.profile]["cols"]
         self.rows, self.cols = rows, cols
         self.motors = ErmArray(rows * cols, cfg.motor) if cfg.profile == "experimental24" else None
+        self.pca = None  # Phase 6A: the modeled dual-PCA9685 output stage (output == dual_pca9685)
+        if self.motors is not None and cfg.output == "dual_pca9685":
+            from .hardware.output import PcaOutputStage
+            self.pca = PcaOutputStage(cfg.pca9685, cfg.motor)
         self.vision_session_id: Optional[str] = None
         self.vision_sessions: list[str] = []
         self.comms: Any = None  # the CommsSession this integrated session started
@@ -780,6 +793,8 @@ class IntegrationCoordinator:
             if s.motors is not None and settled > s.motors.t_us:
                 t_from = s.motors.t_us
                 t0 = time.perf_counter_ns()
+                if s.pca is not None:
+                    s.pca.sync(s.motors, settled)  # pattern / expiry edges -> modeled register writes
                 s.motors.advance_to(settled)  # the receiver timeline advances even without a new command
                 dt = (time.perf_counter_ns() - t0) / 1e6
                 self._sample_motors_locked(s)
@@ -809,7 +824,11 @@ class IntegrationCoordinator:
                     why = f"receiver time {t} us precedes motor time {s.motors.t_us} us (sequencing error)"
                 else:
                     t0 = time.perf_counter_ns()
+                    if s.pca is not None:
+                        s.pca.sync(s.motors, t)  # edges before the new command use the previous commands
                     s.motors.apply_wire_states(t, ev["states"], s.mapping)
+                    if s.pca is not None:
+                        s.pca.after_command(s.motors, t)
                     apply_ms = (time.perf_counter_ns() - t0) / 1e6
                     entry["vt_motor_us"] = t
                     self._sample_motors_locked(s)
@@ -856,6 +875,35 @@ class IntegrationCoordinator:
         m = s.motors
         s.motor_trace.append((m.t_us, [round(c.omega_rpm / s.cfg.motor.omega_max_rpm, 4) for c in m.channels]))
 
+    def pca_control(self, action: str, controller: Optional[int] = None, value: Optional[bool] = None,
+                    count: int = 1) -> dict:
+        """Phase 6A fault controls of the MODELED output (running dual_pca9685 session only): controller presence,
+        output enable, injected transaction failures, reinitialisation. Never touches real hardware."""
+        s = self._session
+        if s is None or s.pca is None or s.state not in ("running",):
+            raise IntegrationBusy("no running integrated session with the dual_pca9685 output")
+        if controller is not None and controller not in (0, 1):
+            raise ValueError("controller must be 0 (A) or 1 (B)")
+        with s.lock:
+            hw, t = s.pca.hw, s.motors.t_us
+            if action == "present":
+                hw.set_present(controller, bool(value))
+            elif action == "output_enable":
+                hw.set_oe(bool(value), controller)
+                s.pca.refresh_outputs(t)
+            elif action == "fail_next":
+                if not 1 <= count <= 100:
+                    raise ValueError("count must be 1..100")
+                hw.bus.fail_transactions |= set(range(hw.bus.seq + 1, hw.bus.seq + 1 + count))
+            elif action == "recover":
+                end = hw.recover(t)
+                s.pca.init_done_us = end
+                s.pca.refresh_outputs(t)  # the reset turned every channel off until it is written again
+                s.pca.after_command(s.motors, t)
+            else:
+                raise ValueError(f"unknown action {action!r}")
+            return s.pca.snapshot(s.cfg.motor.omega_max_rpm)
+
     def _check_health(self, s: IntegratedSession) -> None:
         cs = s.comms
         vs = self.engine.session
@@ -900,6 +948,8 @@ class IntegrationCoordinator:
                                   "speed_norm": round(c.omega_rpm / s.cfg.motor.omega_max_rpm, 4),
                                   "omega_rpm": round(c.omega_rpm, 1), "command_t_us": c.command_t_us})
                 mot = {"t_us": s.motors.t_us, "channels": chans, "params": s.cfg.motor.model_dump(),
+                       "output": s.cfg.output,
+                       "pca9685": s.pca.snapshot(s.cfg.motor.omega_max_rpm) if s.pca is not None else None,
                        "trace": [[t, v] for t, v in list(s.motor_trace)[-300:]],
                        "note": "Modeled response from illustrative parameters; not measured motor behaviour."}
             win = [t for t in s.classify_wall if time.perf_counter() - t <= 2.0]
