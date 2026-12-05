@@ -41,7 +41,7 @@ function Limits({ r }: { r: ConstrainedRow }) {
   const kernelLabel = r.verification_state === "verified" ? "Effective (kernel, verified)"
     : r.verification_state === "mismatch" ? "Kernel observed (MISMATCH)" : "Kernel observed";
   return (
-    <table data-testid="cr-limits"><tbody>
+    <div className="x-scroll"><table data-testid="cr-limits"><tbody>
       <tr><th>Requested</th><td>{lim(r.requested_cpus, r.requested_memory_mib)}</td></tr>
       <tr><th>Docker configured</th><td>{r.docker_limits_known ? lim(r.docker_cpus, r.docker_memory_mib) : NA}</td></tr>
       <tr><th>{kernelLabel}</th><td>{!r.kernel_limits_known ? "unavailable (no kernel reading)"
@@ -49,7 +49,7 @@ function Limits({ r }: { r: ConstrainedRow }) {
           ? `CPU not observed · ${r.kernel_memory_observed === false ? "memory not observed" : (r.kernel_memory_mib == null ? "no memory limit" : `${r.kernel_memory_mib} MiB limit`)}`
           : lim(r.kernel_cpus, r.kernel_memory_mib)}</td></tr>
       <tr><th>Verification</th><td><Verified r={r} />{r.verification_source ? <span className="muted small"> · {r.verification_source === "sampled_during_run" ? "limits sampled during the run" : r.verification_source}</span> : null}</td></tr>
-    </tbody></table>
+    </tbody></table></div>
   );
 }
 
@@ -58,7 +58,7 @@ function Details({ r }: { r: ConstrainedRow }) {
     <div className="side-by-side" data-testid="cr-details">
       <div>
         <h3 className="small">Hardware execution context</h3>
-        <table><tbody>
+        <div className="x-scroll"><table><tbody>
           <tr><th>Execution</th><td>{r.execution === "local_desktop" ? "Local desktop (native process)" : "Linux container"}</td></tr>
           <tr><th>Workload boundary</th><td>{r.workload_label}</td></tr>
           <tr><th>Architecture</th><td>{r.architecture ?? NA}{r.emulated ? " (emulated)" : ""}</td></tr>
@@ -69,13 +69,13 @@ function Details({ r }: { r: ConstrainedRow }) {
           <tr><th>Input</th><td className="mono small">{r.input ?? NA}</td></tr>
           <tr><th>Instrumentation</th><td>{r.instrumentation ?? NA} · OpenCV threads {r.opencv_threads ?? NA}{r.cv_threads != null ? " (set explicitly)" : " (default)"}</td></tr>
           <tr><th>Software / image</th><td className="mono small">{r.software_commit ?? NA} · {r.image_id ?? NA}</td></tr>
-        </tbody></table>
+        </tbody></table></div>
         <h3 className="small">Resource limits</h3>
         <Limits r={r} />
       </div>
       <div>
         <h3 className="small">Resource utilization <span className="muted">(container cgroup, measurement window)</span></h3>
-        <table><tbody>
+        <div className="x-scroll"><table><tbody>
           <tr><th>CPU used</th><td>{n(r.cpu_equivalents, 2)} CPU equivalents</td></tr>
           <tr><th>Share of requested CPU quota</th><td>{r.requested_cpus != null ? `${pct(r.cpu_fraction_of_quota)} of ${r.requested_cpus} CPU` : "no quota requested"}</td></tr>
           <tr><th>CPU throttling</th><td>{pct(r.throttled_fraction)} of periods · {n(r.throttled_time_s, 2)} s throttled</td></tr>
@@ -85,7 +85,7 @@ function Details({ r }: { r: ConstrainedRow }) {
           <tr><th>Resource events</th><td>{r.flags.length ? r.flags.join(", ") : "none"}</td></tr>
           <tr><th>Process (workload only)</th><td>{n(r.process_cpu_equivalents, 2)} CPU eq · RSS peak {n(r.process_rss_peak_mb)} MB</td></tr>
           <tr><th>Window</th><td className="small">{r.window_alignment ?? NA} · {r.window_samples ?? 0} samples</td></tr>
-        </tbody></table>
+        </tbody></table></div>
         {r.reason && <p className="small">Outcome: {r.reason}</p>}
         {r.latency_label && <p className="muted small">Latency: {r.latency_label}.</p>}
       </div>
@@ -118,7 +118,7 @@ export function ConstrainedRuns() {
     }
   };
   return (
-    <section className="panel" data-testid="constrained-runs">
+    <section className="panel contained" data-testid="constrained-runs">
       <h2>Constrained runs <span className="tag tag-measured">desktop / container measured · never CM4 performance</span>
         <button type="button" className="link" onClick={load}>refresh</button></h2>
       <p className="muted small">Launched on the host with <span className="mono">scripts/medt_container.py</span> (fixed resource
@@ -127,7 +127,7 @@ export function ConstrainedRuns() {
       {err && <p className="muted" data-testid="cr-unavailable">Constrained results unavailable: {err}</p>}
       {rows && rows.length === 0 && <p className="muted" data-testid="cr-empty">No constrained runs yet.</p>}
       {rows && rows.length > 0 && (
-        <table data-testid="cr-table">
+        <div className="x-scroll" data-testid="cr-table-scroll"><table data-testid="cr-table">
           <thead><tr><th></th><th>Name</th><th>Status</th><th>Boundary</th><th>Mode</th><th>Profile</th><th>Limits</th><th>Arch</th>
             <th>FPS</th><th>p50 / p95 ms</th><th>CPU eq (% quota)</th><th>Throttled</th><th>Mem max / peak MiB</th><th>Events</th></tr></thead>
           <tbody>{rows.map((r) => (
@@ -148,7 +148,7 @@ export function ConstrainedRuns() {
               <td>{n(r.memory_current_max_mib, 0)} / {n(r.memory_peak_mib_kernel, 0)}</td>
               <td>{r.flags.join(", ") || "—"}</td>
             </tr>))}</tbody>
-        </table>
+        </table></div>
       )}
       <div className="actions">
         <button type="button" disabled={sel.length < 2} data-testid="cr-compare"
@@ -165,11 +165,11 @@ export function ConstrainedRuns() {
           <h3 className="small">Comparison <button type="button" className="link" onClick={() => setCmp(null)}>close</button></h3>
           <ul className="small">{cmp.warnings.map((w) => <li key={w}>{w}</li>)}</ul>
           {cmp.differences.length > 0 && (
-            <table><thead><tr><th>Differs</th>{cmp.rows.map((r) => <th key={r.id}>{r.name}</th>)}</tr></thead>
+            <div className="x-scroll"><table><thead><tr><th>Differs</th>{cmp.rows.map((r) => <th key={r.id}>{r.name}</th>)}</tr></thead>
               <tbody>{cmp.differences.map((d) => (
-                <tr key={d.field}><th>{d.label}</th>{cmp.rows.map((r) => <td key={r.id}>{String(d.values[r.id] ?? NA)}</td>)}</tr>))}</tbody></table>
+                <tr key={d.field}><th>{d.label}</th>{cmp.rows.map((r) => <td key={r.id}>{String(d.values[r.id] ?? NA)}</td>)}</tr>))}</tbody></table></div>
           )}
-          <table><thead><tr><th>Metric</th>{cmp.rows.map((r) => <th key={r.id}>{r.name}
+          <div className="x-scroll"><table><thead><tr><th>Metric</th>{cmp.rows.map((r) => <th key={r.id}>{r.name}
             {cmp.diagnostic_only?.includes(r.id) ? <span className="pill neutral" data-testid={`cr-cmp-diag-${r.id}`}>diagnostic only</span> : null}</th>)}</tr></thead>
             <tbody>
               {([["FPS", "fps", 1], ["processing-only FPS", "processing_only_fps", 1], ["latency p50 ms", "latency_p50_ms", 2],
@@ -178,7 +178,7 @@ export function ConstrainedRuns() {
                 .map(([label, key, d]) => (
                   <tr key={key}><th>{label}</th>{cmp.rows.map((r) => <td key={r.id}>{n(r[key] as number | null, d)}</td>)}</tr>))}
               <tr><th>throttled</th>{cmp.rows.map((r) => <td key={r.id}>{pct(r.throttled_fraction)}</td>)}</tr>
-            </tbody></table>
+            </tbody></table></div>
         </div>
       )}
     </section>

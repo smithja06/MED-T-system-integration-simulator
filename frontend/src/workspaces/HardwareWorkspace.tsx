@@ -328,7 +328,7 @@ export function HardwareWorkspace({ integrated }: { integrated: IntegratedStream
         </section>
 
         {/* G. save / load */}
-        <section className="panel" data-testid="hw-saved">
+        <section className="panel wide" data-testid="hw-saved">
           <h3>G · Saved configurations</h3>
           <div className="actions">
             <button type="button" data-testid="hw-save" disabled={!check || !!invalid}
@@ -345,7 +345,7 @@ export function HardwareWorkspace({ integrated }: { integrated: IntegratedStream
             {!status?.saved.length && <tr><td className="muted">No saved configurations.</td></tr>}
           </tbody></table>
           <h4 className="small">Host-side commands (never run by this application)</h4>
-          <pre className="mono small trace" data-testid="hw-launcher">{Object.entries(check?.launcher ?? status?.launcher ?? {}).filter(([k]) => k !== "note").map(([k, v]) => `# ${k}\n${v}`).join("\n")}</pre>
+          <pre className="mono small trace wrap" data-testid="hw-launcher">{Object.entries(check?.launcher ?? status?.launcher ?? {}).filter(([k]) => k !== "note").map(([k, v]) => `# ${k}\n${v}`).join("\n")}</pre>
         </section>
       </div>
     </div>

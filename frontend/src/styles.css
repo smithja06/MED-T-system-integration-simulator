@@ -199,3 +199,8 @@ button.link { background: none; border: 0; color: var(--accent); padding: 0 4px;
 .hw-patches { display: grid; gap: 3px; align-content: start; }
 .hw-patch { width: 2.6rem; height: 2.2rem; padding: 0; font-size: .75rem; }
 .hw-patch.sel { outline: 2px solid #fff; }
+
+/* wide content stays inside its card: tables scroll within their own box; long command lines wrap */
+.x-scroll { max-width: 100%; overflow-x: auto; overflow-y: hidden; }
+.panel.contained { min-width: 0; max-width: 100%; }
+pre.wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
