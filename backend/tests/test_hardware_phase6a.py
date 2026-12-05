@@ -534,7 +534,8 @@ def test_dual_pca9685_requires_experimental24_and_default_output_is_unchanged():
 
 # ------------------------------------------------------------------------------------------------ API + threads
 @pytest.fixture
-def app(tmp_path):
+def app(tmp_path, monkeypatch):
+    monkeypatch.delenv("MEDT_SIM_CONTAINER", raising=False)  # classify as a desktop process (the test image sets it)
     a = create_app(serve_frontend=False, token=TOKEN, results_dir=tmp_path / "exp", constrained_dir=tmp_path / "con",
                    hardware_dir=tmp_path / "hw")
     with TestClient(a) as client:
@@ -567,6 +568,14 @@ def test_api_activation_applies_threads_at_an_idle_boundary(app):
     bad = {**cfg, "ram_mib": 1000}
     r = client.post("/api/hardware/validate", json=bad, headers=HDR)
     assert r.status_code == 422
+
+
+def test_provenance_classifies_container_and_physical_processes(app, monkeypatch):
+    _, a = app
+    monkeypatch.setenv("MEDT_SIM_CONTAINER", "1")
+    p = a.state.hardware.provenance()
+    assert p["execution_class"] == "container" and "launcher" in p["execution_note"]
+    assert p["output_evidence"].startswith("modeled")
 
 
 def test_api_saved_configurations_round_trip(app):
