@@ -37,6 +37,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ..contracts import CompensationMode, DisPreset, PlaybackMode, SimulatorConfig, SyntheticSourceConfig
 from ..engine import _deep_merge
+from ..hardware.profiles import HardwareConfig, applied_output_profile, integration_output
 from ..integration import CLASSIFIERS, PROFILES, IntegrationConfig, merge_integration_config
 from ..sources import resolve_media
 from .live import EventBus
@@ -526,6 +527,7 @@ class ExperimentRunner:
         self.live = live
         self._lock = threading.Lock()
         self._queue: deque = deque()
+        self._hw_resolution: dict[str, dict] = {}  # Phase 6A.1: per-run hardware resolution (see resolve_hardware)
         self._active: Optional[dict] = None
         self._owner: Optional[str] = None
         self._thread: Optional[threading.Thread] = None
@@ -547,18 +549,63 @@ class ExperimentRunner:
     def owner(self) -> Optional[str]:
         return self._owner
 
+    # ------------------------------------------------------------------ hardware resolution (Phase 6A.1)
+    def resolve_hardware(self, sp: ExperimentSpec) -> tuple[ExperimentSpec, dict]:
+        """ONE authoritative receiver / grid / output for a run, from the selected hardware configuration and the
+        run's EXPLICIT overrides (``model_fields_set``), through the registry's own mapping (``integration_output``).
+
+        * A hardware configuration was activated (UI, API or ``--hardware-config`` at process start): its output
+          profile decides the receiver profile (hence grid) and the motor output stage. A run that omits them
+          inherits them; an explicit override must agree, otherwise the run is rejected (never substituted).
+        * No configuration was activated: the specification governs (the Phase 5A behaviour), and the recorded
+          hardware block is derived from what the run applies, so provenance never contradicts the applied output.
+        The applied configuration is still read back after start (Phase 5A requested-vs-applied policy)."""
+        hw = getattr(self, "hardware", None)
+        explicit = sp.model_fields_set & {"profile", "output"}
+        if hw is None:
+            return sp, {"source": "specification (no hardware manager)", "explicit": sorted(explicit)}
+        cfg = hw.active
+        if hw.activated_utc is not None:
+            prof, out = integration_output(cfg.output)
+            if "profile" in explicit and sp.profile != prof:
+                raise ValueError(f"profile {sp.profile!r} contradicts the active hardware configuration "
+                                 f"{cfg.name!r} (output {cfg.output} -> {prof}); change the hardware configuration "
+                                 "instead")
+            if "output" in explicit and sp.output is not None and sp.output != out:
+                raise ValueError(f"output {sp.output!r} contradicts the active hardware configuration {cfg.name!r} "
+                                 f"(output {cfg.output})")
+            sp = sp.model_copy(update={"profile": prof, "output": out})
+            return sp, {"source": "active hardware configuration", "config_id": cfg.config_id(),
+                        "explicit": sorted(explicit), "output_profile": cfg.output}
+        out = None if sp.profile == "legacy16" else (sp.output or self.ic.config.output)
+        derived = HardwareConfig.model_validate({**cfg.model_dump(), "output": applied_output_profile(sp.profile, out)})
+        sp = sp.model_copy(update={"output": out})
+        return sp, {"source": "specification (no hardware configuration activated)", "config_id": cfg.config_id(),
+                    "explicit": sorted(explicit), "output_profile": derived.output, "derived": derived}
+
     def validate(self, specs: list[dict]) -> list[ExperimentSpec]:
-        parsed = [ExperimentSpec.model_validate(x) for x in specs]
+        return [sp for sp, _ in self._validate(specs)]
+
+    def _validate(self, specs: list[dict]) -> list[tuple[ExperimentSpec, dict]]:
+        parsed = [self.resolve_hardware(ExperimentSpec.model_validate(x)) for x in specs]
         if not parsed:
             raise ValueError("no experiment runs given")
-        for sp in parsed:
+        for sp, _ in parsed:
             sp.resolve(self.engine.config, self.ic.config)  # the runtime's own merges + contracts, before queueing
             if sp.source_kind == "video":
                 resolve_media(sp.video_file)
         return parsed
 
     def enqueue(self, specs: list[dict]) -> list[str]:
-        parsed = self.validate(specs)
+        parsed = self._validate(specs)
+        hw = getattr(self, "hardware", None)
+        hw_ids = {res.get("config_id") for _, res in parsed} - {None}
+
+        def precheck():  # inside the operation gate: the hardware the runs were resolved against is still active
+            self._precheck()
+            if hw is not None and hw_ids and hw_ids != {hw.active.config_id()}:
+                raise ExperimentBusy("the active hardware configuration changed while the runs were being validated; "
+                                     "submit them again")
         with self._lock:
             if self._closed:
                 raise ExperimentBusy("the experiment runner is shut down")
@@ -569,12 +616,16 @@ class ExperimentRunner:
                 raise ExperimentBusy(f"at most {MAX_QUEUE} queued runs")
             if self._owner is None:  # admission: ownership from now until the queue's last restoration
                 owner = "lab-" + uuid.uuid4().hex[:8]
-                self.ic.acquire_experiment(owner, precheck=self._precheck)
+                self.ic.acquire_experiment(owner, precheck=precheck)
                 self._owner = owner
+            elif hw is not None and hw_ids and hw_ids != {hw.active.config_id()}:
+                # ownership is already held, so no activation can have happened since; checked for completeness
+                raise ExperimentBusy("the runs were resolved against a different hardware configuration")
             batch = uuid.uuid4().hex[:8]
             ids = []
-            for sp in parsed:
+            for sp, res in parsed:
                 eid = "exp-" + _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
+                self._hw_resolution[eid] = res
                 self._queue.append((eid, sp, batch))
                 ids.append(eid)
             if self._thread is None or not self._thread.is_alive():
@@ -925,7 +976,7 @@ class ExperimentRunner:
                 "spec": spec.export_dump(),
                 "requested": {"vision_patch": spec.vision_patch(), "integration_patch": spec.integration_patch()},
                 "applied": applied, "input": ident, "environment": environment(),
-                "hardware": self.hardware.provenance() if getattr(self, "hardware", None) is not None else None,
+                **self._hardware_blocks(eid, applied),
                 "policy": {"warmup_s": spec.warmup_s, "measure_s": spec.measure_s,
                            "measure_frames": spec.measure_frames, "instrumentation": spec.instrumentation,
                            "resource_sample_s": spec.resource_sample_s,
@@ -934,6 +985,28 @@ class ExperimentRunner:
                 "definitions": {"metrics": METRIC_DEFINITIONS, "rates": RATE_DEFINITIONS,
                                 "percentiles": PERCENTILE_METHOD, "std": STD_METHOD, "cpu": CPU_CONVENTION},
                 "limitations": LIMITATIONS}
+
+    def _hardware_blocks(self, eid: str, applied: Optional[dict]) -> dict:
+        """``hardware``: provenance of the configuration the run executed under (derived from the run when none was
+        activated); ``applied_hardware``: what the runtime actually applied (read back after start) and whether it
+        agrees with that configuration."""
+        hw = getattr(self, "hardware", None)
+        res = dict(self._hw_resolution.get(eid) or {})
+        derived = res.pop("derived", None)
+        if hw is None:
+            return {"hardware": None, "applied_hardware": None}
+        prov = hw.provenance(derived)
+        prov["resolution"] = res
+        out = {"hardware": prov, "applied_hardware": None}
+        if applied:
+            ai = applied["integration"]
+            op = applied_output_profile(ai["profile"], ai.get("output"))
+            out["applied_hardware"] = {
+                "tactile_profile": ai["profile"], "grid": (applied.get("vision") or {}).get("grid", {}).get("mode"),
+                "output_profile": op, "motor_output_stage": ai.get("output") if op != "legacy_led" else None,
+                "pca9685": ai.get("pca9685") if op == "dual_pca9685" else None,
+                "consistent_with_hardware": op == prov["output"]}
+        return out
 
     def _failure_record(self, eid, spec, batch, reason, status="failed", order=None, ident=None) -> dict:
         r = self._base(eid, spec, batch, _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
@@ -1167,7 +1240,7 @@ CONDITIONS = [
     ("faults", None), ("host", "environment.host_cpu"),
     ("hardware", "hardware.name"), ("hardware_config_id", "hardware.config_id"),
     ("execution", "hardware.execution_class"), ("cv_threads_applied", "hardware.cv_threads.applied"),
-    ("output", "hardware.output"),
+    ("output", "applied_hardware.output_profile"), ("motor_output_stage", "applied_hardware.motor_output_stage"),
 ]
 
 
@@ -1240,7 +1313,7 @@ def summary_row(r: dict) -> dict:
             "rss_peak_mb": _get(r, "measurement.resources.sampled.rss_mb_peak"),
             "hardware_name": _get(r, "hardware.name"), "hardware_config_id": _get(r, "hardware.config_id"),
             "execution_class": _get(r, "hardware.execution_class"),
-            "cv_threads_applied": _get(r, "hardware.cv_threads.applied"), "output": _get(r, "hardware.output")}
+            "cv_threads_applied": _get(r, "hardware.cv_threads.applied"), "output": _get(r, "applied_hardware.output_profile")}
 
 
 SUMMARY_COLUMNS = [
@@ -1276,7 +1349,7 @@ SUMMARY_COLUMNS = [
     ("hardware_name", "hardware.name"), ("hardware_config_id", "hardware.config_id"),
     ("hardware_module", "hardware.config.module"), ("nominal_ram_mib", "hardware.config.ram_mib"),
     ("execution_class", "hardware.execution_class"), ("cv_threads_requested", "hardware.cv_threads.requested"),
-    ("cv_threads_applied", "hardware.cv_threads.applied"), ("output_profile", "hardware.output"),
+    ("cv_threads_applied", "hardware.cv_threads.applied"), ("output_profile", "applied_hardware.output_profile"),
 ]
 STAT_COLUMNS = ["status", "offered", "count", "min", "max", "mean", "p50", "p95", "p99", "std", "approximate",
                 "population"]

@@ -84,6 +84,17 @@ FIRMWARE: dict[str, dict] = {
                                       "receiver does not establish that any physical firmware accepts these packets."},
 }
 TACTILE_PROFILE = {"legacy_led": "legacy16", "direct_erm": "experimental24", "dual_pca9685": "experimental24"}
+
+
+def integration_output(output: str) -> tuple[str, Optional[str]]:
+    """Phase 6A.1: the integrated-runtime setting an output profile resolves to: (tactile profile, motor output
+    stage). legacy_led has no motor output stage (None: the native LED firmware drives the receiver state)."""
+    return TACTILE_PROFILE[output], (None if output == "legacy_led" else output)
+
+
+def applied_output_profile(profile: str, output: Optional[str]) -> str:
+    """The output profile an APPLIED integration configuration actually executes (inverse of integration_output)."""
+    return "legacy_led" if profile == "legacy16" else (output or "direct_erm")
 _CPUSET = re.compile(r"^\d+(-\d+)?(,\d+(-\d+)?)*$")
 
 

@@ -637,7 +637,21 @@ class ContainerRun:
             time.sleep(0.25)
         else:
             raise TimeoutError("simulator did not become healthy")
-        eid = self._http("POST", "/api/experiments/run", {"runs": [self.spec["run"]]})["queued"][0]
+        try:
+            eid = self._http("POST", "/api/experiments/run", {"runs": [self.spec["run"]]})["queued"][0]
+        except urllib.error.HTTPError as e:
+            if not 400 <= e.code < 500:
+                raise
+            # Phase 6A.1: the simulator REFUSED the run (e.g. a --run override contradicting the hardware
+            # configuration). Its refusal is the authoritative outcome: failed, with the API's reason (nothing ran).
+            try:
+                body = json.loads(e.read() or b"{}")  # the API's {"error": code, "detail": ...}
+            except ValueError:
+                body = {}
+            msg = f"{body.get('error')}: {str(body.get('detail'))[:400]}" if isinstance(body, dict) else str(body)
+            self.retrieval["checked"].append("POST /api/experiments/run (rejected)")
+            return {"status": "failed", "rejected": True,
+                    "reason": f"run rejected by the simulator (HTTP {e.code}): {msg}"}, win
         self.eid = eid
         while time.monotonic() < t_end and not self.cancel_evt.is_set():
             a = self._http("GET", "/api/experiments")["active"]
