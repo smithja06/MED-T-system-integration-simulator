@@ -54,6 +54,8 @@ from .integration import (ExperimentActive, IntegratedSessionActive, Integration
                           IntegrationStopIncomplete)
 from .sources import SourceError, list_media, media_dir, probe_webcams
 from .vision.geometry import GeometryError
+from .hardware.manager import HardwareBusy, HardwareManager
+from .hardware.transport import TransportError, list_ports
 
 log = logging.getLogger("medt_sim.api")
 
@@ -99,7 +101,8 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
                dev_origins: Iterable[str] = (), token: Optional[str] = None,
                max_subscribers: int = DEFAULT_MAX_SUBSCRIBERS, comms: Optional[CommsEngine] = None,
                integration: Optional[IntegrationCoordinator] = None,
-               results_dir: Optional[Path] = None, constrained_dir: Optional[Path] = None) -> FastAPI:
+               results_dir: Optional[Path] = None, constrained_dir: Optional[Path] = None,
+               hardware_dir: Optional[Path] = None, hardware_config: Optional[dict] = None) -> FastAPI:
     owned = engine is None
     engine = engine or Engine()
     comms_owned = comms is None
@@ -124,11 +127,17 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
                        runner_ref=lambda: runner_box["r"].active_id if "r" in runner_box else None)
     runner = ExperimentRunner(engine, comms, integration, bus, ResultStore(results_dir), monitor, live_metrics)
     runner_box["r"] = runner
+    # Phase 6A: the active hardware configuration (idle-boundary activation, Mode A OpenCV threads, provenance)
+    hardware = HardwareManager(engine, comms, integration, runner_ref=lambda: runner, store_dir=hardware_dir)
+    runner.hardware = hardware
+    if hardware_config is not None:
+        hardware.activate(hardware_config, source="process start")
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
         live_metrics.start()
         yield
+        await asyncio.to_thread(hardware.shutdown)  # physical transport released before anything else
         await asyncio.to_thread(runner.shutdown)  # first: an experiment stops the integrated session it owns
         live_metrics.stop()
         if integration_owned:  # first: it stops the vision and comms sessions it owns through their lifecycles
@@ -143,6 +152,7 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
     app.state.comms = comms
     app.state.integration = integration
     app.state.experiments = runner
+    app.state.hardware = hardware
     constrained = ConstrainedStore(constrained_dir)
     app.state.constrained = constrained
     app.state.live_metrics = live_metrics
@@ -264,6 +274,12 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
             return None, _err(503, "worker_start_failed", str(e))
         except NativeHostError as e:
             return None, _err(502, "native_host_failed", str(e))
+        except HardwareBusy as e:
+            return None, _err(409, "hardware_busy", str(e))
+        except TransportError as e:
+            return None, _err(409, "transport_failed", str(e))
+        except FileNotFoundError as e:
+            return None, _err(404, "not_found", str(e))
         except ValueError as e:
             return None, _err(422, "invalid_config", str(e))
         except RuntimeError as e:
@@ -472,6 +488,93 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
     @app.websocket("/ws/integrated")
     async def integrated_ws(ws: WebSocket):
         await _subscribe(ws, integration.latest_message)
+
+    # ------------------------------------------------------------ hardware configuration (Phase 6A)
+    async def _json_body(request: Request):
+        try:
+            body = await read_body_bounded(request)
+        except BodyTooLarge:
+            return None, _err(413, "request_too_large", f"maximum request body is {MAX_BODY_BYTES} bytes")
+        try:
+            import json as _json
+            data = _json.loads(body) if body else {}
+        except Exception:
+            return None, _err(422, "invalid_request", "body must be JSON")
+        if not isinstance(data, dict):
+            return None, _err(422, "invalid_request", "body must be a JSON object")
+        return data, None
+
+    @app.get("/api/hardware")
+    async def hardware_status():
+        return await asyncio.to_thread(hardware.status)
+
+    @app.get("/api/hardware/registry")
+    def hardware_registry():
+        return hardware.registry()
+
+    @app.post("/api/hardware/validate")
+    async def hardware_validate(request: Request):
+        data, err = await _json_body(request)
+        if err:
+            return err
+        res, err = await _guarded(hardware.validate, data)
+        return err or res
+
+    @app.put("/api/hardware/active")
+    async def hardware_activate(request: Request):
+        data, err = await _json_body(request)
+        if err:
+            return err
+        res, err = await _guarded(hardware.activate, data)
+        return err or res
+
+    @app.get("/api/hardware/saved")
+    def hardware_saved():
+        return {"saved": hardware.saved()}
+
+    @app.post("/api/hardware/saved")
+    async def hardware_save(request: Request):
+        data, err = await _json_body(request)
+        if err:
+            return err
+        res, err = await _guarded(hardware.save, data)
+        return err or res
+
+    @app.get("/api/hardware/saved/{name}")
+    async def hardware_load(name: str):
+        res, err = await _guarded(hardware.load, name)
+        return err or res
+
+    @app.delete("/api/hardware/saved/{name}")
+    async def hardware_delete(name: str):
+        res, err = await _guarded(hardware.delete, name)
+        return err or {"deleted": res}
+
+    @app.get("/api/hardware/serial/ports")
+    async def hardware_ports():
+        return {"ports": await asyncio.to_thread(list_ports),
+                "note": "Listed only: nothing is opened or sent until you connect and arm."}
+
+    @app.post("/api/hardware/transport/{action}")
+    async def hardware_transport(action: str, request: Request):
+        data, err = await _json_body(request)
+        if err:
+            return err
+        fns = {"connect": hardware.connect, "disarm": hardware.disarm, "disconnect": hardware.disconnect,
+               "arm": lambda: hardware.arm(bool(data.get("output_shutdown_verified", False)))}
+        if action not in fns:
+            return _err(404, "not_found", f"unknown transport action {action!r}")
+        res, err = await _guarded(fns[action])
+        return err or res
+
+    @app.post("/api/hardware/pca9685")
+    async def hardware_pca(request: Request):
+        data, err = await _json_body(request)
+        if err:
+            return err
+        res, err = await _guarded(lambda: integration.pca_control(
+            str(data.get("action")), data.get("controller"), data.get("value"), int(data.get("count", 1))))
+        return err or res
 
     # ------------------------------------------------------------ performance laboratory (Phase 5A)
     # Observation routes never take the operation gate. Experiment runs start/stop the integrated session through

@@ -42,6 +42,8 @@ def main(argv=None) -> int:
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--dev-origin", action="append", default=[],
                    help="Additional allowed browser origin, e.g. the Vite dev server http://127.0.0.1:5173")
+    p.add_argument("--hardware-config", default=os.environ.get("MEDT_SIM_HARDWARE_CONFIG"),
+                   help="Phase 6A: activate this saved HardwareConfig JSON at start (OpenCV threads, output profile)")
     p.add_argument("--container", action="store_true",
                    help="Bind 0.0.0.0 inside a container (requires MEDT_SIM_CONTAINER=1 in a container)")
     args = p.parse_args(argv)
@@ -55,7 +57,12 @@ def main(argv=None) -> int:
         print(f"refusing to bind to non-loopback address {args.host!r}: the simulator API has no network "
               "authentication. Only loopback binding is supported.", file=sys.stderr)
         return 2
-    uvicorn.run(create_app(port=args.port, dev_origins=args.dev_origin), host=args.host, port=args.port,
+    hw = None
+    if args.hardware_config:
+        import json
+        hw = json.loads(Path(args.hardware_config).read_text(encoding="utf-8"))
+    uvicorn.run(create_app(port=args.port, dev_origins=args.dev_origin, hardware_config=hw), host=args.host,
+                port=args.port,
                 log_level="info")
     return 0
 

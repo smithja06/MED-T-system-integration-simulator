@@ -558,7 +558,8 @@ class ContainerRun:
     def __init__(self, *, workload: str, profile: dict, out_root: Path, name: str, spec: dict,
                  media_dir: Optional[Path] = None, image: str = IMAGE, interval_s: float = 1.0,
                  deadline_s: float = 1200.0, platform_: Optional[str] = None, api: Optional[DockerAPI] = None):
-        assert workload in ("embedded_workload", "complete_simulator", "limit_check", "truncation_endurance")
+        assert workload in ("embedded_workload", "complete_simulator", "limit_check", "truncation_endurance",
+                            "deployment_runner")
         self.workload, self.profile, self.name, self.spec = workload, profile, name, spec
         self.image, self.interval, self.deadline_s, self.platform = image, interval_s, deadline_s, platform_
         self.media_dir = media_dir
@@ -594,12 +595,25 @@ class ContainerRun:
         elif self.workload == "truncation_endurance":  # deliberately faulted; separate from algorithm benchmarks
             cmd = ["--network", "none", self.image, "python", "-m", "medt_sim.perf.endurance",
                    *self.spec["args"], "--out", "/data/out/result.json"]
+        elif self.workload == "deployment_runner":  # Phase 6A: V1 bytes leave through a LOOPBACK-published port
+            hw = []
+            if self.spec.get("hardware"):
+                (self.dir / "hardware.json").write_text(json.dumps(self.spec["hardware"]["config"], indent=1),
+                                                         encoding="utf-8")
+                hw = ["--hardware-config", "/data/out/hardware.json"]
+            p = int(self.spec["port"])
+            cmd = ["-p", f"127.0.0.1:{p}:{p}", self.image, "python", "-m", "medt_sim.hardware.deploy",
+                   *self.spec["args"], *hw, "--out", "/data/out/result.json"]
         else:
             self.token = secrets.token_urlsafe(24)
             self.port = self.spec.get("port", 18765)
             (self.dir / "sim").mkdir()
             os.chmod(self.dir / "sim", 0o777)
-            cmd = ["-p", f"127.0.0.1:{self.port}:8765", "-e", f"MEDT_SIM_TOKEN={self.token}",
+            if self.spec.get("hardware"):  # Phase 6A: activated by the simulator at process start
+                (self.dir / "hardware.json").write_text(json.dumps(self.spec["hardware"]["config"], indent=1),
+                                                         encoding="utf-8")
+            hw_env = ["-e", "MEDT_SIM_HARDWARE_CONFIG=/data/out/hardware.json"] if self.spec.get("hardware") else []
+            cmd = [*hw_env, "-p", f"127.0.0.1:{self.port}:8765", "-e", f"MEDT_SIM_TOKEN={self.token}",
                    "-e", f"MEDT_SIM_DEV_ORIGINS=http://127.0.0.1:{self.port},http://localhost:{self.port}",
                    "-e", "MEDT_SIM_RESULTS_DIR=/data/out/sim", self.image]
         return ["run", "-d", *self._base_flags(), *cmd]
@@ -693,6 +707,7 @@ class ContainerRun:
         api = self.api
         rec: dict = {"schema": RECORD_SCHEMA, "id": self.id, "name": self.name, "workload": self.workload,
                      "requested_profile": self.profile, "image": self.image, "spec": self.spec,
+                     "hardware": (self.spec or {}).get("hardware"),  # Phase 6A: nominal + requested
                      "created_wall": time.time(), "software_commit": _git_commit()}
         rec["environment"] = environment(api)
         args = self.start()

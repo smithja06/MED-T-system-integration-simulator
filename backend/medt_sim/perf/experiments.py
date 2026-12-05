@@ -98,6 +98,8 @@ class ExperimentSpec(BaseModel):
                                           description="Stop earlier once this many frames were processed")
     instrumentation: Literal["full", "reduced"] = "full"
     resource_sample_s: float = Field(0.5, ge=0.1, le=5)
+    output: Optional[Literal["direct_erm", "dual_pca9685"]] = Field(
+        None, description="Phase 6A: None = keep the active hardware configuration's output (legacy16: no motor output)")
 
     @model_validator(mode="after")
     def _check(self):
@@ -129,6 +131,10 @@ class ExperimentSpec(BaseModel):
              "motor": {"command_timeout_us": self.motor_command_timeout_us}}
         if self.normalization is not None:
             p["normalization"] = self.normalization
+        if self.profile == "legacy16":
+            p["output"] = "direct_erm"  # legacy16 drives the native LED firmware; no motor output stage applies
+        elif self.output is not None:
+            p["output"] = self.output
         return p
 
     def resolve(self, engine_cfg: SimulatorConfig, int_cfg: IntegrationConfig) -> tuple[dict, dict]:
@@ -919,6 +925,7 @@ class ExperimentRunner:
                 "spec": spec.export_dump(),
                 "requested": {"vision_patch": spec.vision_patch(), "integration_patch": spec.integration_patch()},
                 "applied": applied, "input": ident, "environment": environment(),
+                "hardware": self.hardware.provenance() if getattr(self, "hardware", None) is not None else None,
                 "policy": {"warmup_s": spec.warmup_s, "measure_s": spec.measure_s,
                            "measure_frames": spec.measure_frames, "instrumentation": spec.instrumentation,
                            "resource_sample_s": spec.resource_sample_s,
@@ -1158,6 +1165,9 @@ CONDITIONS = [
     ("send_hz", "spec.send_hz"), ("playback", "spec.playback"), ("warmup_s", "spec.warmup_s"),
     ("measure_s", "spec.measure_s"), ("instrumentation", "spec.instrumentation"),
     ("faults", None), ("host", "environment.host_cpu"),
+    ("hardware", "hardware.name"), ("hardware_config_id", "hardware.config_id"),
+    ("execution", "hardware.execution_class"), ("cv_threads_applied", "hardware.cv_threads.applied"),
+    ("output", "hardware.output"),
 ]
 
 
@@ -1201,6 +1211,10 @@ def compare(results: list[dict]) -> dict:
             warnings.append(f"{r['id']} measured {el:.1f} s instead of the configured {_get(r, 'spec.measure_s')} s")
         if not _get(r, "input.reproducible"):
             warnings.append(f"{r['id']} used a non-reproducible input")
+    hw = [_get(r, "hardware.config_id") for r in results]
+    if len(set(hw)) > 1 and all(_get(r, "hardware.execution_class") == "virtual_desktop" for r in results):
+        warnings.append("hardware configurations differ but every run is ordinary virtual desktop execution: only "
+                        "OpenCV threads and the output model were applied; CPU/memory budgets were not enforced")
     return {"baseline": base["id"],
             "experiments": [summary_row(r) for r in results],
             "metrics": metrics, "conditions": conds, "warnings": warnings,
@@ -1223,7 +1237,10 @@ def summary_row(r: dict) -> dict:
             "processing_total_mean_ms": _get(r, "measurement.stats.total.mean"),
             "processing_total_p95_ms": _get(r, "measurement.stats.total.p95"),
             "cpu_backend_pct_one_cpu": _get(r, "measurement.resources.cpu_from_cpu_times.backend_cpu_pct_one_cpu"),
-            "rss_peak_mb": _get(r, "measurement.resources.sampled.rss_mb_peak")}
+            "rss_peak_mb": _get(r, "measurement.resources.sampled.rss_mb_peak"),
+            "hardware_name": _get(r, "hardware.name"), "hardware_config_id": _get(r, "hardware.config_id"),
+            "execution_class": _get(r, "hardware.execution_class"),
+            "cv_threads_applied": _get(r, "hardware.cv_threads.applied"), "output": _get(r, "hardware.output")}
 
 
 SUMMARY_COLUMNS = [
@@ -1256,6 +1273,10 @@ SUMMARY_COLUMNS = [
     ("trajectory_lost_measurement", "measurement.trajectory.lost_measurement"),
     ("config_restored", "cleanup.config_restored"),
     ("classifier_id", "identities.classifier_id"), ("mapping_id", "identities.mapping_id"),
+    ("hardware_name", "hardware.name"), ("hardware_config_id", "hardware.config_id"),
+    ("hardware_module", "hardware.config.module"), ("nominal_ram_mib", "hardware.config.ram_mib"),
+    ("execution_class", "hardware.execution_class"), ("cv_threads_requested", "hardware.cv_threads.requested"),
+    ("cv_threads_applied", "hardware.cv_threads.applied"), ("output_profile", "hardware.output"),
 ]
 STAT_COLUMNS = ["status", "offered", "count", "min", "max", "mean", "p50", "p95", "p99", "std", "approximate",
                 "population"]
