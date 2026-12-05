@@ -2,6 +2,8 @@
 
 **Status:** implemented and validated by the implementer on 2026-12-05, for operational review.
 
+> **Superseded in part by [Phase 6A.1](phase-06a1-handoff.md)**, which corrects five operational findings: the arming policy, atomic activation, experiment hardware resolution, PCA9685 timing and the deployment outcome. §5's arming statement now applies to every entry point.
+
 - **Phase 6A is not independently approved.**
 - **Phase 6B has not started.** Nothing was flashed.
 - **Nothing was run on a physical Raspberry Pi, ESP32, PCA9685 or motor.**
@@ -148,7 +150,7 @@ Emulated timing (76 ms per frame) is meaningless as performance.
 
 ## 7. Open debt and limits
 
-- **TD-31: resolved.**
+- **TD-31: resolved**, then reopened by the review and closed again in Phase 6A.1 ([phase-06a1-handoff.md](phase-06a1-handoff.md)): activation was not atomic with respect to integrated Start.
 - **TD-25: partially addressed.** Live container → bench receiver now goes over the transport; the integrated session
   is still not fed from a container.
 - **New debt:**

@@ -99,9 +99,17 @@ Listing opens nothing and sends nothing. Plug and unplug the board to identify w
 ## 8. Safety (read before anything moves)
 
 - **Prefer LEDs or a disconnected motor supply** for every first test.
-- **Connecting does not send.** Nothing is written until you **arm**, in the workspace or with `--arm`. Arming a motor
-  output needs an explicit acknowledgement (`--i-have-verified-output-shutdown`, or the workspace checkbox) that you
-  have verified an independent shutdown path.
+- **Connecting does not send.** Nothing is written until you **arm**, in the workspace or with `--arm`.
+- **One arming policy everywhere (Phase 6A.1).** The workspace, `send-test`, the deployment runner (with or without a
+  saved configuration) and the serial bridge (forwarded or `--replay`ed frames) all apply the same rule on a physical
+  serial port:
+  - LED output (`legacy_led`, or 16-patch legacy frames) arms with `--arm`;
+  - motor-capable output (`direct_erm`, `dual_pca9685`, or any 24-patch frames) also needs
+    `--i-have-verified-output-shutdown` (or the workspace checkbox). **`--arm` alone is refused** and nothing is
+    written;
+  - if the output cannot be determined, arming is refused.
+  The acknowledgement is your statement that an independent shutdown path was verified. The software cannot verify it
+  electrically.
 - **Legacy state 0 is not "off"**: it shows 25 % intensity blinking at 1 Hz ([binary-protocol.md](binary-protocol.md)).
   V1 has **no all-off packet**, and this project does not invent one.
 - **Disconnecting or stopping the software may not stop actuation.** The receiver keeps its last applied state.
@@ -146,7 +154,10 @@ What the runner does:
 - Packets not sent before the next tick are counted as superseded.
 - The result records the workload, the scheduler counts (prepared, sent, superseded) and the transport counts. It
   also records its own wall-clock rates, measured **on that device**.
-- Motor outputs additionally need `--i-have-verified-output-shutdown`.
+- Motor outputs additionally need `--i-have-verified-output-shutdown`, also when only `--profile experimental24` is
+  given (no saved configuration).
+- The result separates `deployment.compute`, `deployment.transport` and `deployment.overall`. An armed run that wrote
+  nothing (for example no bridge connected) is **failed** with exit code 1, even though the computation completed.
 
 **Original Pi Zero / Zero W (ARMv6):**
 
@@ -190,6 +201,10 @@ PYTHONPATH=backend python -m medt_sim.hardware.bridge serial --connect 127.0.0.1
 
 - The container publishes on 127.0.0.1 only and never sees the Docker socket. Its limits are verified as in Phase 5B.
 - The bridge splits frames at the delimiter and forwards **the exact bytes**; it never decodes and re-encodes them.
+- The bridge applies the same arming policy at the serial port: 24-patch (motor-capable) frames need
+  `--i-have-verified-output-shutdown` on the bridge too, whatever the container did.
+- A captured stream can be written to the port with `bridge serial --replay cap.v1 --serial COM5 --profile legacy16
+  --arm` (labelled replay, paced by `--replay-hz`, default 20). This is replay, not live integration.
 
 ## 14. What to record each session
 

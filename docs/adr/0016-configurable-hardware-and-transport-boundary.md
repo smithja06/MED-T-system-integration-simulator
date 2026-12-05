@@ -89,3 +89,16 @@ Constraints that must hold throughout:
 - Inferring acknowledgments from write success.
 - A separate motor model behind the PCA9685.
 - Applying OpenCV threads mid-run.
+
+**Phase 6A.1 amendment (operational remediation).**
+
+- Decision 2: activation runs as one transaction under the integration coordinator's operation gate (lock order gate
+  → manager lock → coordinator lifecycle lock), with verification of the applied configuration and threads and a full
+  rollback on failure. The hardware manager no longer reads the Laboratory runner's status under the gate; experiment
+  ownership (held from admission to the last restoration) is the authoritative busy signal.
+- Decision 4: arming applies ONE admission policy (`transport.arm_admission`) at every entry point; motor-capable
+  physical output requires the acknowledgement exactly `true`; unknown capability fails closed.
+- Decision 6: the PCA9685 model applies writes and OE changes as timed events; the resulting effective-output
+  transition stream, not the chips' latest state, drives the ERM model.
+- Experiments resolve receiver, grid and output from the activated hardware configuration; contradicting overrides
+  are rejected. The deployment runner separates compute, transport and overall outcomes.

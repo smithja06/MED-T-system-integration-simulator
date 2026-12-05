@@ -86,6 +86,14 @@ never Raspberry Pi performance.
 - It is applied with `cv2.setNumThreads` only when the configuration is **activated at an idle boundary**: no vision,
   comms, integrated or Laboratory session may be running or queued.
 - Activation while busy is refused (HTTP 409 `hardware_busy`), so the setting never changes during a run.
+- **Phase 6A.1: activation is one transaction under the integration coordinator's operation gate** (the gate held by
+  integrated Start/Stop, every standalone engine operation and experiment admission). Admission, the integration
+  configuration update, `cv2.setNumThreads`, verification (profile, output, PCA9685 settings and
+  `cv2.getNumThreads()` equal to the request) and publication all happen inside it, so a racing Start waits and then
+  runs with the published configuration, and concurrent activations are serialised. On any failure, including a
+  requested/actual thread mismatch, the previous integration configuration, thread count and active configuration are
+  restored and the activation is reported as failed. (The restore is a new integration revision with the previous
+  content: revisions are monotonic.)
 - Results record `cv_threads.requested`, `cv_threads.applied` and `auto_default`, plus `opencv_threads` from
   `cv2.getNumThreads()` as before.
 - Mode B (embedded workload) keeps its own `cv_threads` field, applied at its process boundary. With
@@ -173,6 +181,16 @@ Changed channels are written in auto-increment bursts, one transaction per conti
   labelled as such.
 - *Recover* re-initialises the controllers and rewrites every channel.
 
+**Timing (Phase 6A.1).** Register writes and OE changes are *events* applied to the chips at their effective times, in
+time order: an acknowledged I²C write at its STOP, a write failure's `disable_outputs` OE change when the failure is
+detected (the failed transaction's end), an OE control at its own time, and a recovery's software reset after any
+write already queued on the bus. Every applied event appends the channel's new effective output to a transition
+stream, and **that stream drives the motor model**: each motor runs on its previous effective duty up to a
+transition and on the new one from then. A write queued behind another on the bus therefore never reaches the motor
+before its own STOP, under `hold` the previous input stays, under `disable_outputs` the input goes to 0 at the
+failure time, and the inspector's effective duty is the ERM model's input at the model time (`model_t_us`; events not
+yet due are counted in `pending_events`).
+
 **Separation from the tactile pattern.** The tactile pattern (pulse or continuous, command expiry) stays in the
 existing ERM command model (`tactile/erm.py`). Its edges become PCA writes at the pattern's own times. The carrier
 stays at the controller's frequency.
@@ -244,3 +262,39 @@ State-changing routes need the control token (ADR-0012).
 
 The application never runs Docker or shell commands. `launcher` returns command **strings** for you to run on the
 host.
+
+## 11. Phase 6A.1 operational contracts
+
+**One physical-output admission policy** (`transport.arm_admission`, applied by `PacketTransport.arm`). Every entry
+point arms through it: the in-app API, `transport send-test`, the deployment runner (also checked before anything is
+opened), the serial bridge for forwarded and replayed (`--replay`) frames.
+
+| Resolved output (configuration first, else the transport's patch count) | Physical endpoint | Non-physical endpoint (test URL, TCP, file, none) |
+|---|---|---|
+| `led`: `legacy_led`, or a 16-patch legacy V1 transport | arms | arms |
+| `motor_capable`: `direct_erm`, `dual_pca9685`, or any 24-patch transport | arms **only** with the acknowledgement exactly `true` | arms (no actuator; a bridge re-applies the policy at its serial port) |
+| `unknown`: no patch count, or a profile contradicting it | **refused (fails closed)**, even with the acknowledgement | arms |
+
+- The acknowledgement is the API's `output_shutdown_verified` or the CLI flag `--i-have-verified-output-shutdown`.
+  Only the JSON boolean `true` counts: strings (`"true"`), numbers (`1`) and `null` are rejected (API 422), never
+  coerced. `--arm` alone never arms a motor-capable physical output.
+- It is the **user's statement** that an independent shutdown path was verified. It is not an electrical verification
+  and is recorded as `output_shutdown_acknowledged_by_user` with that note.
+- Connecting never transmits; a refused arm leaves the transport connected and unarmed, so nothing is written. There is
+  still no all-off packet, and legacy state 0 is still not off.
+
+**Experiments run the selected hardware.** When a hardware configuration has been activated (UI, API or the
+launcher's `--hardware-config`), it decides each run's receiver profile (and hence grid) and motor output stage:
+`legacy_led` → `legacy16`, `direct_erm` → `experimental24` + direct ERM, `dual_pca9685` → `experimental24` + PCA9685
+path. A run that omits `profile`/`output` inherits them; an explicit value that contradicts the configuration is
+rejected (never substituted). Without an activated configuration the run's specification governs (Phase 5A behaviour)
+and the recorded hardware block is derived from what the run applies. Records carry `applied_hardware` (tactile
+profile, grid, output profile, motor stage, PCA9685 settings, read back after start, with
+`consistent_with_hardware`), and comparisons use the applied output.
+
+**Deployment outcome.** The deployment runner reports `deployment.compute` (the Mode B workload's own terminal
+outcome, unchanged), `deployment.transport` (`not_required` when not armed / compute-only, `written` with sender-side
+evidence only, or `failed`: a transport error such as no peer, write errors or timeouts, or zero packets written
+although packets were sent) and `deployment.overall`. The top-level `status` is the overall outcome, so an armed run
+whose packets never left is `failed` with exit code 1, and the Phase 5B launcher (unchanged) classifies it as failed.
+
