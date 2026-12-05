@@ -24,6 +24,7 @@ import hashlib
 import json
 import math
 import numbers
+import weakref
 from collections.abc import Mapping
 from typing import Annotated, Any, ClassVar, Iterator, Literal, Optional
 
@@ -138,6 +139,23 @@ ActualBool = Annotated[StrictBool, BeforeValidator(_actual_bool)]
 ActualInt = Annotated[int, BeforeValidator(_actual_int)]
 
 
+# Phase 5C: per-INSTANCE memo of config_id(). Profiling showed the canonical-JSON SHA-256 of the experimental mapping
+# recomputed ~80 times per frame (once per patch command, per verification and per revalidated copy): 57 % of the
+# classification + export time. The models are frozen and their fields deeply immutable (tuples, FrozenMap, nested
+# frozen models), so an instance's identity cannot change after construction. The memo is a side table keyed by
+# id() and guarded by a weak reference (never a pydantic private attribute: those take part in __eq__), and it never
+# crosses instances: every revalidated copy or embedded snapshot is a new instance and computes its own identity, so
+# verify_result still recomputes the identity of every embedded snapshot. Mutation through object.__setattr__ is
+# outside the public contract; it is still caught at the result boundary because results embed fresh copies.
+_ID_MEMO: dict[int, tuple] = {}
+
+
+def _forget(k: int, ref) -> None:
+    hit = _ID_MEMO.get(k)
+    if hit is not None and hit[0] is ref:
+        _ID_MEMO.pop(k, None)
+
+
 class _M(_Revalidating, BaseModel):
     """Frozen, extra-forbidding, finite-only base for configurations and results. ``revalidate_instances`` (Phase
     4A.3): nested model INSTANCES are fully re-validated too, so an object built with ``model_construct`` can never
@@ -145,7 +163,24 @@ class _M(_Revalidating, BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False, revalidate_instances="always")
     _id_exclude: ClassVar[frozenset] = frozenset()
 
+    def _memo(self) -> dict:
+        """This instance's memo (see _ID_MEMO): its identity and other values derived only from its frozen fields."""
+        k = id(self)
+        hit = _ID_MEMO.get(k)
+        if hit is not None and hit[0]() is self:
+            return hit[1]
+        memo: dict = {}
+        _ID_MEMO[k] = (weakref.ref(self, lambda r, k=k: _forget(k, r)), memo)
+        return memo
+
     def config_id(self) -> str:
+        memo = self._memo()
+        cid = memo.get("config_id")
+        if cid is None:
+            cid = memo["config_id"] = self._compute_config_id()
+        return cid
+
+    def _compute_config_id(self) -> str:
         data = _canonical(self.model_dump(mode="json", exclude=set(self._id_exclude)))
         text = json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False)
         return hashlib.sha256(text.encode()).hexdigest()[:16]
@@ -375,9 +410,17 @@ class ExperimentalMapping(_M):
         return self
 
     def command_for_wire_state(self, wire_state: int) -> WireCommand:
-        """Deterministic receiver-side recovery of the command for ``wire_state`` under this mapping."""
+        """Deterministic receiver-side recovery of the command for ``wire_state`` under this mapping. Phase 5C: the
+        validated, frozen command is memoised per mapping INSTANCE and wire state (errors are never memoised)."""
         if not isinstance(wire_state, int) or isinstance(wire_state, bool) or not 0 <= wire_state <= 15:
             raise ValueError(f"wire state must be an integer 0..15, got {wire_state!r}")
+        cmds = self._memo().setdefault("commands", {})
+        wc = cmds.get(wire_state)
+        if wc is None:
+            wc = cmds[wire_state] = self._command_for_wire_state(wire_state)
+        return wc
+
+    def _command_for_wire_state(self, wire_state: int) -> WireCommand:
         hits = [(cat, e) for cat, e in self._all_entries() if e.wire_state == wire_state]
         if not hits:
             raise ValueError(f"wire state {wire_state} is not mapped by {self.name} ({self.config_id()})")
