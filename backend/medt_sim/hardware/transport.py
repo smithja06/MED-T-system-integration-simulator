@@ -286,11 +286,69 @@ def patch_count(wire: bytes) -> Optional[int]:
         return None
 
 
+# ------------------------------------------------------------------------------------------------ arming policy
+class ArmRefused(TransportError):
+    """Arming refused by the shared physical-output admission policy (nothing was or will be written)."""
+
+
+SHUTDOWN_ACK_FLAG = "--i-have-verified-output-shutdown"
+_OUTPUT_PATCHES = {"legacy_led": 16, "direct_erm": 24, "dual_pca9685": 24}
+
+
+def arm_admission(sink: Sink, expected_patches: Optional[int], output_profile: Optional[str] = None,
+                  shutdown_ack=None) -> dict:
+    """Phase 6A.1: the ONE physical-output admission policy. Every supported entry point (the in-app API, send-test,
+    the serial bridge and its replay, the deployment runner) arms through ``PacketTransport.arm``, which applies it.
+
+    Output class, from the RESOLVED configuration (the configured output profile when known, else the patch count
+    the transport carries, which every frame is checked against):
+      * ``led``           legacy_led / 16-patch legacy V1: the legacy LED sketch is the only 16-patch receiver firmware;
+      * ``motor_capable`` direct_erm / dual_pca9685 / any 24-patch V1 (every 24-patch receiver is treated as motors);
+      * ``unknown``       anything else (no patch count, or a profile that contradicts it): FAIL CLOSED.
+    On a physical endpoint (a real serial device, including a pseudo-terminal) a motor-capable output needs the
+    user's explicit acknowledgement that an independent shutdown path was verified: exactly the boolean ``True``
+    (strings, integers and null are rejected, never coerced). The acknowledgement is the user's statement, not an
+    independent electrical verification. Non-physical endpoints (pyserial test URLs, TCP, files) carry no actuator
+    themselves; a bridge forwarding to a physical port applies this policy again at its own serial transport."""
+    if shutdown_ack is not None and type(shutdown_ack) is not bool:
+        raise ArmRefused(f"invalid shutdown acknowledgement {shutdown_ack!r}: only the boolean true is accepted")
+    physical = bool(getattr(sink, "physical", False))
+    if output_profile is not None:
+        want = _OUTPUT_PATCHES.get(output_profile)
+        if want is None or want != expected_patches:
+            cls, basis = "unknown", (f"output profile {output_profile!r} does not match the transport's "
+                                     f"{expected_patches}-patch frames")
+        else:
+            cls = "led" if output_profile == "legacy_led" else "motor_capable"
+            basis = f"configured output profile {output_profile}"
+    elif expected_patches == 16:
+        cls, basis = "led", "16-patch legacy V1 (the legacy LED sketch is the only 16-patch receiver firmware)"
+    elif expected_patches == 24:
+        cls, basis = "motor_capable", "24-patch V1 (treated as a motor-capable receiver)"
+    else:
+        cls, basis = "unknown", "the transport has no fixed patch count"
+    rec = {"output_class": cls, "basis": basis, "physical_endpoint": physical,
+           "acknowledgement_required": physical and cls != "led",
+           "output_shutdown_acknowledged_by_user": shutdown_ack is True,
+           "note": "a user acknowledgement, not an independent electrical verification"}
+    if not physical:
+        return rec
+    if cls == "unknown":
+        raise ArmRefused(f"refusing to arm a physical endpoint: output capability cannot be determined ({basis})")
+    if cls == "motor_capable" and shutdown_ack is not True:
+        raise ArmRefused("refusing to arm a motor-capable output on a physical endpoint without the explicit "
+                         f"shutdown-path acknowledgement ({SHUTDOWN_ACK_FLAG} / output_shutdown_verified=true); "
+                         "prefer LEDs or a disconnected motor supply")
+    return rec
+
+
 # ------------------------------------------------------------------------------------------------ the boundary
 class PacketTransport:
     def __init__(self, sink: Sink, expected_patches: Optional[int], owner: str = "transport",
-                 queue_max: int = QUEUE_MAX, join_timeout_s: float = 3.0):
+                 queue_max: int = QUEUE_MAX, join_timeout_s: float = 3.0, output_profile: Optional[str] = None):
         self.sink, self.expected_patches, self.owner = sink, expected_patches, owner
+        self.output_profile = output_profile
+        self.arm_record: Optional[dict] = None
         self.state = "disconnected"  # disconnected | connected | armed | failed | closing
         self.error: Optional[str] = None
         self.q: deque = deque()
@@ -323,11 +381,15 @@ class PacketTransport:
             self.thread = threading.Thread(target=self._writer, name="medt-transport-writer", daemon=True)
             self.thread.start()
 
-    def arm(self) -> None:
+    def arm(self, shutdown_ack=None) -> dict:
+        """Arm through the shared admission policy (``arm_admission``); refusal leaves the transport connected and
+        unarmed (nothing is written)."""
         with self.cv:
             if self.state != "connected":
                 raise TransportError(f"cannot arm: transport is {self.state}")
-            self.state, self.armed_utc = "armed", _now_iso()
+            rec = arm_admission(self.sink, self.expected_patches, self.output_profile, shutdown_ack)
+            self.state, self.armed_utc, self.arm_record = "armed", _now_iso(), rec
+            return rec
 
     def disarm(self) -> None:
         with self.cv:
@@ -426,6 +488,7 @@ class PacketTransport:
         with self.cv:
             return {"state": self.state, "error": self.error, "last_error_utc": self.last_error_utc,
                     "sink": self.sink.describe(), "expected_patches": self.expected_patches,
+                    "output_profile": self.output_profile, "arm_admission": self.arm_record,
                     "connected_utc": self.connected_utc, "armed_utc": self.armed_utc,
                     "last_write_utc": self.last_write_utc, "queue_depth": len(self.q), "queue_max": self.queue_max,
                     "write_ms_max": round(self.write_ms_max, 3), "counts": dict(self.counts),
@@ -466,6 +529,8 @@ def main(argv=None) -> int:
     t.add_argument("--count", type=int, default=9)
     t.add_argument("--interval-s", type=float, default=0.5)
     t.add_argument("--arm", action="store_true", help="actually transmit (without it nothing is sent)")
+    t.add_argument(SHUTDOWN_ACK_FLAG, dest="shutdown_ok", action="store_true",
+                   help="required with --arm for 24-patch (motor-capable) frames on a physical serial port")
     a = ap.parse_args(argv)
     if a.cmd == "list-ports":
         print(json.dumps(list_ports(), indent=1))
@@ -480,7 +545,12 @@ def main(argv=None) -> int:
         return 2
     try:
         if a.arm:
-            tr.arm()
+            try:
+                tr.arm(True if a.shutdown_ok else None)
+            except ArmRefused as e:
+                st = tr.disconnect()
+                print(json.dumps({**st, "refused": str(e)}, indent=1))
+                return 3
         else:
             print("not armed: connected, nothing will be sent (add --arm)", file=sys.stderr)
         for f in test_frames(a.profile, a.count):

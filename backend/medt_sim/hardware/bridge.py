@@ -8,6 +8,11 @@ Serial bridge (Docker compute -> physical ESP32; Docker Desktop on Windows canno
   it and forwards the EXACT bytes to the serial port. Frames are only split at the V1 delimiter (0x00) for bounded
   buffering and the patch-count check; nothing is decoded and re-encoded. The serial port is owned exclusively.
 
+  Phase 6A.1: the bridge arms through the shared physical-output admission policy (``transport.arm_admission``),
+  whatever its producer did: 24-patch (motor-capable) frames on a physical port need ``--i-have-verified-output-shutdown``
+  as well as ``--arm`` (refusal: exit 3, nothing written). ``--replay capture.v1`` writes a captured stream to the port
+  under the same policy (labelled replay, not live integration; paced by ``--replay-hz``).
+
 Virtual receiver endpoint (physical Pi compute -> the existing virtual receiver on a desktop)::
 
     python -m medt_sim.hardware.bridge receiver --listen 127.0.0.1:9750 --profile legacy16
@@ -29,7 +34,7 @@ from pathlib import Path
 from typing import Optional
 
 from ..comms import v1
-from .transport import PacketTransport, TransportError, parse_target
+from .transport import SHUTDOWN_ACK_FLAG, ArmRefused, PacketTransport, TransportError, parse_target
 
 MAX_FRAME = 64  # bytes without a delimiter before the partial frame is discarded (V1 frames are <= 19 bytes)
 
@@ -85,56 +90,89 @@ def _peer(connect: Optional[str], listen: Optional[str], stop: threading.Event, 
 
 
 def run_serial(a, stop: threading.Event) -> dict:
+    """Forward V1 bytes to a serial port. The bridge does not trust the producer: it arms through the same shared
+    admission policy as every other entry point (motor-capable 24-patch frames on a physical port need the explicit
+    shutdown acknowledgement), and every frame is checked against the declared patch count. The reported transport
+    status is always the final one (after disarm and disconnect)."""
     expected = 16 if a.profile == "legacy16" else 24
     tr = PacketTransport(parse_target(f"serial:{a.serial}", a.baud), expected, owner="bridge")
     tr.connect()
     split = FrameSplitter()
     rx = {"bytes_in": 0, "frames_in": 0, "peer": None}
+    out: dict = {}
     try:
         if a.arm:
-            tr.arm()
+            try:
+                tr.arm(True if getattr(a, "shutdown_ok", False) else None)
+            except ArmRefused as e:
+                out["refused"] = str(e)
         else:
             print("[bridge] serial connected but NOT armed: frames are counted, not written (add --arm)",
                   file=sys.stderr)
-        sock, rx["peer"] = _peer(a.connect, a.listen, stop)
-        if sock is None:
-            return {"rx": rx, "transport": tr.disconnect()}
-        sock.settimeout(0.5)
-        print(f"[bridge] peer {rx['peer']} -> {a.serial}", file=sys.stderr, flush=True)
-        end = time.monotonic() + a.duration_s if a.duration_s else None
-        retry_until = time.monotonic() + 30.0
-        rx["reconnects"] = 0
-        while not stop.is_set() and (end is None or time.monotonic() < end):
-            try:
-                data = sock.recv(4096)
-            except socket.timeout:
-                continue
-            if not data:
-                # A port proxy (Docker Desktop) accepts before the container listens and then closes: when the peer
-                # closes before sending anything, reconnect (bounded) instead of ending the session.
-                if a.connect and rx["bytes_in"] == 0 and time.monotonic() < retry_until:
-                    sock.close()
-                    time.sleep(0.5)
-                    sock, rx["peer"] = _peer(a.connect, None, stop, max(1.0, retry_until - time.monotonic()))
-                    if sock is None:
-                        break
-                    sock.settimeout(0.5)
-                    rx["reconnects"] += 1
-                    continue
-                break
-            rx["bytes_in"] += len(data)
-            for frame in split.feed(data):
-                rx["frames_in"] += 1
-                tr.offer(frame)  # the exact received bytes
-            if tr.state == "failed":
-                break
-        sock.close()
-        tr.flush(1.0)
+        if "refused" not in out:
+            if getattr(a, "replay", None):
+                _replay_to_serial(a, stop, tr, split, rx)
+            else:
+                _forward_peer(a, stop, tr, split, rx)
     finally:
         tr.disarm()
         st = tr.disconnect()
     rx["overflows"] = split.overflows
-    return {"rx": rx, "transport": st}
+    return {**out, "rx": rx, "transport": st}
+
+
+def _replay_to_serial(a, stop, tr, split, rx) -> None:
+    """A captured V1 byte stream (labelled replay) to the serial port, under the same admission policy."""
+    rx["peer"] = f"replay:{a.replay}"
+    rx["mode"] = "replay (NOT live integration)"
+    gap = 1.0 / a.replay_hz if getattr(a, "replay_hz", 0) else 0.0
+    for frame in split.feed(Path(a.replay).read_bytes()):
+        if stop.is_set():
+            break
+        rx["frames_in"] += 1
+        rx["bytes_in"] += len(frame)
+        tr.offer(frame)
+        tr.flush(1.0)
+        if gap:
+            time.sleep(gap)
+    tr.flush(1.0)
+
+
+def _forward_peer(a, stop, tr, split, rx) -> None:
+    sock, rx["peer"] = _peer(a.connect, a.listen, stop)
+    if sock is None:
+        return
+    sock.settimeout(0.5)
+    print(f"[bridge] peer {rx['peer']} -> {a.serial}", file=sys.stderr, flush=True)
+    end = time.monotonic() + a.duration_s if a.duration_s else None
+    retry_until = time.monotonic() + 30.0
+    rx["reconnects"] = 0
+    while not stop.is_set() and (end is None or time.monotonic() < end):
+        try:
+            data = sock.recv(4096)
+        except socket.timeout:
+            continue
+        if not data:
+            # A port proxy (Docker Desktop) accepts before the container listens and then closes: when the peer
+            # closes before sending anything, reconnect (bounded) instead of ending the session.
+            if a.connect and rx["bytes_in"] == 0 and time.monotonic() < retry_until:
+                sock.close()
+                time.sleep(0.5)
+                sock, rx["peer"] = _peer(a.connect, None, stop, max(1.0, retry_until - time.monotonic()))
+                if sock is None:
+                    return
+                sock.settimeout(0.5)
+                rx["reconnects"] += 1
+                continue
+            break
+        rx["bytes_in"] += len(data)
+        for frame in split.feed(data):
+            rx["frames_in"] += 1
+            tr.offer(frame)  # the exact received bytes
+        if tr.state == "failed":
+            break
+    sock.close()
+    tr.flush(1.0)
 
 
 class VirtualReceiver:
@@ -224,10 +262,14 @@ def run_receiver(a, stop: threading.Event) -> dict:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="python -m medt_sim.hardware.bridge")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    s = sub.add_parser("serial", help="TCP peer -> physical serial port (verbatim bytes)")
+    s = sub.add_parser("serial", help="TCP peer (or a capture file) -> physical serial port (verbatim bytes)")
     g = s.add_mutually_exclusive_group(required=True)
     g.add_argument("--connect", help="HOST:PORT of a tcp-listen deployment runner (e.g. a container)")
     g.add_argument("--listen", help="BIND:PORT to accept one runner (loopback unless --bind-lan)")
+    g.add_argument("--replay", help="captured V1 byte stream to write to the serial port (labelled replay)")
+    s.add_argument("--replay-hz", type=float, default=20.0, help="replay frame rate (0 = as fast as possible)")
+    s.add_argument(SHUTDOWN_ACK_FLAG, dest="shutdown_ok", action="store_true",
+                   help="required with --arm for 24-patch (motor-capable) frames on a physical serial port")
     s.add_argument("--serial", required=True)
     s.add_argument("--baud", type=int, default=115200)
     s.add_argument("--profile", choices=["legacy16", "experimental24"], default="legacy16")
@@ -253,7 +295,7 @@ def main(argv=None) -> int:
     except (TransportError, OSError, RuntimeError) as e:
         out = {"error": str(e)}
     print(json.dumps(out, indent=1, default=str))
-    return 1 if "error" in out else 0
+    return 1 if "error" in out else 3 if "refused" in out else 0
 
 
 if __name__ == "__main__":

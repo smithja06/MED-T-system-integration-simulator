@@ -560,8 +560,11 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
         data, err = await _json_body(request)
         if err:
             return err
+        ack = data.get("output_shutdown_verified") if isinstance(data, dict) else None
+        if action == "arm" and ack is not None and type(ack) is not bool:  # Phase 6A.1: never coerced ("false")
+            return _err(422, "invalid_request", "output_shutdown_verified must be the JSON boolean true or false")
         fns = {"connect": hardware.connect, "disarm": hardware.disarm, "disconnect": hardware.disconnect,
-               "arm": lambda: hardware.arm(bool(data.get("output_shutdown_verified", False)))}
+               "arm": lambda: hardware.arm(ack)}
         if action not in fns:
             return _err(404, "not_found", f"unknown transport action {action!r}")
         res, err = await _guarded(fns[action])

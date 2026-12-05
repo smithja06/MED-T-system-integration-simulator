@@ -75,7 +75,11 @@ export interface TransportStatus {
 
 export interface TransportView {
   status: TransportStatus | null; error: string | null;
-  arm: { utc: string; output: OutputProfile; output_shutdown_verified_by_user: boolean | null } | null;
+  arm: {
+    utc: string; output: OutputProfile; output_class: "led" | "motor_capable" | "unknown"; basis: string;
+    physical_endpoint: boolean; acknowledgement_required: boolean; output_shutdown_acknowledged_by_user: boolean;
+    note: string;
+  } | null;
   warnings: string[];
   final?: TransportStatus | null;
 }
