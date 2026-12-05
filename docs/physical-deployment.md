@@ -113,6 +113,8 @@ Listing opens nothing and sends nothing. Plug and unplug the board to identify w
 - **Serial targets (Phase 6A.2).** Use a device path (`/dev/ttyUSB0`, `/dev/ttyACM0`, `COM5`) for the ESP32. A
   `spy://` wrapper is treated as the same physical port. Other pySerial URL handlers (`alt://`, `rfc2217://`,
   `hwgrep://`, ...) and `file:` targets that name a device are refused. `loop://` is for software checks only.
+  `file:` captures only regular files: symbolic links (whatever their spelling: `link`, `link/`, `link/.`) and
+  any device, pipe, socket or directory are refused, and nothing is written to them.
 - **`--target none` is compute-only.** It cannot be combined with `--arm`, because nothing would be written; the
   runner rejects it before starting.
 - **Legacy state 0 is not "off"**: it shows 25 % intensity blinking at 1 Hz ([binary-protocol.md](binary-protocol.md)).

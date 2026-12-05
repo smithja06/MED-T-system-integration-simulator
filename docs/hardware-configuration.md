@@ -230,9 +230,21 @@ mechanisms:
   | `serial:loop://` | virtual loopback test endpoint (non-physical) |
   | `serial:socket://host:port` | TCP endpoint (non-physical; TD-38 TCP class) |
   | `serial:` with any other pySerial URL handler (`alt://`, `rfc2217://`, `hwgrep://`, `cp2110://`, unknown) | **refused** before anything is opened |
-  | `file:<path>` | capture file (non-physical); a device path (`/dev/...`, `COMn`, `NUL`, `\\.\COMn`, or any existing non-regular file) is **refused** |
+  | `file:<path>` | capture file (non-physical); **regular files only** (Phase 6A.3, below). Device namespaces (`/dev/...`, `COMn`, `NUL`, `\\.\COMn`), symbolic links (also dangling), directories, devices, pipes and sockets are **refused** |
   | `tcp:` / `tcp-listen:` | TCP (non-physical; TD-38) |
   | `none` | dry run: nothing is written, and it **cannot be armed** |
+- **Capture-file admission (Phase 6A.3).** `transport.admit_capture_path` and `transport.open_capture` are the one
+  policy for `file:` targets, applied in `FileSink`, so send-test, the deploy runner and every other entry point use
+  it.
+  - The target is made absolute once, and that exact path is validated and opened. So `x/`, `x/.`, `a/../x` and
+    `.//x//` are all the same name.
+  - Validation uses `lstat` and never opens, creates or truncates anything. An existing target must be a regular file.
+    Symbolic links are refused. Any validation error other than "does not exist" is refused. An absent target is
+    accepted only inside an existing directory.
+  - New files are created with `O_CREAT|O_EXCL|O_NOFOLLOW`. Existing files are opened append-only with `O_NOFOLLOW`
+    (plus `O_NONBLOCK`/`O_NOCTTY` on POSIX).
+  - Before any byte is written, `fstat` on the opened descriptor must show a regular file, the same device and inode
+    that were validated.
 - **Write accounting.** `written_packets` counts complete, successful writes only, and `bytes_written` counts the bytes
   the sink reported. An incomplete write is counted in `short_writes`, sets the transport error, and makes an armed
   deployment's transport outcome `failed`.

@@ -831,3 +831,121 @@ def test_api_spy_wrapped_port_needs_the_acknowledgement_and_unknown_handlers_are
     r = client.post("/api/hardware/transport/connect", json={}, headers=HDR)
     assert r.status_code >= 400 and "unsupported serial URL handler" in r.text
     assert a.state.hardware.transport is None or a.state.hardware.transport.state == "disconnected"
+
+
+# ================================================================================================ Phase 6A.3 (file capture)
+def _capture(target, capsys):
+    rc = T.main(["send-test", "--target", f"file:{target}", "--profile", "experimental24", "--count", "1",
+                 "--interval-s", "0", "--arm"])
+    out = capsys.readouterr().out
+    return rc, (json.loads(out) if out.strip().startswith("{") else {})
+
+
+@pytest.mark.parametrize("variant", ["new.v1", "./new.v1", "sub/../new.v1", ".//new.v1"])
+def test_new_capture_file_is_created_and_holds_exactly_the_v1_bytes(tmp_path, monkeypatch, capsys, variant):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "sub").mkdir()
+    rc, st = _capture(variant, capsys)
+    data = (tmp_path / "new.v1").read_bytes()
+    assert rc == 0 and data == b"".join(T.test_frames("experimental24", 1))
+    assert st["counts"]["written_packets"] == 1 and st["counts"]["bytes_written"] == len(data)
+
+
+def test_existing_capture_file_is_appended_never_truncated(tmp_path, capsys):
+    p = tmp_path / "cap.v1"
+    p.write_bytes(b"previous")
+    rc, _ = _capture(str(p), capsys)
+    assert rc == 0 and p.read_bytes() == b"previous" + b"".join(T.test_frames("experimental24", 1))
+
+
+def test_capture_targets_that_are_not_regular_files_are_refused(tmp_path, capsys):
+    (tmp_path / "adir").mkdir()
+    (tmp_path / "plain.v1").write_bytes(b"")
+    for target in (tmp_path / "adir", f"{tmp_path / 'adir'}/", f"{tmp_path / 'plain.v1'}/x"):
+        with pytest.raises(T.TransportError):
+            T.parse_target(f"file:{target}")
+        assert _capture(target, capsys)[0] == 3
+    assert (tmp_path / "plain.v1").read_bytes() == b""
+
+
+def test_opened_descriptor_must_be_the_validated_regular_file(tmp_path, monkeypatch):
+    import stat as _stat
+    p = tmp_path / "cap.v1"
+    p.write_bytes(b"")
+    sink = T.FileSink(str(p))
+    real = os.fstat
+
+    class Fake:  # what fstat would report if a device had been substituted after validation
+        def __init__(self, st):
+            self.st_mode, self.st_dev, self.st_ino = _stat.S_IFCHR | 0o666, st.st_dev, st.st_ino
+    monkeypatch.setattr(os, "fstat", lambda fd: Fake(real(fd)))
+    with pytest.raises(T.TransportError, match="not the validated regular file"):
+        sink.open()
+    assert sink.fd is None and p.read_bytes() == b""
+    monkeypatch.setattr(os, "fstat", real)
+    q = tmp_path / "other.v1"
+    q.write_bytes(b"")
+    sink = T.FileSink(str(p))
+    real_open = os.open
+
+    def swapping_open(path, flags, mode=0o777):  # the file is replaced between open_capture's lstat and its open
+        os.replace(q, p)
+        return real_open(path, flags, mode)
+    monkeypatch.setattr(os, "open", swapping_open)
+    with pytest.raises(T.TransportError, match="replaced"):
+        sink.open()
+    monkeypatch.setattr(os, "open", real_open)
+    assert sink.fd is None and p.read_bytes() == b""
+
+
+def test_armed_capture_deploy_counts_match_the_file(tmp_path):
+    cap, out = tmp_path / "cap.v1", tmp_path / "d.json"
+    assert deploy.main(["--target", f"file:{cap}", "--profile", "experimental24", "--duration-s", "1", "--arm",
+                        "--out", str(out)]) == 0
+    r = json.loads(out.read_text())
+    data = cap.read_bytes()
+    fs = [f for f in data.split(b"\x00") if f]
+    assert r["status"] == "completed" and r["transport"]["counts"]["written_packets"] == len(fs) > 0
+    assert r["transport"]["counts"]["bytes_written"] == len(data)
+    assert all(T.patch_count(f + bytes(1)) == 24 for f in fs)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlinks, pseudo-terminals, FIFOs and sockets")
+def test_symlinked_and_special_capture_targets_never_reach_a_device(tmp_path, monkeypatch, capsys):
+    import pty
+    import select
+    import tty
+    monkeypatch.chdir(tmp_path)
+    m, s = pty.openpty()
+    tty.setraw(m)
+    tty.setraw(s)
+    dev = os.ttyname(s)
+
+    def drain():
+        data, end = b"", time.monotonic() + 0.4
+        while time.monotonic() < end:
+            if select.select([m], [], [], 0.05)[0]:
+                data += os.read(m, 4096)
+        return data
+    os.symlink(dev, "relative")
+    os.symlink(dev, tmp_path / "absl")
+    os.symlink(tmp_path / "nowhere.v1", "dangle")
+    (tmp_path / "sub").mkdir()
+    os.mkfifo("fifo")
+    srv = socket.socket(socket.AF_UNIX)
+    srv.bind(str(tmp_path / "sock"))
+    try:
+        for target in (dev, f"{dev}/", "relative", "relative/", "relative/.", "sub/../relative/", ".//relative//",
+                       str(tmp_path / "absl"), f"{tmp_path / 'absl'}/", "dangle", "fifo", "sock", "/dev/null"):
+            rc, _ = _capture(target, capsys)
+            assert rc == 3, target
+            assert drain() == b"", target
+        assert not (tmp_path / "nowhere.v1").exists()  # a dangling symlink is not followed to create a file
+        with pytest.raises(SystemExit):  # the original armed deployment reproduction
+            deploy.main(["--target", "file:relative/", "--profile", "experimental24", "--duration-s", "0.5", "--arm",
+                         "--out", str(tmp_path / "d.json")])
+        assert drain() == b"" and not (tmp_path / "d.json").exists()
+    finally:
+        srv.close()
+        os.close(m)
+        os.close(s)

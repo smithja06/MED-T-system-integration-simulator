@@ -263,50 +263,125 @@ class TcpListenSink(Sink):
 _WIN_DEVICES = {"con", "prn", "aux", "nul", "conin$", "conout$"}
 
 
-def _is_device_path(path: str) -> bool:
-    """True for anything that is (or names) a device rather than a regular file: existing non-regular files
-    (character/block devices, FIFOs, sockets), /dev paths, Windows device namespaces and reserved names (COMn, LPTn,
-    CON, NUL, ...). Conservative: such paths are refused as capture targets."""
-    import os
+def _device_namespace(path: str) -> bool:
+    """Names that address a device NAMESPACE rather than a file, whether or not anything exists there yet: POSIX /dev,
+    the Windows device namespaces (backslash-backslash-dot and backslash-backslash-question-mark prefixes) and
+    reserved Windows device names (COMn, LPTn, CON, NUL, ...)."""
     import re
-    import stat
     norm = path.replace("\\", "/")
     if norm.startswith(("//./", "//?/", "/dev/")):
         return True
     stem = Path(norm).name.split(".")[0].lower().rstrip(":")
-    if stem in _WIN_DEVICES or re.fullmatch(r"(com|lpt)\d+", stem):
-        return True
+    return stem in _WIN_DEVICES or re.fullmatch(r"(com|lpt)\d+", stem) is not None
+
+
+def _kind(mode: int) -> str:
+    import stat
+    for test, name in ((stat.S_ISLNK, "symbolic link"), (stat.S_ISDIR, "directory"), (stat.S_ISCHR, "character device"),
+                       (stat.S_ISBLK, "block device"), (stat.S_ISFIFO, "named pipe"), (stat.S_ISSOCK, "socket")):
+        if test(mode):
+            return name
+    return "non-regular file"
+
+
+def admit_capture_path(path: str):
+    """Phase 6A.3: THE regular-file admission policy for capture targets (validation only; never opens anything).
+
+    The target is normalised ONCE to an absolute path; that exact string is what is validated and later opened
+    (``open_capture``), so validation and opening share one path semantics (``relative/``, ``relative/.``,
+    ``a/../b`` and ``.//x//`` all become one name). Returns (absolute path, lstat result or None when it does not
+    exist). Refused: device namespaces; symbolic links (refused altogether, also dangling ones); directories,
+    character/block devices, named pipes, sockets; and ANY validation error other than "does not exist" (e.g.
+    ENOTDIR, ELOOP, EACCES): an ambiguous target is refused, never assumed absent. Nothing is opened, so an invalid
+    target is never truncated, created or (for a serial device) reset."""
+    import errno
+    import os
+    import stat
+    if not path:
+        raise TransportError("empty file target")
+    if _device_namespace(path):
+        raise TransportError(f"file target {path!r} is a device, not a capture file; use serial:{path} (physical "
+                             "arming policy) instead")
+    absolute = os.path.abspath(path)
     try:
-        return not stat.S_ISREG(os.stat(path).st_mode)
-    except OSError:
-        return False  # does not exist yet: a new capture file
+        st = os.lstat(absolute)
+    except OSError as e:
+        if e.errno != errno.ENOENT:
+            raise TransportError(f"file target {path!r} cannot be validated ({e.strerror or e}); refused") from e
+        # absent: admissible only as a new file in an EXISTING directory (a missing-looking path below a regular file
+        # or a missing directory is refused, not assumed creatable); it may only be created exclusively by open_capture
+        try:
+            parent = os.stat(os.path.dirname(absolute))
+        except OSError as pe:
+            raise TransportError(f"file target {path!r}: its directory cannot be validated ({pe.strerror or pe}); "
+                                 "refused") from pe
+        if not stat.S_ISDIR(parent.st_mode):
+            raise TransportError(f"file target {path!r}: its parent is not a directory; refused")
+        return absolute, None
+    if not stat.S_ISREG(st.st_mode):
+        raise TransportError(f"file target {path!r} is a {_kind(st.st_mode)}, not a regular file; capture targets "
+                             "must be regular files (symbolic links are refused)")
+    return absolute, st
+
+
+def open_capture(path: str) -> tuple[int, str]:
+    """Open a capture target admitted by ``admit_capture_path`` and prove the descriptor is the validated regular file
+    BEFORE any byte is written. New files: O_CREAT|O_EXCL|O_NOFOLLOW (nothing else can be substituted in between).
+    Existing files: append only (never truncated), O_NOFOLLOW|O_NONBLOCK|O_NOCTTY, then fstat must show a regular
+    file with the same device/inode as validated."""
+    import os
+    import stat
+    absolute, st = admit_capture_path(path)
+    flags = (os.O_WRONLY | os.O_APPEND | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+             | getattr(os, "O_NOCTTY", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0))
+    if st is None:
+        flags |= os.O_CREAT | os.O_EXCL
+    try:
+        fd = os.open(absolute, flags, 0o644)
+    except FileExistsError as e:
+        raise TransportError(f"file target {path!r} appeared while it was being validated; refused") from e
+    except OSError as e:
+        raise TransportError(f"cannot open {path!r}: {e.strerror or e}") from e
+    try:
+        fst = os.fstat(fd)
+        same = st is None or (fst.st_dev, fst.st_ino) == (st.st_dev, st.st_ino)
+        if not stat.S_ISREG(fst.st_mode) or not same:
+            raise TransportError(f"file target {path!r}: the opened descriptor is not the validated regular file "
+                                 f"({_kind(fst.st_mode) if not stat.S_ISREG(fst.st_mode) else 'replaced'}); refused")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd, absolute
 
 
 class FileSink(Sink):
-    """Captures the exact V1 byte stream for REPLAY (replay is not live integration)."""
+    """Captures the exact V1 byte stream for REPLAY (replay is not live integration). Phase 6A.3: regular files only,
+    through ``admit_capture_path`` (at construction, so entry points refuse before running) and ``open_capture``
+    (authoritative, descriptor-verified, at open)."""
     kind = "capture_file"
 
     def __init__(self, path: str):
-        self.path = Path(path)
-        if _is_device_path(path):  # Phase 6A.2: a capture target must not be a device (e.g. file:/dev/ttyUSB0, COM5)
-            raise TransportError(f"file target {path!r} is a device, not a capture file; use serial:{path} (physical "
-                                 "arming policy) instead")
-        self.key = f"file:{self.path.resolve()}"
-        self.f = None
+        self.path, _ = admit_capture_path(path)
+        self.key = f"file:{self.path}"
+        self.fd: Optional[int] = None
 
     def open(self) -> None:
-        try:
-            self.f = open(self.path, "ab", buffering=0)
-        except OSError as e:
-            raise TransportError(f"cannot open {self.path}: {e}") from e
+        self.fd, self.path = open_capture(self.path)  # the absolute path validated at construction
 
     def write(self, data: bytes) -> int:
-        return self.f.write(data)
+        import os
+        return os.write(self.fd, data)
 
     def close(self) -> None:
-        if self.f is not None:
-            self.f.close()
-            self.f = None
+        import os
+        if self.fd is not None:
+            try:
+                os.close(self.fd)
+            finally:
+                self.fd = None
+
+    def describe(self) -> dict:
+        return {**super().describe(), "path": self.path}
 
 
 def parse_target(target: str, baud: int = 115200, write_timeout_s: float = 0.2) -> Sink:
