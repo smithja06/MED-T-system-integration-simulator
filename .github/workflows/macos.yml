@@ -1,0 +1,62 @@
+# macOS installation check: does a fresh checkout install and run on a Mac by following the README (Linux/macOS path)?
+# Runs on GitHub's Apple Silicon macOS runners. No secrets, no publishing, read-only repository access.
+name: macOS
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Environment
+        run: |
+          sw_vers
+          uname -m
+          python3 --version
+          node --version
+          g++ --version | head -1
+
+      - name: Setup (documented path: scripts/setup_linux.sh --dev)
+        run: PYTHON=python3 sh scripts/setup_linux.sh --dev
+
+      - name: Installation check
+        run: .venv/bin/python scripts/doctor.py
+
+      - name: Smoke test (server, UI, integrated session, headless tools)
+        run: .venv/bin/python scripts/smoke_test.py
+
+      - name: Backend tests
+        run: PYTHONPATH=backend .venv/bin/python -m pytest -q -p no:cacheprovider -rs
+
+      - name: Frontend typecheck, unit tests, build
+        working-directory: frontend
+        run: |
+          npm run typecheck
+          npm test
+          npm run build
+
+      - name: Browser tests (Playwright Chromium)
+        working-directory: frontend
+        run: npx playwright test --reporter=line
