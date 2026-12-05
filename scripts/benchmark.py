@@ -96,7 +96,12 @@ def main() -> int:
     args = ap.parse_args()
 
     if args.cv_threads is not None:
-        cv2.setNumThreads(args.cv_threads)
+        from medt_sim import cvthreads
+        got = cvthreads.apply(args.cv_threads)  # 1 = sequential; same meaning on every OpenCV parallel framework
+        if got != args.cv_threads:
+            print(f"warning: requested {args.cv_threads} OpenCV threads, applied {got}"
+                  + (f" ({cvthreads.limitation(args.cv_threads)})" if cvthreads.limitation(args.cv_threads) else ""),
+                  file=sys.stderr)
     events: list[dict] = []
     lock = threading.Lock()
 

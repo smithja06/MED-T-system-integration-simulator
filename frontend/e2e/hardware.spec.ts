@@ -29,12 +29,12 @@ test("configure a CM4 2 GB dual-PCA9685 target, drive it from the integrated pip
   await expect(page.getByTestId("hardware-workspace")).toBeVisible();
   await ws(page).getByLabel("hardware preset").selectOption("cm4_2gb");
   await ws(page).getByLabel("output profile").selectOption("dual_pca9685");
-  await ws(page).getByLabel("cv threads").fill("2");
+  await ws(page).getByLabel("cv threads").fill("1");
   await expect(page.getByTestId("hw-effective-carrier")).toContainText("1017.25");
   await expect(page.getByTestId("hw-dirty")).toBeVisible();
   await page.getByTestId("hw-activate").click();
   await expect(page.getByTestId("hw-msg")).toContainText("activated");
-  await expect(page.getByTestId("hw-threads-applied")).toContainText("2 applied");
+  await expect(page.getByTestId("hw-threads-applied")).toContainText("1 applied");
   await expect(page.getByTestId("hw-combo-A")).toContainText("available");
   await shot(page, "1-configured");
 

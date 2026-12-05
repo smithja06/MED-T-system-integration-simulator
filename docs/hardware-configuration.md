@@ -98,6 +98,20 @@ never Raspberry Pi performance.
   `cv2.getNumThreads()` as before.
 - Mode B (embedded workload) keeps its own `cv_threads` field, applied at its process boundary. With
   `--hardware-config`, the launcher fills it from the configuration unless you give one explicitly.
+- **Portable meaning (0.9.0rc1 follow-up, `medt_sim/cvthreads.py`).** Every caller (activation, rollback, Mode B,
+  `benchmark.py`) translates a request the same way:
+
+  | Request | OpenCV call | Result |
+  |---|---|---|
+  | automatic | `-1` | the system default |
+  | 1 | `0` | sequential: exactly one thread on every parallel framework |
+  | N ≥ 2 | `N` | N threads |
+
+  The result is still verified with `getNumThreads()`.
+- **macOS:** the OpenCV wheels use **Apple GCD**, which honours only sequential and the default (observed on a GitHub
+  macOS runner: `setNumThreads(n > 0)` is ignored). On a Mac, `cv_threads` may therefore be automatic or 1. A request
+  of 2 or more is refused at activation with the reason ("this OpenCV build uses Apple GCD ... use automatic or 1 on
+  macOS"), and the previous configuration is kept. Windows (Concurrency) and Linux (pthreads) apply any count. TD-41.
 
 ## 4. Execution modes and combinations
 

@@ -19,7 +19,8 @@ The commit of a running copy is reported by `GET /api/health` (version), recorde
 | Windows 11, native | **validated** (clean clone: setup, doctor, backend, UI, Chromium, integrated, experiments, clean stop) | Python 3.14.2, Node 24.13.0 / npm 11.21, MinGW g++ 6.3.0 |
 | Linux x86-64 (Debian trixie), native | **validated in a container** (setup_linux.sh, run_linux.sh, SIGINT stop, headless runner) without npm (frontend not built there) | Python 3.14.2 (`python:3.14.2-slim-trixie`), g++ 14.2 |
 | Docker Desktop (WSL2), runtime image | **validated** (compose quick start, constrained Mode A with verified limits) | Docker 29.10.1; base images `python:3.14.2-slim-trixie`, `node:24.13.0-trixie-slim` |
-| WSL2 / other Linux distributions / macOS | expected to follow the Linux path; **not validated** | — |
+| macOS 26 (Apple Silicon), native | **validated on GitHub's macOS runner** (`.github/workflows/macos.yml`): setup, doctor, smoke test, backend, frontend, Chromium. OpenCV threads: automatic or 1 only (Apple GCD), TD-41 | Python 3.14, Node 24, Apple clang |
+| WSL2 / other Linux distributions | expected to follow the Linux path; **not validated** | — |
 | Raspberry Pi OS 64-bit (Zero 2 W, CM4, CM5), headless runner | **prepared, not run on a device**; ARM64 tested only under emulation (earlier phases) | — |
 | Original Pi Zero / Zero W (ARMv6) | **unverified**; reduced replay path documented | — |
 | ESP32 (classic) with the official legacy LED sketch | **prepared, not run on a device** | — |

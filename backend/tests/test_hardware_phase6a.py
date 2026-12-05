@@ -14,6 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
+from medt_sim import cvthreads
 from medt_sim.api import create_app
 from medt_sim.comms import native_host, v1
 from medt_sim.comms.runtime import CommsEngine
@@ -546,6 +547,7 @@ def app(tmp_path, monkeypatch):
     cv2.setNumThreads(a.state.hardware.auto_threads)
 
 
+@pytest.mark.skipif(cvthreads.parallel_framework() == "GCD", reason="explicit 2 OpenCV threads: the GCD backend (macOS) applies only 1 or automatic (covered by test_cvthreads.py GCD emulation)")
 def test_api_activation_applies_threads_at_an_idle_boundary(app):
     client, a = app
     hw = a.state.hardware

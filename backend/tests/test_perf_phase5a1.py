@@ -242,6 +242,7 @@ def test_2e_encode_drain_counts_every_offered_encode(drain_every, missed):
     assert gaps == ([(1, missed)] if missed else [])  # 5A.2: unread sequence ranges are reported, not guessed
 
 
+@pytest.mark.timing
 def test_2e_packet_statistics_report_offered_and_approximation(rig):
     def hook(el):
         if el > 0.2 and not hook.done:

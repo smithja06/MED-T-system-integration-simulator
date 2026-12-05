@@ -63,8 +63,22 @@ ARM64-emulated figures are never Raspberry Pi performance.
 | Docker Desktop / Docker Engine | **optional:** containers and constrained experiments | 29.10.1 |
 | Webcam | optional | — |
 
-Validated platforms: **Windows 11** (native), **Debian Linux** (in a container), **Docker Desktop**. WSL2, other
-distributions and macOS should follow the Linux path but have not been validated.
+Validated platforms:
+
+- **Windows 11** (native);
+- **macOS** (Apple Silicon, on GitHub's macOS runner, by the `macOS` workflow);
+- **Debian Linux** (in a container);
+- **Docker Desktop**.
+
+WSL2 and other distributions should follow the Linux path but have not been validated.
+
+**macOS notes:**
+
+- Use the Linux scripts (`sh scripts/setup_linux.sh`, `sh scripts/run_linux.sh`). Apple's command-line tools provide
+  `g++` for the native receiver.
+- OpenCV on macOS can run with **automatic** threads or **1** thread only. A configuration requesting 2 or more OpenCV
+  threads is refused with the reason.
+- Allow Terminal to use the camera for webcam input.
 
 ## 3. Install and run
 
@@ -384,6 +398,7 @@ Run from the repository root with the project venv, and `PYTHONPATH=backend` for
 | Command | Purpose |
 |---|---|
 | `python scripts/doctor.py [--json]` | installation check |
+| `python scripts/smoke_test.py` | end-to-end check of an installation: server, UI, integrated session, shutdown, headless tools (software targets only) |
 | `python scripts/build_native.py` | build the native legacy16 firmware host (refuses if the vendored sketch's hash differs) |
 | `python scripts/benchmark.py --source synthetic --duration 30` | in-process vision benchmark (JSON; `--source video --video F`, `--grid`, `--cv-threads`, `--compensation`) |
 | `python scripts/run_baselines.py --warmup 2 --measure 15 --repeats 3` | desktop baselines (about 5 min; `results/baselines/`) |
@@ -477,7 +492,10 @@ cd frontend && npx playwright test                            # Chromium end-to-
 For UI hot reload, run `run_windows.ps1 -DevOrigin http://127.0.0.1:5173`, then `cd frontend && npm run dev`, and
 open http://127.0.0.1:5173.
 
-Do not run the backend suite alongside builds or benchmarks: some timing tests are load-sensitive.
+Do not run the backend suite alongside builds or benchmarks: some timing tests are load-sensitive. Tests marked
+`timing` assert this machine's real-time rates and deadlines (`-m "not timing"` excludes them). They are
+informational on shared CI runners (TD-06). The `macOS` GitHub workflow runs setup, `doctor.py`, `smoke_test.py`,
+the backend suite, the frontend checks and Chromium on Apple Silicon.
 
 Layout:
 

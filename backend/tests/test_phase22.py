@@ -338,6 +338,7 @@ def test_failed_serialisation_not_counted(factory, monkeypatch):
         e.shutdown()
 
 
+@pytest.mark.timing
 def test_obsolete_publication_not_counted(factory):
     e = make_engine(factory)
     gate = Gate()

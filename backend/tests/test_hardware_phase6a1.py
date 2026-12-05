@@ -17,6 +17,7 @@ import cv2
 import pytest
 from fastapi.testclient import TestClient
 
+from medt_sim import cvthreads
 from medt_sim.api import create_app
 from medt_sim.comms import v1
 from medt_sim.hardware import bridge, deploy, manager as Mg, pca9685 as X, profiles as H, transport as T
@@ -318,6 +319,11 @@ def _cfgv(ic):
     return ic.config.model_dump(exclude={"revision"})
 
 
+NEEDS_COUNT_CONTROL = pytest.mark.skipif(
+    cvthreads.parallel_framework() == "GCD",
+    reason="needs two explicit OpenCV thread counts; the GCD backend (macOS) applies only 1 or automatic (covered by test_cvthreads.py GCD emulation)")
+
+
 def _other_threads():
     cur = cv2.getNumThreads()
     return (1, 2) if cur not in (1, 2) else (3, 4)
@@ -351,6 +357,7 @@ def test_activation_is_atomic_against_a_racing_integrated_start(app):
         ic.stop()
 
 
+@NEEDS_COUNT_CONTROL
 def test_concurrent_activations_are_serialised(app):
     _, a = app
     hw, ic = a.state.hardware, a.state.integration
@@ -424,6 +431,7 @@ def test_activation_is_refused_during_experiment_or_standalone_ownership(app):
     assert cv2.getNumThreads() == n1
 
 
+@NEEDS_COUNT_CONTROL
 def test_failed_activation_keeps_the_previous_configuration_and_recovers(app):
     _, a = app
     hw, ic = a.state.hardware, a.state.integration

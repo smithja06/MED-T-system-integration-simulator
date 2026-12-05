@@ -15,4 +15,5 @@ markers = [
     "reference: needs a MED-T reference checkout (MEDT_REFERENCE_ROOT)",
     "media: needs a video file in the media directory",
     "webcam: needs a physical camera (MEDT_SIM_TEST_WEBCAM=1)",
+    "timing: asserts real-time rates or deadlines of THIS machine (speed and timer precision); see TD-06",
 ]

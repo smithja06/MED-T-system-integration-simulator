@@ -48,7 +48,7 @@ import numpy as np
 import psutil
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from .. import __version__
+from .. import __version__, cvthreads
 from ..comms import v1
 from ..comms.states import PROFILES
 from ..contracts import SimulatorConfig
@@ -563,7 +563,7 @@ class Workload:
     def run(self) -> dict:
         sp = self.spec
         if sp.cv_threads is not None:
-            cv2.setNumThreads(sp.cv_threads)
+            cvthreads.apply(sp.cv_threads)  # 0 or 1 = sequential; same meaning on every OpenCV parallel framework
         result = {"schema": SCHEMA, "id": uuid.uuid4().hex[:12], "name": sp.name, "created_wall": time.time(),
                   "workload": BOUNDARY, "benchmark_mode": sp.mode, "spec": sp.model_dump(),
                   "resolved_config": {"vision": self.vision.model_dump(), "integration": self.integ.model_dump(),

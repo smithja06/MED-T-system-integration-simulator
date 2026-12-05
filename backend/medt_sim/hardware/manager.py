@@ -26,6 +26,7 @@ from typing import Optional
 
 import cv2
 
+from .. import cvthreads
 from .profiles import ENFORCEMENT, FIRMWARE, HardwareConfig, presets, registry
 from .transport import ArmRefused, PacketTransport, TransportError, list_ports, parse_target
 
@@ -117,14 +118,16 @@ class HardwareManager:
                                             ("pca9685", applied.pca9685 == cfg.pca9685),
                                             ("cv_threads", got_threads == want_threads)) if not ok]
                 if mismatch:
+                    why = cvthreads.limitation(cfg.resources.cv_threads, cv2) if "cv_threads" in mismatch else None
                     raise HardwareBusy(f"activation not applied as requested ({', '.join(mismatch)}: requested "
-                                       f"threads {want_threads}, actual {got_threads}); previous configuration kept")
+                                       f"threads {want_threads}, actual {got_threads})"
+                                       + (f"; {why}" if why else "") + "; previous configuration kept")
             except Exception:
                 try:
                     self.integration.update_config({"profile": prev_int.profile, "output": prev_int.output,
                                                     "pca9685": prev_int.pca9685.model_dump()})
                 finally:
-                    cv2.setNumThreads(prev_threads)
+                    cvthreads.apply(None if prev_threads == self.auto_threads else prev_threads, cv2)
                     self.applied = prev_applied
                 raise
             self.active, self.activated_utc = cfg, _utc()
@@ -133,8 +136,8 @@ class HardwareManager:
 
     def _apply_threads(self, cfg: HardwareConfig) -> None:
         req = cfg.resources.cv_threads
-        cv2.setNumThreads(req if req is not None else self.auto_threads)
-        self.applied.update(cv_threads_requested=req, cv_threads_applied=cv2.getNumThreads(), applied_utc=_utc())
+        got = cvthreads.apply(req, cv2)  # same meaning on every OpenCV parallel framework (incl. macOS GCD)
+        self.applied.update(cv_threads_requested=req, cv_threads_applied=got, applied_utc=_utc())
 
     # --------------------------------------------------------------- saved configurations
     def _path(self, name: str) -> Path:

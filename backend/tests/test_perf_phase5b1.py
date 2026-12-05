@@ -340,6 +340,7 @@ def test_legacy_records_derive_their_verification_state():
 RT = {"mode": "realtime", "fps": 30.0, "instrumentation": "reduced"}
 
 
+@pytest.mark.timing
 def test_realtime_cancellation_uses_the_actual_interval(monkeypatch):
     import medt_sim.perf.embedded as E
     w = Workload(EmbeddedSpec(**RT, warmup_s=0.2, measure_s=12.0))
@@ -366,6 +367,7 @@ def test_realtime_cancellation_uses_the_actual_interval(monkeypatch):
     assert win["cpu"]["interval_s"] == pytest.approx(win["elapsed_s"], abs=0.15)
 
 
+@pytest.mark.timing
 def test_realtime_input_exhaustion_uses_the_actual_interval():
     w = Workload(EmbeddedSpec(**RT, warmup_s=0.2, measure_s=2.0))
     w.vision.source.synthetic.frame_count = 30  # 1.0 s of source at 30 fps: ends ~0.8 s into the window
@@ -387,6 +389,7 @@ def test_realtime_max_duration_cap_is_enforced_and_never_completed():
     assert win["run_elapsed_s"] < 0.2
 
 
+@pytest.mark.timing
 def test_realtime_cap_during_measurement_keeps_the_partial_result():
     res = Workload(EmbeddedSpec(**RT, warmup_s=0.2, measure_s=10.0, max_duration_s=1.0)).run()
     win = res["window"]
@@ -394,6 +397,7 @@ def test_realtime_cap_during_measurement_keeps_the_partial_result():
     assert 0.7 <= win["elapsed_s"] <= 0.9 and res["counts"]["completed"] > 15
 
 
+@pytest.mark.timing
 def test_realtime_completed_window_is_the_requested_interval():
     res = Workload(EmbeddedSpec(**RT, warmup_s=0.2, measure_s=1.0)).run()
     win = res["window"]
@@ -464,6 +468,7 @@ def slow(w, monkeypatch, seconds, first_only=False):
     monkeypatch.setattr(w, "compute", compute)
 
 
+@pytest.mark.timing
 def test_realtime_frame_crossing_the_deadline_is_not_completed(monkeypatch):
     # review reproduction: 0.5 s cap, the only frame finishes ~1.2 s in, zero frames within budget -> was 'completed'
     w = Workload(EmbeddedSpec(**RT, warmup_s=0.0, measure_s=0.8, max_duration_s=0.5))
@@ -478,6 +483,7 @@ def test_realtime_frame_crossing_the_deadline_is_not_completed(monkeypatch):
     assert res["counts"]["completed"] == 0  # the frame completed after the deadline is not a member
 
 
+@pytest.mark.timing
 def test_throughput_final_frame_crossing_the_deadline_is_not_completed(monkeypatch):
     # review reproduction: 2-frame target, the final frame crosses the cap -> was 'completed'
     w = Workload(EmbeddedSpec(mode="throughput", warmup_frames=0, measure_frames=2, max_duration_s=0.6,
@@ -520,6 +526,7 @@ def test_deadline_during_warmup(monkeypatch):
     assert tp["status"] == "incomplete" and "(warm-up) was in flight" in tp["reason"] and tp["window"] is None
 
 
+@pytest.mark.timing
 def test_realtime_deadline_between_frames():
     # 2 fps source: the deadline passes while waiting for the next frame (no in-flight work)
     res = Workload(EmbeddedSpec(**{**RT, "fps": 2.0}, warmup_s=0.0, measure_s=5.0, max_duration_s=0.3)).run()
