@@ -27,7 +27,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from .transport import PacketTransport, TransportError, parse_target
+from .transport import SHUTDOWN_ACK_FLAG, ArmRefused, PacketTransport, TransportError, arm_admission, parse_target
 
 SCHEMA = "medt-sim/deployment-run/1"
 
@@ -72,7 +72,8 @@ class SendScheduler:
 
     def close(self) -> dict:
         self.stop.set()
-        self.thread.join(timeout=2)
+        if self.thread.ident is not None:  # never started when arming was refused
+            self.thread.join(timeout=2)
         with self.lock:
             return {**self.counts, "dispositions": dict(self.dispositions), "send_hz": 1.0 / self.period}
 
@@ -108,8 +109,7 @@ def build(a) -> tuple:
                         cv_threads=(hw.resources.cv_threads if hw else None) or a.cv_threads,
                         instrumentation="reduced", trace_frames=0, packets_keep=16,
                         hardware={"config": hw.model_dump(mode="json"), **hw.describe()} if hw else None)
-    motors = hw is not None and hw.output != "legacy_led"
-    return hw, spec, expected, motors
+    return hw, spec, expected
 
 
 def main(argv=None) -> int:
@@ -142,12 +142,16 @@ def main(argv=None) -> int:
     if not 0 < a.duration_s <= 3600 or not 0.5 <= a.send_hz <= 60:
         ap.error("--duration-s must be in (0, 3600] and --send-hz in [0.5, 60]")
     from ..perf.embedded import CancelSignal, Workload, _watch_signal_receipt
-    hw, spec, expected, motors = build(a)
+    hw, spec, expected = build(a)
     sink = parse_target(a.target, hw.serial.baud if hw else a.baud, hw.serial.write_timeout_s if hw else 0.2)
-    if a.arm and motors and sink.physical and not a.shutdown_ok:
-        ap.error("refusing to arm a motor output on a physical serial receiver without "
-                 "--i-have-verified-output-shutdown (see docs/physical-deployment.md, safety)")
-    tr = PacketTransport(sink, expected, owner=f"deploy:{os.getpid()}")
+    output_profile = hw.output if hw else None  # profile-only: the policy classifies by patch count (24 = motors)
+    ack = True if a.shutdown_ok else None
+    if a.arm:
+        try:  # the shared policy, checked before anything is opened (PacketTransport.arm applies it again)
+            arm_admission(sink, expected, output_profile, ack)
+        except ArmRefused as e:
+            ap.error(f"{e} (see docs/physical-deployment.md, safety)")
+    tr = PacketTransport(sink, expected, owner=f"deploy:{os.getpid()}", output_profile=output_profile)
     result: dict = {"schema": SCHEMA, "target": a.target, "armed_requested": a.arm, "device": detect(),
                     "safety": ["V1 has no acknowledgment: bytes written are not proof of reception or application",
                                "no V1 all-off packet exists; legacy state 0 is not off",
@@ -155,7 +159,9 @@ def main(argv=None) -> int:
     try:
         tr.connect()
     except TransportError as e:
-        result.update(status="failed", reason=f"transport: {e}", transport=tr.status())
+        result.update(status="failed", reason=f"transport: {e}", transport=tr.status(),
+                      deployment={"compute": None, "transport": "connection_failed", "overall": "failed",
+                                  "reason": f"transport: {e}"})
         _write(a.out, result)
         return 1
     sched = SendScheduler(tr, a.send_hz)
@@ -175,29 +181,61 @@ def main(argv=None) -> int:
             print(f"[deploy] peer: {result['peer_wait']['peer'] or 'none (packets will count as no_peer)'}",
                   file=sys.stderr, flush=True)
         if a.arm:
-            tr.arm()
+            result["arm_admission"] = tr.arm(ack)  # the shared policy again, at the transport (refusal: nothing runs)
         else:
             print("[deploy] connected but NOT armed: nothing will be sent (add --arm)", file=sys.stderr)
         sched.start()
         res = Workload(spec, cancel, sink=sched).run()
+    except ArmRefused as e:
+        res = {"status": "failed", "reason": f"arming refused: {e}"}
     finally:
         sched_report = sched.close()
         tr.flush(1.0)  # packets already queued while armed are written, then output is disarmed
         tr.disarm()
         status = tr.disconnect()
     res.pop("trace", None)
-    result.update(status=res.get("status"), reason=res.get("reason"), workload=res, scheduler=sched_report,
+    dep = outcome(res, status, a.arm, sched_report)
+    result.update(status=dep["overall"], reason=dep["reason"], deployment=dep, workload=res, scheduler=sched_report,
                   transport=status, hardware=spec.hardware,
                   # top-level copies for the Phase 5B container controller's limit verification
                   cgroup_start=res.get("cgroup_start"), cgroup_end=res.get("cgroup_end"))
     _write(a.out, result)
     c = status["counts"]
-    print(f"[deploy] {res.get('status')}: prepared={sched_report['prepared']} offered={c['offered']} "
+    print(f"[deploy] {dep['overall']} (compute {dep['compute']}, transport {dep['transport']}): "
+          f"prepared={sched_report['prepared']} offered={c['offered']} "
           f"written={c['written_packets']} ({c['bytes_written']} B) errors={c['write_errors']} "
           f"timeouts={c['write_timeouts']} refused_incompatible={c['refused_incompatible']} "
           f"state={status['state']} error={status['error']}", file=sys.stderr)
-    return 0 if res.get("status") in ("completed", "cancelled") and status["state"] == "disconnected" \
-        and not status["error"] else 1
+    return 0 if dep["overall"] in ("completed", "cancelled") else 1
+
+
+def outcome(res: dict, status: dict, armed: bool, sched: dict) -> dict:
+    """Phase 6A.1: the deployment outcome from the COMPUTE outcome (the Mode B workload's own terminal outcome,
+    unchanged) and the TRANSPORT outcome (sender-side write evidence only; no receiver confirmation exists).
+
+    * not armed (incl. ``--target none``): an explicit compute-only run; nothing was required to be transmitted;
+    * armed: delivery to the selected transport is required. It failed if the transport reported an error (no peer,
+      write error / timeout, device lost) or nothing was written although packets were sent to it.
+    Overall = the compute outcome unless delivery failed, in which case the deployment failed (a completed
+    computation is not a successful deployment when its packets did not leave)."""
+    compute = res.get("status")
+    c = status["counts"]
+    sent = sched.get("sent_to_transport", 0)
+    if not armed:
+        tr_out, tr_reason = "not_required (compute-only: not armed)", None
+    elif status.get("error") or c["write_errors"] or c["write_timeouts"]:
+        tr_out = "failed"
+        tr_reason = (f"transport: {status.get('error') or 'write errors'} (written {c['written_packets']} of {sent} "
+                     f"sent; no_peer {c['no_peer']}, errors {c['write_errors']}, timeouts {c['write_timeouts']})")
+    elif c["written_packets"] == 0 and sent > 0:
+        tr_out, tr_reason = "failed", "transport: no packet was written although packets were sent to it"
+    else:
+        tr_out, tr_reason = "written (sender side only; no receiver acknowledgment exists)", None
+    if tr_out == "failed" and compute in ("completed", "cancelled", "incomplete"):
+        overall, reason = "failed", tr_reason
+    else:
+        overall, reason = compute, res.get("reason") or tr_reason
+    return {"compute": compute, "transport": tr_out, "overall": overall, "reason": reason}
 
 
 def _write(out: Optional[str], result: dict) -> None:
