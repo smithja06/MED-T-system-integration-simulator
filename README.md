@@ -1,5 +1,7 @@
 # MED-T System Integration Simulator
 
+[![Release](https://img.shields.io/github/v/release/smithja06/MED-T-system-integration-simulator?include_prereleases&sort=semver)](https://github.com/smithja06/MED-T-system-integration-simulator/releases)
+
 A local, browser-based engineering simulator for McMaster MED-T's Sensory Substitution project. It runs the MED-T
 vision algorithms on synthetic scenes, recordings or a webcam. It classifies each patch of the image, encodes the
 result as the project's V1 serial packets, sends them over a simulated UART to a receiver, and models the tactile
