@@ -10,12 +10,14 @@ import { useCommsStream, type CommsStream } from "./hooks/useCommsStream";
 import { IntegratedWorkspace } from "./workspaces/IntegratedWorkspace";
 import { useIntegratedStream, type IntegratedStream } from "./hooks/useIntegratedStream";
 import { PerformanceWorkspace } from "./workspaces/PerformanceWorkspace";
+import { HardwareWorkspace } from "./workspaces/HardwareWorkspace";
 
 const WORKSPACES = [
   { id: "live", label: "Live simulation", phase: null },
   { id: "comms", label: "Communications", phase: null },
   { id: "integrated", label: "Integrated pipeline", phase: null },
   { id: "performance", label: "Performance lab", phase: null },
+  { id: "hardware", label: "Hardware", phase: null },
   { id: "experiments", label: "Experiments", phase: "Phase 6" },
 ];
 
@@ -27,7 +29,7 @@ export function App() {
 
 const NO_COMMS: CommsStream = { connection: "closed", synced: false, message: null };
 const NO_INTEGRATED: IntegratedStream = { connection: "closed", synced: false, message: null };
-type WorkspaceId = "live" | "comms" | "integrated" | "performance";
+type WorkspaceId = "live" | "comms" | "integrated" | "performance" | "hardware";
 
 export function Shell({ live, decoder, comms = NO_COMMS, integrated = NO_INTEGRATED }:
   { live: LiveStream; decoder?: ImageDecoder; comms?: CommsStream; integrated?: IntegratedStream }) {
@@ -138,6 +140,8 @@ export function Shell({ live, decoder, comms = NO_COMMS, integrated = NO_INTEGRA
               ? <CommsWorkspace stream={comms} />
               : workspace === "performance"
                 ? <PerformanceWorkspace videos={sources?.video_files ?? []} />
+                : workspace === "hardware"
+                  ? <HardwareWorkspace integrated={integrated} />
                 : <IntegratedWorkspace stream={integrated} live={live.message} liveSynced={live.synced} decoder={decoder} mirror={config?.visualization.mirror_display ?? false} />}
         </main>
 

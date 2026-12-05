@@ -26,6 +26,8 @@ export interface IntegrationConfig {
     baud: number; data_bits: number; parity: boolean; stop_bits: number; fifo_bytes: number; delivery_delay_us: number;
     drop_probability: number; corrupt_probability: number; truncate_probability: number; seed: number;
   };
+  output?: "direct_erm" | "dual_pca9685";
+  pca9685?: import("./hardware").Pca9685Settings;
 }
 
 export interface FrameProvenance {
@@ -197,6 +199,10 @@ export interface IntegratedMessage {
   /** Phase 4B.1 (TD-15): false once receiver-applied events were lost between coordinator polls. */
   trajectory?: { complete: boolean; lost_events: number; note: string | null };
   metrics?: { classification_hz: number | null; classify_ms_mean: number | null; motor_t_us: number };
-  motors?: { t_us: number; channels: MotorChannel[]; params: IntegrationConfig["motor"]; trace: [number, number[]][]; note: string } | null;
+  motors?: {
+    t_us: number; channels: MotorChannel[]; params: IntegrationConfig["motor"]; trace: [number, number[]][]; note: string;
+    /** Phase 6A: output hardware model (dual_pca9685 adds the modeled controller layer). */
+    output?: "direct_erm" | "dual_pca9685"; pca9685?: import("./hardware").PcaSnapshot | null;
+  } | null;
   comms?: IntegratedComms | null;
 }

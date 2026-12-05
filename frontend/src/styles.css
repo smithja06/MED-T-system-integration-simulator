@@ -188,3 +188,14 @@ tr.dim td { color: var(--muted); opacity: .6; }
 button.link { background: none; border: 0; color: var(--accent); padding: 0 4px; cursor: pointer; }
 .nowrap { white-space: nowrap; }
 .exp-form label { display: flex; flex-direction: column; gap: 2px; font-size: 11.5px; color: var(--muted); }
+
+/* Phase 6A hardware workspace */
+.hw-ws .toolbar { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
+.hw-ws .spacer { flex: 1; }
+.hw-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: .75rem; margin-top: .75rem; }
+.hw-grid .panel.wide { grid-column: 1 / -1; }
+.hw-grid label { display: flex; flex-direction: column; gap: .2rem; font-size: .85rem; margin-bottom: .4rem; }
+.hw-grid tr.selected { outline: 1px solid var(--accent, #5aa0ff); }
+.hw-patches { display: grid; gap: 3px; align-content: start; }
+.hw-patch { width: 2.6rem; height: 2.2rem; padding: 0; font-size: .75rem; }
+.hw-patch.sel { outline: 2px solid #fff; }

@@ -1,0 +1,847 @@
+{
+ "registry": {
+  "modules": [
+   {
+    "id": "pi_zero",
+    "name": "Raspberry Pi Zero / Zero W",
+    "soc": "BCM2835",
+    "cpu": "ARM1176JZF-S (ARM11)",
+    "cores": 1,
+    "clock_ghz": 1.0,
+    "isa": "ARMv6 (32-bit)",
+    "ram_options_mib": [
+     512
+    ],
+    "default_ram_mib": 512,
+    "docker_platform": null,
+    "source": "https://www.raspberrypi.com/documentation/computers/zero.html",
+    "notes": [
+     "Original ARMv6: ARM64 validation does NOT establish compatibility.",
+     "Real-time vision is not promised; see docs/physical-deployment.md for the reduced workflow."
+    ]
+   },
+   {
+    "id": "pi_zero_2_w",
+    "name": "Raspberry Pi Zero 2 W",
+    "soc": "RP3A0 (BCM2710A1)",
+    "cpu": "Cortex-A53",
+    "cores": 4,
+    "clock_ghz": 1.0,
+    "isa": "ARMv8-A (64-bit capable)",
+    "ram_options_mib": [
+     512
+    ],
+    "default_ram_mib": 512,
+    "docker_platform": "linux/arm64",
+    "source": "https://www.raspberrypi.com/products/raspberry-pi-zero-2-w/",
+    "notes": []
+   },
+   {
+    "id": "cm4",
+    "name": "Compute Module 4",
+    "soc": "BCM2711",
+    "cpu": "Cortex-A72",
+    "cores": 4,
+    "clock_ghz": 1.5,
+    "isa": "ARMv8-A (64-bit)",
+    "ram_options_mib": [
+     1024,
+     2048,
+     4096,
+     8192
+    ],
+    "default_ram_mib": 1024,
+    "docker_platform": "linux/arm64",
+    "source": "https://www.raspberrypi.com/documentation/computers/compute-module.html",
+    "notes": []
+   },
+   {
+    "id": "cm5",
+    "name": "Compute Module 5",
+    "soc": "BCM2712",
+    "cpu": "Cortex-A76",
+    "cores": 4,
+    "clock_ghz": 2.4,
+    "isa": "ARMv8.2-A (64-bit)",
+    "ram_options_mib": [
+     2048,
+     4096,
+     8192,
+     16384
+    ],
+    "default_ram_mib": 2048,
+    "docker_platform": "linux/arm64",
+    "source": "https://www.raspberrypi.com/documentation/computers/compute-module.html",
+    "notes": [
+     "No 1 GB CM5 variant is listed by Raspberry Pi."
+    ]
+   },
+   {
+    "id": "custom",
+    "name": "Custom hardware",
+    "soc": null,
+    "cpu": null,
+    "cores": 1,
+    "clock_ghz": null,
+    "isa": "user-defined",
+    "ram_options_mib": [],
+    "default_ram_mib": 1024,
+    "docker_platform": null,
+    "source": "user-defined",
+    "notes": []
+   }
+  ],
+  "compute_modes": [
+   "virtual_desktop",
+   "docker",
+   "physical_pi"
+  ],
+  "receiver_modes": [
+   "virtual",
+   "physical_esp32"
+  ],
+  "outputs": [
+   "legacy_led",
+   "direct_erm",
+   "dual_pca9685"
+  ],
+  "firmware": {
+   "legacy_led_sketch": {
+    "label": "Official legacy LED sketch (pinned reference, 16 patches, 4x4)",
+    "patches": 16,
+    "outputs": [
+     "legacy_led"
+    ],
+    "in_repository": true,
+    "note": "Classic-ESP32 pin assignment (GPIO 23/19/18/5 rows; PCA9685 0x40 ch 8-11). GPIO23 does not exist on ESP32-S3: the pin map is NOT valid for an S3 board as written."
+   },
+   "user_test_firmware_24": {
+    "label": "User-supplied 24-patch test firmware (NOT in this repository)",
+    "patches": 24,
+    "outputs": [
+     "direct_erm",
+     "dual_pca9685"
+    ],
+    "in_repository": false,
+    "note": "No production ESP32-S3 24-channel firmware exists. The experimental24 virtual receiver does not establish that any physical firmware accepts these packets."
+   }
+  },
+  "tactile_profile": {
+   "legacy_led": "legacy16",
+   "direct_erm": "experimental24",
+   "dual_pca9685": "experimental24"
+  },
+  "supported_bauds": [
+   9600,
+   19200,
+   38400,
+   57600,
+   115200,
+   230400,
+   460800,
+   921600
+  ],
+  "approved_baud": 115200,
+  "default_app_memory_fraction": 0.75,
+  "presets": {
+   "pi_zero_512": {
+    "schema_version": 1,
+    "name": "Raspberry Pi Zero / Zero W 512 MiB",
+    "module": "pi_zero",
+    "ram_mib": 512,
+    "custom": null,
+    "resources": {
+     "app_memory_mib": null,
+     "cpu_quota": null,
+     "cpuset": null,
+     "cv_threads": null,
+     "swap": "disabled"
+    },
+    "compute_mode": "virtual_desktop",
+    "receiver_mode": "virtual",
+    "receiver_firmware": "legacy_led_sketch",
+    "output": "legacy_led",
+    "pca9685": {
+     "address_a": 64,
+     "address_b": 65,
+     "carrier_hz": 1000.0,
+     "oscillator_hz": 25000000.0,
+     "i2c_hz": 400000,
+     "failure_policy": "hold"
+    },
+    "serial": {
+     "port": null,
+     "baud": 115200,
+     "write_timeout_s": 0.2
+    }
+   },
+   "pi_zero_2_w_512": {
+    "schema_version": 1,
+    "name": "Raspberry Pi Zero 2 W 512 MiB",
+    "module": "pi_zero_2_w",
+    "ram_mib": 512,
+    "custom": null,
+    "resources": {
+     "app_memory_mib": null,
+     "cpu_quota": null,
+     "cpuset": null,
+     "cv_threads": null,
+     "swap": "disabled"
+    },
+    "compute_mode": "virtual_desktop",
+    "receiver_mode": "virtual",
+    "receiver_firmware": "legacy_led_sketch",
+    "output": "direct_erm",
+    "pca9685": {
+     "address_a": 64,
+     "address_b": 65,
+     "carrier_hz": 1000.0,
+     "oscillator_hz": 25000000.0,
+     "i2c_hz": 400000,
+     "failure_policy": "hold"
+    },
+    "serial": {
+     "port": null,
+     "baud": 115200,
+     "write_timeout_s": 0.2
+    }
+   },
+   "cm4_1gb": {
+    "schema_version": 1,
+    "name": "Compute Module 4 1 GB",
+    "module": "cm4",
+    "ram_mib": 1024,
+    "custom": null,
+    "resources": {
+     "app_memory_mib": null,
+     "cpu_quota": null,
+     "cpuset": null,
+     "cv_threads": null,
+     "swap": "disabled"
+    },
+    "compute_mode": "virtual_desktop",
+    "receiver_mode": "virtual",
+    "receiver_firmware": "legacy_led_sketch",
+    "output": "direct_erm",
+    "pca9685": {
+     "address_a": 64,
+     "address_b": 65,
+     "carrier_hz": 1000.0,
+     "oscillator_hz": 25000000.0,
+     "i2c_hz": 400000,
+     "failure_policy": "hold"
+    },
+    "serial": {
+     "port": null,
+     "baud": 115200,
+     "write_timeout_s": 0.2
+    }
+   },
+   "cm4_2gb": {
+    "schema_version": 1,
+    "name": "Compute Module 4 2 GB",
+    "module": "cm4",
+    "ram_mib": 2048,
+    "custom": null,
+    "resources": {
+     "app_memory_mib": null,
+     "cpu_quota": null,
+     "cpuset": null,
+     "cv_threads": null,
+     "swap": "disabled"
+    },
+    "compute_mode": "virtual_desktop",
+    "receiver_mode": "virtual",
+    "receiver_firmware": "legacy_led_sketch",
+    "output": "direct_erm",
+    "pca9685": {
+     "address_a": 64,
+     "address_b": 65,
+     "carrier_hz": 1000.0,
+     "oscillator_hz": 25000000.0,
+     "i2c_hz": 400000,
+     "failure_policy": "hold"
+    },
+    "serial": {
+     "port": null,
+     "baud": 115200,
+     "write_timeout_s": 0.2
+    }
+   },
+   "cm5_2gb": {
+    "schema_version": 1,
+    "name": "Compute Module 5 2 GB",
+    "module": "cm5",
+    "ram_mib": 2048,
+    "custom": null,
+    "resources": {
+     "app_memory_mib": null,
+     "cpu_quota": null,
+     "cpuset": null,
+     "cv_threads": null,
+     "swap": "disabled"
+    },
+    "compute_mode": "virtual_desktop",
+    "receiver_mode": "virtual",
+    "receiver_firmware": "legacy_led_sketch",
+    "output": "direct_erm",
+    "pca9685": {
+     "address_a": 64,
+     "address_b": 65,
+     "carrier_hz": 1000.0,
+     "oscillator_hz": 25000000.0,
+     "i2c_hz": 400000,
+     "failure_policy": "hold"
+    },
+    "serial": {
+     "port": null,
+     "baud": 115200,
+     "write_timeout_s": 0.2
+    }
+   },
+   "custom_example": {
+    "schema_version": 1,
+    "name": "Custom example (2 cores, 1 GB)",
+    "module": "custom",
+    "ram_mib": 1024,
+    "custom": {
+     "name": "Custom ARM board",
+     "cores": 2,
+     "architecture": "aarch64",
+     "isa": "user-defined",
+     "notes": ""
+    },
+    "resources": {
+     "app_memory_mib": null,
+     "cpu_quota": null,
+     "cpuset": null,
+     "cv_threads": null,
+     "swap": "disabled"
+    },
+    "compute_mode": "virtual_desktop",
+    "receiver_mode": "virtual",
+    "receiver_firmware": "legacy_led_sketch",
+    "output": "direct_erm",
+    "pca9685": {
+     "address_a": 64,
+     "address_b": 65,
+     "carrier_hz": 1000.0,
+     "oscillator_hz": 25000000.0,
+     "i2c_hz": 400000,
+     "failure_policy": "hold"
+    },
+    "serial": {
+     "port": null,
+     "baud": 115200,
+     "write_timeout_s": 0.2
+    }
+   }
+  },
+  "verified_utc": "2026-12-05"
+ },
+ "status": {
+  "active": {
+   "schema_version": 1,
+   "name": "Desktop default",
+   "module": "cm4",
+   "ram_mib": 1024,
+   "custom": null,
+   "resources": {
+    "app_memory_mib": null,
+    "cpu_quota": null,
+    "cpuset": null,
+    "cv_threads": null,
+    "swap": "disabled"
+   },
+   "compute_mode": "virtual_desktop",
+   "receiver_mode": "virtual",
+   "receiver_firmware": "legacy_led_sketch",
+   "output": "direct_erm",
+   "pca9685": {
+    "address_a": 64,
+    "address_b": 65,
+    "carrier_hz": 1000.0,
+    "oscillator_hz": 25000000.0,
+    "i2c_hz": 400000,
+    "failure_policy": "hold"
+   },
+   "serial": {
+    "port": null,
+    "baud": 115200,
+    "write_timeout_s": 0.2
+   }
+  },
+  "describe": {
+   "config_id": "feb4108f9e461e56",
+   "nominal": {
+    "module": "cm4",
+    "name": "Compute Module 4",
+    "soc": "BCM2711",
+    "cpu": "Cortex-A72",
+    "cores": 4,
+    "clock_ghz": 1.5,
+    "isa": "ARMv8-A (64-bit)",
+    "architecture": null,
+    "ram_mib": 1024,
+    "ram_options_mib": [
+     1024,
+     2048,
+     4096,
+     8192
+    ],
+    "source": "https://www.raspberrypi.com/documentation/computers/compute-module.html",
+    "notes": []
+   },
+   "requested": {
+    "app_memory_mib": 768,
+    "app_memory_basis": "default 75 % of nominal RAM (illustrative allowance)",
+    "reserved_mib": 256,
+    "cpu_quota": 4.0,
+    "cpuset": null,
+    "cv_threads": null,
+    "cv_threads_mode": "automatic",
+    "swap": "disabled"
+   },
+   "tactile_profile": "experimental24",
+   "enforcement": "Describes the intended target only: no CPU or memory limit is applied to this process. OpenCV threads are applied (process-global, at an idle boundary).",
+   "pca9685": null,
+   "receiver_firmware": null
+  },
+  "activated_utc": null,
+  "applied": {
+   "cv_threads_requested": null,
+   "cv_threads_applied": 24,
+   "applied_utc": null,
+   "basis": "process default (no configuration activated yet)",
+   "auto_default": 24
+  },
+  "busy": null,
+  "enforcement": "Describes the intended target only: no CPU or memory limit is applied to this process. OpenCV threads are applied (process-global, at an idle boundary).",
+  "capabilities": {
+   "combinations": [
+    {
+     "id": "A",
+     "compute": "virtual_desktop",
+     "receiver": "virtual",
+     "status": "available",
+     "path": "in-app integrated runtime (virtual UART + receiver)",
+     "notes": [],
+     "selected": true
+    },
+    {
+     "id": "B",
+     "compute": "docker",
+     "receiver": "virtual",
+     "status": "available",
+     "path": "host-side launcher (scripts/medt_container.py --hardware-config); virtual receiver inside the container (Mode A) or offline packet verification (Mode B)",
+     "notes": [],
+     "selected": false
+    },
+    {
+     "id": "C",
+     "compute": "virtual_desktop",
+     "receiver": "physical_esp32",
+     "status": "requires_configuration",
+     "path": "in-app: comms packets mirrored to the serial transport when ARMED (virtual receiver = modeled output); or the headless runner (hardware.deploy --target serial:PORT)",
+     "notes": [
+      "select a serial port"
+     ],
+     "selected": false
+    },
+    {
+     "id": "D",
+     "compute": "docker",
+     "receiver": "physical_esp32",
+     "status": "unverified_on_physical_hardware",
+     "path": "container runs hardware.deploy --target tcp-listen; host runs hardware.bridge serial --connect (Docker Desktop cannot pass USB serial through)",
+     "notes": [
+      "select a serial port"
+     ],
+     "selected": false
+    },
+    {
+     "id": "E",
+     "compute": "physical_pi",
+     "receiver": "virtual",
+     "status": "requires_hardware",
+     "path": "Pi: hardware.deploy --target tcp:DESKTOP:PORT; desktop: hardware.bridge receiver --listen (or capture file + --replay, labelled replay)",
+     "notes": [
+      "unverified on physical hardware"
+     ],
+     "selected": false
+    },
+    {
+     "id": "F",
+     "compute": "physical_pi",
+     "receiver": "physical_esp32",
+     "status": "requires_hardware",
+     "path": "Pi: hardware.deploy --target serial:/dev/ttyUSB0 --arm",
+     "notes": [
+      "unverified on physical hardware"
+     ],
+     "selected": false
+    }
+   ],
+   "docker_cli": true,
+   "raspberry_pi": null,
+   "serial_ports": [],
+   "native_receiver": {
+    "available": true,
+    "reason": null,
+    "label": "Production ESP32 LED firmware (unchanged sketch, native build, mock HAL) \u2014 16 patches only"
+   }
+  },
+  "transport": {
+   "status": null,
+   "error": null,
+   "arm": null,
+   "warnings": [
+    "A successful serial write is not evidence that the ESP32 decoded or applied a packet.",
+    "Disconnecting does not stop a receiver that keeps its last command; legacy state 0 is not off and V1 has no all-off packet."
+   ]
+  },
+  "saved": [],
+  "launcher": {
+   "config_file": "hardware.json",
+   "docker_embedded": "python scripts/medt_container.py embedded --hardware-config hardware.json --mode throughput",
+   "docker_simulator": "python scripts/medt_container.py simulator --hardware-config hardware.json",
+   "docker_deploy": "python scripts/medt_container.py deploy --hardware-config hardware.json --port 9750 --duration-s 60",
+   "host_bridge": "python -m medt_sim.hardware.bridge serial --connect 127.0.0.1:9750 --serial COMx --profile experimental24 --arm",
+   "pi_deploy": "python -m medt_sim.hardware.deploy --hardware-config hardware.json --target serial:/dev/ttyUSB0 --duration-s 60 --arm",
+   "pi_preflight": "python -m medt_sim.hardware.preflight --config hardware.json --smoke",
+   "note": "Commands for the HOST shell or the Pi; the web application never runs them."
+  }
+ },
+ "validation_cm4_pca": {
+  "valid": true,
+  "config": {
+   "schema_version": 1,
+   "name": "Compute Module 4 1 GB",
+   "module": "cm4",
+   "ram_mib": 1024,
+   "custom": null,
+   "resources": {
+    "app_memory_mib": null,
+    "cpu_quota": null,
+    "cpuset": null,
+    "cv_threads": null,
+    "swap": "disabled"
+   },
+   "compute_mode": "virtual_desktop",
+   "receiver_mode": "virtual",
+   "receiver_firmware": "legacy_led_sketch",
+   "output": "dual_pca9685",
+   "pca9685": {
+    "address_a": 64,
+    "address_b": 65,
+    "carrier_hz": 1000.0,
+    "oscillator_hz": 25000000.0,
+    "i2c_hz": 400000,
+    "failure_policy": "hold"
+   },
+   "serial": {
+    "port": null,
+    "baud": 115200,
+    "write_timeout_s": 0.2
+   }
+  },
+  "describe": {
+   "config_id": "dd0f245d1b5645e7",
+   "nominal": {
+    "module": "cm4",
+    "name": "Compute Module 4",
+    "soc": "BCM2711",
+    "cpu": "Cortex-A72",
+    "cores": 4,
+    "clock_ghz": 1.5,
+    "isa": "ARMv8-A (64-bit)",
+    "architecture": null,
+    "ram_mib": 1024,
+    "ram_options_mib": [
+     1024,
+     2048,
+     4096,
+     8192
+    ],
+    "source": "https://www.raspberrypi.com/documentation/computers/compute-module.html",
+    "notes": []
+   },
+   "requested": {
+    "app_memory_mib": 768,
+    "app_memory_basis": "default 75 % of nominal RAM (illustrative allowance)",
+    "reserved_mib": 256,
+    "cpu_quota": 4.0,
+    "cpuset": null,
+    "cv_threads": null,
+    "cv_threads_mode": "automatic",
+    "swap": "disabled"
+   },
+   "tactile_profile": "experimental24",
+   "enforcement": "Describes the intended target only: no CPU or memory limit is applied to this process. OpenCV threads are applied (process-global, at an idle boundary).",
+   "pca9685": {
+    "prescale": 5,
+    "requested_carrier_hz": 1000.0,
+    "effective_carrier_hz": 1017.253
+   },
+   "receiver_firmware": null
+  },
+  "capabilities": {
+   "combinations": [
+    {
+     "id": "A",
+     "compute": "virtual_desktop",
+     "receiver": "virtual",
+     "status": "available",
+     "path": "in-app integrated runtime (virtual UART + receiver)",
+     "notes": [],
+     "selected": true
+    },
+    {
+     "id": "B",
+     "compute": "docker",
+     "receiver": "virtual",
+     "status": "available",
+     "path": "host-side launcher (scripts/medt_container.py --hardware-config); virtual receiver inside the container (Mode A) or offline packet verification (Mode B)",
+     "notes": [],
+     "selected": false
+    },
+    {
+     "id": "C",
+     "compute": "virtual_desktop",
+     "receiver": "physical_esp32",
+     "status": "requires_configuration",
+     "path": "in-app: comms packets mirrored to the serial transport when ARMED (virtual receiver = modeled output); or the headless runner (hardware.deploy --target serial:PORT)",
+     "notes": [
+      "select a serial port"
+     ],
+     "selected": false
+    },
+    {
+     "id": "D",
+     "compute": "docker",
+     "receiver": "physical_esp32",
+     "status": "unverified_on_physical_hardware",
+     "path": "container runs hardware.deploy --target tcp-listen; host runs hardware.bridge serial --connect (Docker Desktop cannot pass USB serial through)",
+     "notes": [
+      "select a serial port"
+     ],
+     "selected": false
+    },
+    {
+     "id": "E",
+     "compute": "physical_pi",
+     "receiver": "virtual",
+     "status": "requires_hardware",
+     "path": "Pi: hardware.deploy --target tcp:DESKTOP:PORT; desktop: hardware.bridge receiver --listen (or capture file + --replay, labelled replay)",
+     "notes": [
+      "unverified on physical hardware"
+     ],
+     "selected": false
+    },
+    {
+     "id": "F",
+     "compute": "physical_pi",
+     "receiver": "physical_esp32",
+     "status": "requires_hardware",
+     "path": "Pi: hardware.deploy --target serial:/dev/ttyUSB0 --arm",
+     "notes": [
+      "unverified on physical hardware"
+     ],
+     "selected": false
+    }
+   ],
+   "docker_cli": true,
+   "raspberry_pi": null,
+   "serial_ports": [],
+   "native_receiver": {
+    "available": true,
+    "reason": null,
+    "label": "Production ESP32 LED firmware (unchanged sketch, native build, mock HAL) \u2014 16 patches only"
+   }
+  },
+  "launcher": {
+   "config_file": "hardware.json",
+   "docker_embedded": "python scripts/medt_container.py embedded --hardware-config hardware.json --mode throughput",
+   "docker_simulator": "python scripts/medt_container.py simulator --hardware-config hardware.json",
+   "docker_deploy": "python scripts/medt_container.py deploy --hardware-config hardware.json --port 9750 --duration-s 60",
+   "host_bridge": "python -m medt_sim.hardware.bridge serial --connect 127.0.0.1:9750 --serial COMx --profile experimental24 --arm",
+   "pi_deploy": "python -m medt_sim.hardware.deploy --hardware-config hardware.json --target serial:/dev/ttyUSB0 --duration-s 60 --arm",
+   "pi_preflight": "python -m medt_sim.hardware.preflight --config hardware.json --smoke",
+   "note": "Commands for the HOST shell or the Pi; the web application never runs them."
+  },
+  "enforcement": "Describes the intended target only: no CPU or memory limit is applied to this process. OpenCV threads are applied (process-global, at an idle boundary)."
+ },
+ "validation_physical": {
+  "valid": true,
+  "config": {
+   "schema_version": 1,
+   "name": "Desktop default",
+   "module": "cm4",
+   "ram_mib": 1024,
+   "custom": null,
+   "resources": {
+    "app_memory_mib": null,
+    "cpu_quota": null,
+    "cpuset": null,
+    "cv_threads": null,
+    "swap": "disabled"
+   },
+   "compute_mode": "virtual_desktop",
+   "receiver_mode": "physical_esp32",
+   "receiver_firmware": "legacy_led_sketch",
+   "output": "legacy_led",
+   "pca9685": {
+    "address_a": 64,
+    "address_b": 65,
+    "carrier_hz": 1000.0,
+    "oscillator_hz": 25000000.0,
+    "i2c_hz": 400000,
+    "failure_policy": "hold"
+   },
+   "serial": {
+    "port": "COM250",
+    "baud": 115200,
+    "write_timeout_s": 0.2
+   }
+  },
+  "describe": {
+   "config_id": "8b322e72fcb4a1ae",
+   "nominal": {
+    "module": "cm4",
+    "name": "Compute Module 4",
+    "soc": "BCM2711",
+    "cpu": "Cortex-A72",
+    "cores": 4,
+    "clock_ghz": 1.5,
+    "isa": "ARMv8-A (64-bit)",
+    "architecture": null,
+    "ram_mib": 1024,
+    "ram_options_mib": [
+     1024,
+     2048,
+     4096,
+     8192
+    ],
+    "source": "https://www.raspberrypi.com/documentation/computers/compute-module.html",
+    "notes": []
+   },
+   "requested": {
+    "app_memory_mib": 768,
+    "app_memory_basis": "default 75 % of nominal RAM (illustrative allowance)",
+    "reserved_mib": 256,
+    "cpu_quota": 4.0,
+    "cpuset": null,
+    "cv_threads": null,
+    "cv_threads_mode": "automatic",
+    "swap": "disabled"
+   },
+   "tactile_profile": "legacy16",
+   "enforcement": "Describes the intended target only: no CPU or memory limit is applied to this process. OpenCV threads are applied (process-global, at an idle boundary).",
+   "pca9685": null,
+   "receiver_firmware": {
+    "label": "Official legacy LED sketch (pinned reference, 16 patches, 4x4)",
+    "patches": 16,
+    "outputs": [
+     "legacy_led"
+    ],
+    "in_repository": true,
+    "note": "Classic-ESP32 pin assignment (GPIO 23/19/18/5 rows; PCA9685 0x40 ch 8-11). GPIO23 does not exist on ESP32-S3: the pin map is NOT valid for an S3 board as written."
+   }
+  },
+  "capabilities": {
+   "combinations": [
+    {
+     "id": "A",
+     "compute": "virtual_desktop",
+     "receiver": "virtual",
+     "status": "available",
+     "path": "in-app integrated runtime (virtual UART + receiver)",
+     "notes": [],
+     "selected": false
+    },
+    {
+     "id": "B",
+     "compute": "docker",
+     "receiver": "virtual",
+     "status": "available",
+     "path": "host-side launcher (scripts/medt_container.py --hardware-config); virtual receiver inside the container (Mode A) or offline packet verification (Mode B)",
+     "notes": [],
+     "selected": false
+    },
+    {
+     "id": "C",
+     "compute": "virtual_desktop",
+     "receiver": "physical_esp32",
+     "status": "requires_hardware",
+     "path": "in-app: comms packets mirrored to the serial transport when ARMED (virtual receiver = modeled output); or the headless runner (hardware.deploy --target serial:PORT)",
+     "notes": [
+      "COM250 is not present on this host"
+     ],
+     "selected": true
+    },
+    {
+     "id": "D",
+     "compute": "docker",
+     "receiver": "physical_esp32",
+     "status": "unverified_on_physical_hardware",
+     "path": "container runs hardware.deploy --target tcp-listen; host runs hardware.bridge serial --connect (Docker Desktop cannot pass USB serial through)",
+     "notes": [
+      "COM250 is not present on this host"
+     ],
+     "selected": false
+    },
+    {
+     "id": "E",
+     "compute": "physical_pi",
+     "receiver": "virtual",
+     "status": "requires_hardware",
+     "path": "Pi: hardware.deploy --target tcp:DESKTOP:PORT; desktop: hardware.bridge receiver --listen (or capture file + --replay, labelled replay)",
+     "notes": [
+      "unverified on physical hardware"
+     ],
+     "selected": false
+    },
+    {
+     "id": "F",
+     "compute": "physical_pi",
+     "receiver": "physical_esp32",
+     "status": "requires_hardware",
+     "path": "Pi: hardware.deploy --target serial:/dev/ttyUSB0 --arm",
+     "notes": [
+      "unverified on physical hardware"
+     ],
+     "selected": false
+    }
+   ],
+   "docker_cli": true,
+   "raspberry_pi": null,
+   "serial_ports": [],
+   "native_receiver": {
+    "available": true,
+    "reason": null,
+    "label": "Production ESP32 LED firmware (unchanged sketch, native build, mock HAL) \u2014 16 patches only"
+   }
+  },
+  "launcher": {
+   "config_file": "hardware.json",
+   "docker_embedded": "python scripts/medt_container.py embedded --hardware-config hardware.json --mode throughput",
+   "docker_simulator": "python scripts/medt_container.py simulator --hardware-config hardware.json",
+   "docker_deploy": "python scripts/medt_container.py deploy --hardware-config hardware.json --port 9750 --duration-s 60",
+   "host_bridge": "python -m medt_sim.hardware.bridge serial --connect 127.0.0.1:9750 --serial COM250 --profile legacy16 --arm",
+   "pi_deploy": "python -m medt_sim.hardware.deploy --hardware-config hardware.json --target serial:COM250 --duration-s 60 --arm",
+   "pi_preflight": "python -m medt_sim.hardware.preflight --config hardware.json --smoke",
+   "note": "Commands for the HOST shell or the Pi; the web application never runs them."
+  },
+  "enforcement": "Describes the intended target only: no CPU or memory limit is applied to this process. OpenCV threads are applied (process-global, at an idle boundary)."
+ },
+ "invalid": {
+  "error": "invalid_config",
+  "detail": [
+   {
+    "loc": [],
+    "msg": "Value error, Compute Module 4 is not offered with 1000 MiB; published variants: 1 GB, 2 GB, 4 GB, 8 GB",
+    "type": "value_error"
+   }
+  ]
+ }
+}

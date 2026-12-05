@@ -2,6 +2,7 @@ import type { CommsConfig, EngineStatus, SimulatorConfig } from "../contracts/ge
 import type { PacketRecord } from "../contracts/comms";
 import type { IntegratedMessage, IntegrationConfig } from "../contracts/integrated";
 import type { Comparison, ConstrainedComparison, ConstrainedList, ExperimentSpec, ExperimentsStatus, PerfLive } from "../contracts/perf";
+import type { HardwareConfig, HardwareStatus, PcaSnapshot, Registry, SavedConfig, TransportView, Validation } from "../contracts/hardware";
 
 export interface SourcesInfo {
   synthetic_scenes: string[];
@@ -119,6 +120,20 @@ export const api = {
   compareConstrained: (ids: string[]) =>
     request<ConstrainedComparison>("GET", `/api/constrained/compare?ids=${ids.map(encodeURIComponent).join(",")}`),
   importConstrained: (record: unknown) => request<{ imported: string }>("POST", "/api/constrained/import", record),
+  // Phase 6A hardware configuration
+  hardware: () => request<HardwareStatus>("GET", "/api/hardware"),
+  hardwareRegistry: () => request<Registry>("GET", "/api/hardware/registry"),
+  validateHardware: (cfg: HardwareConfig) => request<Validation>("POST", "/api/hardware/validate", cfg),
+  activateHardware: (cfg: HardwareConfig) => request<HardwareStatus>("PUT", "/api/hardware/active", cfg),
+  savedHardware: () => request<{ saved: SavedConfig[] }>("GET", "/api/hardware/saved"),
+  saveHardware: (cfg: HardwareConfig) => request<{ file: string; config_id: string }>("POST", "/api/hardware/saved", cfg),
+  loadHardware: (file: string) => request<HardwareConfig>("GET", `/api/hardware/saved/${encodeURIComponent(file)}`),
+  deleteHardware: (file: string) => request<{ deleted: boolean }>("DELETE", `/api/hardware/saved/${encodeURIComponent(file)}`),
+  serialPorts: () => request<{ ports: { device: string; description: string; hwid: string }[]; note: string }>("GET", "/api/hardware/serial/ports"),
+  transport: (action: "connect" | "arm" | "disarm" | "disconnect", body: Record<string, unknown> = {}) =>
+    request<TransportView>("POST", `/api/hardware/transport/${action}`, body),
+  pcaControl: (body: { action: "present" | "output_enable" | "fail_next" | "recover"; controller?: number; value?: boolean; count?: number }) =>
+    request<PcaSnapshot>("POST", "/api/hardware/pca9685", body),
 };
 
 export const exportUrls = {
