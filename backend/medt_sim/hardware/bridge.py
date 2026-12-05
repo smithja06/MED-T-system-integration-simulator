@@ -102,12 +102,25 @@ def run_serial(a, stop: threading.Event) -> dict:
         sock.settimeout(0.5)
         print(f"[bridge] peer {rx['peer']} -> {a.serial}", file=sys.stderr, flush=True)
         end = time.monotonic() + a.duration_s if a.duration_s else None
+        retry_until = time.monotonic() + 30.0
+        rx["reconnects"] = 0
         while not stop.is_set() and (end is None or time.monotonic() < end):
             try:
                 data = sock.recv(4096)
             except socket.timeout:
                 continue
             if not data:
+                # A port proxy (Docker Desktop) accepts before the container listens and then closes: when the peer
+                # closes before sending anything, reconnect (bounded) instead of ending the session.
+                if a.connect and rx["bytes_in"] == 0 and time.monotonic() < retry_until:
+                    sock.close()
+                    time.sleep(0.5)
+                    sock, rx["peer"] = _peer(a.connect, None, stop, max(1.0, retry_until - time.monotonic()))
+                    if sock is None:
+                        break
+                    sock.settimeout(0.5)
+                    rx["reconnects"] += 1
+                    continue
                 break
             rx["bytes_in"] += len(data)
             for frame in split.feed(data):

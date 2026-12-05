@@ -648,3 +648,38 @@ def test_experiment_records_and_comparisons_carry_hardware_provenance(app):
     cmp = compare([r1, r2])
     assert any("not enforced" in w for w in cmp["warnings"])
     assert {c["field"] for c in cmp["conditions"]} >= {"hardware", "cv_threads_applied", "execution", "output"}
+
+
+def test_listening_runner_waits_for_its_bridge_and_bridge_survives_an_early_proxy_close(tmp_path):
+    """Docker Desktop's port proxy accepts before the container listens, then closes: the bridge reconnects, and the
+    listening runner waits (bounded) for its peer before the workload starts, so no start-up packet is dropped."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    sport, got, th, srv = _collector()
+    out = tmp_path / "dep.json"
+
+    class A:
+        serial, baud, profile, arm, duration_s = f"socket://127.0.0.1:{sport}", 115200, "legacy16", True, 20
+        connect, listen = f"127.0.0.1:{port}", None
+    proxy = socket.create_server(("127.0.0.1", port))  # plays the proxy: accept once and close at once
+    res = {}
+
+    def bridge_side():
+        res["b"] = bridge.run_serial(A, threading.Event())
+    tb = threading.Thread(target=bridge_side, daemon=True)
+    tb.start()
+    c, _ = proxy.accept()
+    c.close()
+    proxy.close()
+    rc = deploy.main(["--target", f"tcp-listen:127.0.0.1:{port}", "--profile", "legacy16", "--duration-s", "1.5",
+                      "--arm", "--wait-peer-s", "15", "--out", str(out)])
+    tb.join(30)
+    th.join(5)
+    srv.close()
+    r = json.loads(out.read_text())
+    assert rc == 0 and r["peer_wait"]["peer"] and r["transport"]["counts"]["no_peer"] == 0
+    assert res["b"]["rx"]["reconnects"] >= 1
+    fs = [f for f in bytes(got).split(b"\x00") if f]
+    assert len(fs) == r["transport"]["counts"]["written_packets"] > 0
+    assert all(v1.decode_frame(f, expected_patches=16).accepted for f in fs)

@@ -135,6 +135,8 @@ def main(argv=None) -> int:
     ap.add_argument("--arm", action="store_true", help="transmit actuator packets (otherwise connect only)")
     ap.add_argument("--i-have-verified-output-shutdown", dest="shutdown_ok", action="store_true",
                     help="required to arm a motor output profile on a physical receiver")
+    ap.add_argument("--wait-peer-s", type=float, default=30.0,
+                    help="tcp-listen targets: wait up to this long for the peer before the workload starts (0 = no)")
     ap.add_argument("--out", help="write the JSON result here")
     a = ap.parse_args(argv)
     if not 0 < a.duration_s <= 3600 or not 0.5 <= a.send_hz <= 60:
@@ -162,6 +164,16 @@ def main(argv=None) -> int:
         signal.signal(sig, lambda *_: cancel.set())
     _watch_signal_receipt(cancel)
     try:
+        if getattr(tr.sink, "kind", None) == "tcp_listen" and a.wait_peer_s > 0:
+            # a listening runner (e.g. in a container) waits for its bridge before the workload starts, so start-up
+            # packets are not dropped as no_peer; bounded, and cancellable
+            end = time.monotonic() + a.wait_peer_s
+            while tr.sink.peer is None and not cancel.is_set() and time.monotonic() < end:
+                time.sleep(0.05)
+            result["peer_wait"] = {"waited_s": round(a.wait_peer_s - max(0.0, end - time.monotonic()), 2),
+                                   "peer": tr.sink.describe().get("peer")}
+            print(f"[deploy] peer: {result['peer_wait']['peer'] or 'none (packets will count as no_peer)'}",
+                  file=sys.stderr, flush=True)
         if a.arm:
             tr.arm()
         else:
