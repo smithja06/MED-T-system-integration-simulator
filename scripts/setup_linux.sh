@@ -49,5 +49,10 @@ else
   echo "         Debian/Ubuntu: sudo apt install g++   (then: .venv/bin/python scripts/build_native.py)" >&2
 fi
 
-step "check"; "$VPY" scripts/doctor.py || true
-printf '\nSetup complete. Start the simulator with:\n  sh scripts/run_linux.sh\nthen open http://127.0.0.1:8765\n'
+step "check"
+if "$VPY" scripts/doctor.py; then
+  printf '\nSetup complete. Start the simulator with:\n  sh scripts/run_linux.sh\nthen open http://127.0.0.1:8765\n'
+else
+  printf '\nSetup finished with missing items (FAIL above). Fix them, then re-run this script or scripts/doctor.py.\n' >&2
+  exit 1
+fi
