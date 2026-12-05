@@ -408,6 +408,12 @@ class IntegrationCoordinator:
             raise IntegrationBusy(f"another engine operation is in progress ({op}); retry")
         return _Release(self._gate)
 
+    def exclusive(self, op: str):
+        """Phase 6A.1: the operation gate for a multi-step operation owned by another component (hardware
+        activation). Inside it no Start, Stop, standalone operation or experiment admission can interleave; the
+        caller may re-enter ``update_config`` (the gate is re-entrant; lock order gate -> _lifecycle unchanged)."""
+        return self._gated(op)
+
     def standalone(self, fn, *args, owner: Optional[str] = None):
         """Run a STANDALONE state-changing engine operation (API) only if no integrated session owns the engines;
         the check and the operation are one critical section under the operation gate. Phase 5A.1: refused while
@@ -889,7 +895,7 @@ class IntegrationCoordinator:
             if action == "present":
                 hw.set_present(controller, bool(value))
             elif action == "output_enable":
-                hw.set_oe(bool(value), controller)
+                hw.set_oe(bool(value), controller, t)
                 s.pca.refresh_outputs(t)
             elif action == "fail_next":
                 if not 1 <= count <= 100:

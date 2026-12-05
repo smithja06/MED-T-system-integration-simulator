@@ -27,7 +27,7 @@ from typing import Optional
 import cv2
 
 from .profiles import ENFORCEMENT, FIRMWARE, HardwareConfig, presets, registry
-from .transport import PacketTransport, TransportError, list_ports, parse_target
+from .transport import ArmRefused, PacketTransport, TransportError, list_ports, parse_target
 
 _SAFE = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -58,6 +58,7 @@ class HardwareManager:
         self.activated_utc: Optional[str] = None
         self.applied = {"cv_threads_requested": None, "cv_threads_applied": cv2.getNumThreads(),
                         "applied_utc": None, "basis": "process default (no configuration activated yet)"}
+        self._test_hooks: dict = {}
         self.transport: Optional[PacketTransport] = None
         self.transport_error: Optional[str] = None
         self.arm_ack: Optional[dict] = None
@@ -74,26 +75,58 @@ class HardwareManager:
             return f"a comms session is {cs.state}"
         if self.integration.owns_resources():
             return "an integrated session owns the engines"
-        r = self.runner_ref()
-        if r is not None:
-            st = r.status()
-            if st.get("active") or st.get("queue") or st.get("owner"):
-                return "an experiment is queued or running"
+        if self.integration.experiment_owner is not None:
+            # Phase 5A.1 invariant: ownership is acquired before anything is queued and released only together
+            # with the queue becoming idle, so this covers queued and running experiments. Phase 6A.1: the runner's
+            # own status is NOT consulted here (busy_reason runs under the operation gate; the runner takes its lock
+            # before the gate on admission, so reading it here would invert the lock order).
+            return "a Performance Laboratory experiment owns the engines (queued or running)"
         return None
 
+    def _hook(self, name: str) -> None:
+        h = self._test_hooks.get(name)
+        if h:
+            h()
+
     def activate(self, data: dict, source: str = "api") -> dict:
+        """Phase 6A.1: ONE transaction under the coordinator's operation gate (the gate integrated Start/Stop,
+        every standalone engine operation and experiment admission hold). Admission, the integration configuration
+        update, the process-global OpenCV thread setting, verification and publication therefore complete before any
+        competing lifecycle operation can acquire the engines; concurrent activations are serialised. On any failure
+        (including a verification mismatch) the previous integration configuration, thread count and active
+        configuration are restored. Lock order: gate -> manager lock -> coordinator _lifecycle (via update_config)."""
         cfg = HardwareConfig.model_validate(data)
-        with self.lock:
+        with self.integration.exclusive("hardware_activate"), self.lock:
             why = self.busy_reason()
             if why:
                 raise HardwareBusy(f"hardware configuration changes only at an idle boundary: {why}; stop it first")
             if self.transport is not None and self.transport.state != "disconnected":
                 raise HardwareBusy("disconnect the physical transport before changing the hardware configuration")
-            patch = {"profile": cfg.tactile_profile,
-                     "output": "dual_pca9685" if cfg.output == "dual_pca9685" else "direct_erm",
-                     "pca9685": cfg.pca9685.model_dump()}
-            self.integration.update_config(patch)
-            self._apply_threads(cfg)
+            prev_int, prev_threads, prev_applied = self.integration.config, cv2.getNumThreads(), dict(self.applied)
+            want_output = "dual_pca9685" if cfg.output == "dual_pca9685" else "direct_erm"
+            patch = {"profile": cfg.tactile_profile, "output": want_output, "pca9685": cfg.pca9685.model_dump()}
+            want_threads = cfg.resources.cv_threads if cfg.resources.cv_threads is not None else self.auto_threads
+            try:
+                self.integration.update_config(patch)
+                self._hook("after_integration_config")
+                self._apply_threads(cfg)
+                applied = self.integration.config
+                got_threads = cv2.getNumThreads()
+                mismatch = [k for k, ok in (("profile", applied.profile == cfg.tactile_profile),
+                                            ("output", applied.output == want_output),
+                                            ("pca9685", applied.pca9685 == cfg.pca9685),
+                                            ("cv_threads", got_threads == want_threads)) if not ok]
+                if mismatch:
+                    raise HardwareBusy(f"activation not applied as requested ({', '.join(mismatch)}: requested "
+                                       f"threads {want_threads}, actual {got_threads}); previous configuration kept")
+            except Exception:
+                try:
+                    self.integration.update_config({"profile": prev_int.profile, "output": prev_int.output,
+                                                    "pca9685": prev_int.pca9685.model_dump()})
+                finally:
+                    cv2.setNumThreads(prev_threads)
+                    self.applied = prev_applied
+                raise
             self.active, self.activated_utc = cfg, _utc()
             self.applied["basis"] = f"activated via {source}"
             return self.status()
@@ -205,7 +238,8 @@ class HardwareManager:
             if self.transport is not None and self.transport.state != "disconnected":
                 raise HardwareBusy(f"transport already {self.transport.state}")
             tr = PacketTransport(parse_target(f"serial:{cfg.serial.port}", cfg.serial.baud, cfg.serial.write_timeout_s),
-                                 FIRMWARE[cfg.receiver_firmware]["patches"], owner="simulator")
+                                 FIRMWARE[cfg.receiver_firmware]["patches"], owner="simulator",
+                                 output_profile=cfg.output)
             try:
                 tr.connect()
             except TransportError as e:
@@ -221,18 +255,18 @@ class HardwareManager:
         if tr is not None:
             tr.offer(wire)
 
-    def arm(self, output_shutdown_verified: bool = False) -> dict:
+    def arm(self, output_shutdown_verified=None) -> dict:
+        """Arm through the shared admission policy (``transport.arm_admission``): exactly the boolean True is an
+        acknowledgement; the decision uses the transport's resolved output profile and patch count."""
         with self.lock:
             tr = self.transport
             if tr is None or tr.state != "connected":
                 raise HardwareBusy("connect the transport first")
-            motors = self.active.output != "legacy_led"
-            if motors and not output_shutdown_verified:
-                raise HardwareBusy("arming a motor output needs an independently verified shutdown / output-disable "
-                                   "path (output_shutdown_verified=true); prefer LEDs or a disconnected motor supply")
-            tr.arm()
-            self.arm_ack = {"utc": _utc(), "output": self.active.output,
-                            "output_shutdown_verified_by_user": output_shutdown_verified if motors else None}
+            try:
+                rec = tr.arm(output_shutdown_verified)
+            except ArmRefused as e:
+                raise HardwareBusy(str(e)) from e
+            self.arm_ack = {"utc": _utc(), "output": self.active.output, **rec}
             return self.transport_status()
 
     def disarm(self) -> dict:
@@ -277,8 +311,11 @@ class HardwareManager:
                 "pi_preflight": f"python -m medt_sim.hardware.preflight --config {file} --smoke",
                 "note": "Commands for the HOST shell or the Pi; the web application never runs them."}
 
-    def provenance(self) -> dict:
-        cfg = self.active
+    def provenance(self, cfg: Optional[HardwareConfig] = None) -> dict:
+        """``cfg``: a configuration derived for a run when none was activated (see ExperimentRunner.resolve_hardware);
+        default: the active configuration."""
+        derived = cfg is not None
+        cfg = cfg or self.active
         tr = self.transport
         pi = _on_pi()
         in_ct = os.environ.get("MEDT_SIM_CONTAINER") == "1"
@@ -293,7 +330,8 @@ class HardwareManager:
                                    "ordinary virtual desktop execution: nominal hardware and budgets are NOT enforced"),
                 "output_evidence": "modeled (virtual receiver / ERM / PCA9685 models)",
                 "physical_transport": tr.status() if tr is not None and tr.state != "disconnected" else None,
-                "activated_utc": self.activated_utc}
+                "activated_utc": None if derived else self.activated_utc,
+                "selected": (not derived) and self.activated_utc is not None}
 
     def status(self) -> dict:
         return {"active": self.active.model_dump(mode="json"), "describe": self.active.describe(),
