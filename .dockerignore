@@ -17,6 +17,7 @@
 !frontend/tsconfig.json
 !frontend/vite.config.ts
 !frontend/src/**
+!examples/hardware/*.json
 # never: caches, local builds, private media, results, credentials
 **/__pycache__
 **/*.pyc

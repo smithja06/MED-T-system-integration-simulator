@@ -7,3 +7,6 @@ Dockerfile text eol=lf
 compose.yaml text eol=lf
 constraints.txt text eol=lf
 requirements*.txt text eol=lf
+
+# Shell scripts run on Linux / the Raspberry Pi: always LF (Phase 7)
+*.sh text eol=lf

@@ -60,6 +60,8 @@ RUN pip install --no-cache-dir -r requirements-dev.txt -c constraints.txt
 COPY backend/tests /app/backend/tests
 COPY frontend/src/contracts /app/frontend/src/contracts
 COPY scripts /app/scripts
+COPY examples/hardware /app/examples/hardware
+COPY frontend/package.json /app/frontend/package.json
 RUN chown -R medt:medt /app/backend/tests
 USER medt
 CMD ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider", "backend/tests"]

@@ -39,7 +39,8 @@ if (-not (Test-Path -LiteralPath ".venv")) {
 $py = Join-Path $root ".venv\Scripts\python.exe"
 Invoke-Checked "upgrade pip" $py @("-m", "pip", "install", "--upgrade", "pip", "--quiet")
 $req = if ($Dev) { "requirements-dev.txt" } else { "requirements.txt" }
-Invoke-Checked "install $req" $py @("-m", "pip", "install", "-r", $req, "--quiet")
+# constraints.txt pins the transitive set validated on this host (the container build uses the same file)
+Invoke-Checked "install $req (with constraints.txt)" $py @("-m", "pip", "install", "-r", $req, "-c", "constraints.txt", "--quiet")
 
 # --- Node -------------------------------------------------------------------------------
 if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
@@ -60,7 +61,7 @@ try {
 # --- Native firmware host (Phase 3, optional) ---------------------------------------------
 $cxx = if ($env:MEDT_SIM_CXX) { $env:MEDT_SIM_CXX } else { "g++" }
 if (Get-Command $cxx -ErrorAction SilentlyContinue) {
-    Invoke-Checked "build native firmware host ($cxx)" $py @("scriptsuild_native.py")
+    Invoke-Checked "build native firmware host ($cxx)" $py @((Join-Path $root "scripts\build_native.py"))
 } else {
     Write-Warning "No C++ compiler ($cxx) found: the native legacy firmware receiver will be reported unavailable. See docs/native-firmware-host.md."
 }
