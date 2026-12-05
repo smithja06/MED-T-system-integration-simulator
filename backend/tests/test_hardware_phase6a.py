@@ -170,8 +170,9 @@ def test_all_24_channels_map_to_two_controllers_and_spares_stay_off():
     with pytest.raises(ValueError):
         X.patch_location(24)
     duties = {p: (p + 1) / 25 for p in range(24)}
-    _, out = hw.set_duties(t, duties)
+    t_end, out = hw.set_duties(t, duties)
     assert len(out) == 24 and all(ok for _, _, ok in out)
+    hw.advance(t_end)  # Phase 6A.1: writes take effect at their STOP times
     for p, d in duties.items():
         v = hw.channel_view(p)
         assert v["address"] == ("0x40" if p < 16 else "0x41") and v["channel"] == p % 16
@@ -185,17 +186,18 @@ def test_unavailable_controller_and_injected_failures_never_report_output(missin
     s = H.Pca9685Settings()
     present = (missing != 0, missing != 1)
     hw = X.DualPca9685(s, present)
-    hw.init(0)
+    hw.advance(hw.init(0))
     assert hw.status[missing] == "init_failed" and hw.status[1 - missing] == "ready"
-    _, out = hw.set_duties(10_000, {0: 0.5, 20: 0.5})
+    t1, out = hw.set_duties(10_000, {0: 0.5, 20: 0.5})
+    hw.advance(t1)
     ok = {p: k for p, _, k in out}
     bad, good = (0, 20) if missing == 0 else (20, 0)
     assert ok[bad] is False and ok[good] is True and hw.applied_ok[bad] is False
     assert hw.effective(bad) == 0.0 and hw.channel_view(bad)["requested_duty"] == 0.5  # requested, NOT applied
     hw.set_present(missing, True)
-    hw.recover(20_000)
+    hw.advance(hw.recover(20_000))
     assert hw.status == ["ready", "ready"]
-    hw.set_duties(30_000, {0: 0.5, 20: 0.5})
+    hw.advance(hw.set_duties(30_000, {0: 0.5, 20: 0.5})[0])
     assert hw.effective(0) == hw.effective(20) == 0.5
 
 
@@ -203,9 +205,10 @@ def test_failure_holds_previous_output_unless_the_explicit_policy_disables_it():
     for policy, expect in (("hold", 0.5), ("disable_outputs", 0.0)):
         hw = X.DualPca9685(H.Pca9685Settings(failure_policy=policy))
         t = hw.init(0)
-        hw.set_duties(t, {1: 0.5})
+        hw.advance(hw.set_duties(t, {1: 0.5})[0])
         hw.bus.fail_transactions.add(hw.bus.seq + 1)
-        _, out = hw.set_duties(t + 1000, {1: 0.9})
+        t2, out = hw.set_duties(t + 1000, {1: 0.9})
+        hw.advance(t2)
         assert out[0][2] is False and hw.failed_writes == 1 and hw.status[0] == "write_failed"
         assert hw.effective(1) == expect  # hold = what the chip does; disable = explicit controller policy (OE)
         assert hw.chips[0].oe_high is (policy == "disable_outputs")
@@ -606,8 +609,15 @@ def test_api_capability_matrix_is_honest_without_hardware(app):
     assert combos["C"]["status"] == "requires_hardware"
 
 
-def test_api_physical_transport_lifecycle_over_a_loopback_endpoint(app):
+def test_api_physical_transport_lifecycle_over_a_loopback_endpoint(app, monkeypatch):
     client, a = app
+    from medt_sim.hardware import manager as Mg
+
+    def physical_loop(target, baud=115200, wt=0.2):  # a loop:// endpoint CLASSIFIED physical (policy stand-in)
+        sink = T.SerialSink("loop://", baud, wt)
+        sink.physical = True
+        return sink
+    monkeypatch.setattr(Mg, "parse_target", physical_loop)
     cfg = H.HardwareConfig(receiver_mode="physical_esp32", receiver_firmware="user_test_firmware_24",
                            output="direct_erm", serial={"port": "loop://"}).model_dump(mode="json")
     assert client.put("/api/hardware/active", json=cfg, headers=HDR).status_code == 200
@@ -622,7 +632,7 @@ def test_api_physical_transport_lifecycle_over_a_loopback_endpoint(app):
     assert client.post("/api/comms/start", headers=HDR).status_code == 200
     client.post("/api/comms/send", headers=HDR)  # not armed: refused at the transport, virtual path unaffected
     r = client.post("/api/hardware/transport/arm", headers=HDR, json={"output_shutdown_verified": True})
-    assert r.status_code == 200 and r.json()["arm"]["output_shutdown_verified_by_user"] is True
+    assert r.status_code == 200 and r.json()["arm"]["output_shutdown_acknowledged_by_user"] is True
     rec = client.post("/api/comms/send", headers=HDR).json()
     tr = a.state.hardware.transport
     tr.flush(2)
