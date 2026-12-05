@@ -38,7 +38,7 @@ jobs:
           node --version
           g++ --version | head -1
 
-      - name: Setup (documented path: scripts/setup_linux.sh --dev)
+      - name: "Setup (documented path: scripts/setup_linux.sh --dev)"
         run: PYTHON=python3 sh scripts/setup_linux.sh --dev
 
       - name: Installation check
