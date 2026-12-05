@@ -47,10 +47,24 @@ jobs:
       - name: Smoke test (server, UI, integrated session, headless tools)
         run: .venv/bin/python scripts/smoke_test.py
 
+      - name: OpenCV threading probe
+        run: |
+          .venv/bin/python - <<'EOF'
+          import cv2
+          info = cv2.getBuildInformation()
+          print([l.strip() for l in info.splitlines() if "Parallel framework" in l])
+          print("default threads:", cv2.getNumThreads())
+          for n in (1, 2, 0, -1, 4):
+              cv2.setNumThreads(n)
+              print(f"setNumThreads({n}) -> getNumThreads() = {cv2.getNumThreads()}")
+          EOF
+
       - name: Backend tests
+        if: ${{ !cancelled() }}
         run: PYTHONPATH=backend .venv/bin/python -m pytest -q -p no:cacheprovider -rs
 
       - name: Frontend typecheck, unit tests, build
+        if: ${{ !cancelled() }}
         working-directory: frontend
         run: |
           npm run typecheck
@@ -58,5 +72,6 @@ jobs:
           npm run build
 
       - name: Browser tests (Playwright Chromium)
+        if: ${{ !cancelled() }}
         working-directory: frontend
         run: npx playwright test --reporter=line

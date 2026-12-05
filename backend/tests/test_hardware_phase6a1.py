@@ -933,7 +933,7 @@ def test_symlinked_and_special_capture_targets_never_reach_a_device(tmp_path, mo
     (tmp_path / "sub").mkdir()
     os.mkfifo("fifo")
     srv = socket.socket(socket.AF_UNIX)
-    srv.bind(str(tmp_path / "sock"))
+    srv.bind("sock")  # relative to tmp_path (the cwd): macOS temp paths exceed the AF_UNIX path limit
     try:
         for target in (dev, f"{dev}/", "relative", "relative/", "relative/.", "sub/../relative/", ".//relative//",
                        str(tmp_path / "absl"), f"{tmp_path / 'absl'}/", "dangle", "fifo", "sock", "/dev/null"):
