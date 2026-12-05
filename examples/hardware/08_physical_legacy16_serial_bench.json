@@ -1,0 +1,31 @@
+{
+ "schema_version": 1,
+ "name": "Bench - desktop to physical ESP32 legacy16 LED (SET serial.port)",
+ "module": "cm4",
+ "ram_mib": 1024,
+ "custom": null,
+ "resources": {
+  "app_memory_mib": null,
+  "cpu_quota": null,
+  "cpuset": null,
+  "cv_threads": null,
+  "swap": "disabled"
+ },
+ "compute_mode": "virtual_desktop",
+ "receiver_mode": "physical_esp32",
+ "receiver_firmware": "legacy_led_sketch",
+ "output": "legacy_led",
+ "pca9685": {
+  "address_a": 64,
+  "address_b": 65,
+  "carrier_hz": 1000.0,
+  "oscillator_hz": 25000000.0,
+  "i2c_hz": 400000,
+  "failure_policy": "hold"
+ },
+ "serial": {
+  "port": null,
+  "baud": 115200,
+  "write_timeout_s": 0.2
+ }
+}

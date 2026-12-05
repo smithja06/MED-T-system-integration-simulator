@@ -1,0 +1,31 @@
+{
+ "schema_version": 1,
+ "name": "Headless Pi - compute-only legacy16 (deploy --target none)",
+ "module": "pi_zero_2_w",
+ "ram_mib": 512,
+ "custom": null,
+ "resources": {
+  "app_memory_mib": null,
+  "cpu_quota": null,
+  "cpuset": null,
+  "cv_threads": null,
+  "swap": "disabled"
+ },
+ "compute_mode": "physical_pi",
+ "receiver_mode": "virtual",
+ "receiver_firmware": "legacy_led_sketch",
+ "output": "legacy_led",
+ "pca9685": {
+  "address_a": 64,
+  "address_b": 65,
+  "carrier_hz": 1000.0,
+  "oscillator_hz": 25000000.0,
+  "i2c_hz": 400000,
+  "failure_policy": "hold"
+ },
+ "serial": {
+  "port": null,
+  "baud": 115200,
+  "write_timeout_s": 0.2
+ }
+}

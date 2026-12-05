@@ -1,0 +1,31 @@
+{
+ "schema_version": 1,
+ "name": "Pi Zero-inspired budget - 1 CPU, 384 MiB, 1 thread",
+ "module": "pi_zero",
+ "ram_mib": 512,
+ "custom": null,
+ "resources": {
+  "app_memory_mib": 384,
+  "cpu_quota": 1.0,
+  "cpuset": null,
+  "cv_threads": 1,
+  "swap": "disabled"
+ },
+ "compute_mode": "docker",
+ "receiver_mode": "virtual",
+ "receiver_firmware": "legacy_led_sketch",
+ "output": "legacy_led",
+ "pca9685": {
+  "address_a": 64,
+  "address_b": 65,
+  "carrier_hz": 1000.0,
+  "oscillator_hz": 25000000.0,
+  "i2c_hz": 400000,
+  "failure_policy": "hold"
+ },
+ "serial": {
+  "port": null,
+  "baud": 115200,
+  "write_timeout_s": 0.2
+ }
+}
