@@ -5,7 +5,7 @@
 | Version | **0.10.0rc1** (Python / PEP 440); **0.10.0-rc.1** (frontend package, semver) |
 | Status | software release **candidate** (GitHub pre-release `v0.10.0rc1`) |
 | Nature | engineering development and testing platform. **Not a clinical or medical device. Not validated on physical hardware.** |
-| Previous | [0.9.0rc1](release-0.9.0rc1.md) |
+| Previous | [0.9.0rc1](release-0.9.0rc1.md) · Next: [0.10.0rc2](release-0.10.0rc2.md) |
 | Date | 2026-12-06 |
 
 Everything in 0.9.0rc1 still applies (supported environments, dependencies, native build, platform limitations).
@@ -50,8 +50,6 @@ This file lists what changed. Details: [phase-08-handoff.md](phase-08-handoff.md
   board and asks you to restart the server to see the limits.
 - "view frames" opens the frame viewer directly under *Start a run*, above the list of previous runs, and the list's
   Compare / Export / Import bar no longer floats over the viewer.
-- Delete previous runs (confirmed in place; removes the run's record and frames). A footer with Compare, Export CSV
-  and Delete appears at the bottom of the screen when the list's toolbar has scrolled away.
 - Saved frames are kept across server restarts and sessions (each run's `frames.jsonl.gz` stays in its folder under
   `results/constrained/`); a run is offered "view frames" only while that file exists.
 

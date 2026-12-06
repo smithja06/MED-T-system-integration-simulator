@@ -1,6 +1,6 @@
 # ESP32 guide (legacy16 serial bench)
 
-Release 0.10.0rc1. **Nothing here has been run against a physical ESP32 by this project.** The transport is tested with
+Release 0.10.0rc2. **Nothing here has been run against a physical ESP32 by this project.** The transport is tested with
 pyserial `loop://`, `socket://`, capture files and a Linux pseudo-terminal. Safety rules:
 [physical-deployment.md §8](physical-deployment.md#8-safety-read-before-anything-moves). Bench order:
 [bench-checklist.md](bench-checklist.md).

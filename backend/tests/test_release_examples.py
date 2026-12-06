@@ -40,9 +40,9 @@ EXPECTED = {  # file stem -> (output, tactile profile, compute mode, receiver mo
 
 
 def test_version_is_the_release_candidate():
-    assert __version__ == "0.10.0rc1"
+    assert __version__ == "0.10.0rc2"
     pkg = json.loads((ROOT / "frontend" / "package.json").read_text(encoding="utf-8"))
-    assert pkg["version"] == "0.10.0-rc.1"  # the same version in npm (semver) notation
+    assert pkg["version"] == "0.10.0-rc.2"  # the same version in npm (semver) notation
 
 
 def test_every_example_is_listed_and_valid():

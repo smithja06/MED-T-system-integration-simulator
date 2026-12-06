@@ -1,6 +1,6 @@
 # Developer guide
 
-Release 0.10.0rc1. Rules for contributors (human or agent) are in [AGENTS.md](../AGENTS.md); read it first.
+Release 0.10.0rc2. Rules for contributors (human or agent) are in [AGENTS.md](../AGENTS.md); read it first.
 
 ## Layout
 

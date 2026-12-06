@@ -1,6 +1,6 @@
 # Handoff: constrained runs from the dashboard, with frame-by-frame review (ADR-0017)
 
-Follows `phase-07-release-handoff.md` (0.9.0rc1). Released as **0.10.0rc1** ([release notes](release-0.10.0rc1.md)).
+Follows `phase-07-release-handoff.md` (0.9.0rc1). Released as **0.10.0rc1** ([release notes](release-0.10.0rc1.md)); follow-ups in **0.10.0rc2** ([release notes](release-0.10.0rc2.md)).
 
 ## What was asked
 

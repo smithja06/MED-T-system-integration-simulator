@@ -1,6 +1,6 @@
 # Raspberry Pi guide (headless deployment runner)
 
-Release 0.10.0rc1. **Nothing here has been run on a physical Raspberry Pi by this project.** The commands are tested on
+Release 0.10.0rc2. **Nothing here has been run on a physical Raspberry Pi by this project.** The commands are tested on
 desktop Linux containers and ARM64 *emulation*; the first bench session is the first physical run. Safety rules:
 [physical-deployment.md §8](physical-deployment.md#8-safety-read-before-anything-moves). Order of the whole bench day:
 [bench-checklist.md](bench-checklist.md).

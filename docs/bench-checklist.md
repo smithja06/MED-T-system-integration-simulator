@@ -1,6 +1,6 @@
 # Bench checklist (7–8 December physical sessions)
 
-Release 0.10.0rc1. Work top to bottom and **stop at the first surprise**: write down what you saw before changing
+Release 0.10.0rc2. Work top to bottom and **stop at the first surprise**: write down what you saw before changing
 anything. Each stage has a fallback so the day still produces evidence if a stage fails.
 
 **Hard rule:** nothing beyond LEDs until the electrical checks and an independent shutdown path have been verified

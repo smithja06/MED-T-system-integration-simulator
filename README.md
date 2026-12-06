@@ -10,7 +10,7 @@ prepares the first physical tests with a Raspberry Pi and an ESP32.
 
 ![Live workspace](docs/images/phase2-live-workspace.jpg)
 
-**Version 0.10.0rc1: software release candidate (2026-12-06).** This is an **engineering development and
+**Version 0.10.0rc2: software release candidate (2026-12-06).** This is an **engineering development and
 testing platform. It is not a clinical or medical device.** Nothing has yet been run on a physical Raspberry Pi,
 ESP32, LED matrix or motor. Motor, PCA9685 and receiver behaviour in the app is **modelled**. Container and
 ARM64-emulated figures are never Raspberry Pi performance.
@@ -528,7 +528,7 @@ Contributor rules are in [AGENTS.md](AGENTS.md); the developer guide is [docs/de
 
 | | |
 |---|---|
-| Start | [Setup](docs/setup.md) · [Release notes 0.10.0rc1](docs/release-0.10.0rc1.md) · [Launch and frame review handoff](docs/phase-08-handoff.md) · [Release notes 0.9.0rc1](docs/release-0.9.0rc1.md) · [Release handoff 0.9.0rc1](docs/phase-07-release-handoff.md) · [Developer guide](docs/developer-guide.md) |
+| Start | [Setup](docs/setup.md) · [Release notes 0.10.0rc2](docs/release-0.10.0rc2.md) · [0.10.0rc1](docs/release-0.10.0rc1.md) · [Launch and frame review handoff](docs/phase-08-handoff.md) · [Release notes 0.9.0rc1](docs/release-0.9.0rc1.md) · [Release handoff 0.9.0rc1](docs/phase-07-release-handoff.md) · [Developer guide](docs/developer-guide.md) |
 | Hardware | [Hardware configuration](docs/hardware-configuration.md) · [Hardware profiles](docs/hardware-profiles.md) · [Examples](examples/hardware/) |
 | Bench | [Bench checklist](docs/bench-checklist.md) · [Raspberry Pi](docs/raspberry-pi.md) · [ESP32](docs/esp32.md) · [Physical deployment](docs/physical-deployment.md) |
 | Runtime | [Integrated runtime](docs/integrated-runtime.md) · [Tactile components](docs/tactile-components.md) · [Native firmware host](docs/native-firmware-host.md) · [Virtual UART](docs/virtual-uart.md) · [Binary protocol](docs/binary-protocol.md) · [Communications testing](docs/communications-testing.md) |
