@@ -225,7 +225,17 @@ def test_benchmark_unique_publications_count_distinct_frames(tmp_path):
     tp = rep["throughput"]
     evs = [json.loads(x) for x in ev.read_text().splitlines()]
     w0, w1 = rep["window"]["start_ns"], rep["window"]["end_ns"]
-    distinct = {e["frame_id"] for e in evs if e["ev"] in ("published", "republished") and w0 < e["t_ns"] <= w1}
+    # unique = a frame's FIRST publication inside the window. A frame first published during warm-up and republished
+    # inside the window is a repeat, not a new unique publication (this made the old count timing-dependent).
+    distinct = {e["frame_id"] for e in evs if e["ev"] == "published" and w0 < e["t_ns"] <= w1}
     assert tp["published_unique"] == len(distinct)  # one per distinct frame
+    first = {}
+    for e in evs:
+        if e["ev"] == "published":
+            assert e["frame_id"] not in first  # a frame is published (first time) exactly once
+            first[e["frame_id"]] = e["t_ns"]
+    for e in evs:
+        if e["ev"] == "republished":
+            assert e["frame_id"] in first and first[e["frame_id"]] <= e["t_ns"]  # repeats only follow a publication
     assert tp["republished_commits"] > tp["published_unique"]  # the repeats are reported separately
     assert tp["published_unique"] <= rep["session_accounting"]["publications_unique"]
