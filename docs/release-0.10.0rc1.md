@@ -46,6 +46,12 @@ This file lists what changed. Details: [phase-08-handoff.md](phase-08-handoff.md
   1440 px.
 - A local run (`medt_container.py embedded --local`) no longer needs the Docker command-line tool.
 - Launcher values that look like numbers (a video named `2024clip.avi`) stay text.
+- The Board dropdown never drops a board. With a server started before an upgrade it was empty; it now lists every
+  board and asks you to restart the server to see the limits.
+- "view frames" opens the frame viewer directly under *Start a run*, above the list of previous runs, and the list's
+  Compare / Export / Import bar no longer floats over the viewer.
+- Saved frames are kept across server restarts and sessions (each run's `frames.jsonl.gz` stays in its folder under
+  `results/constrained/`); a run is offered "view frames" only while that file exists.
 
 ## Validation
 
@@ -53,10 +59,10 @@ This file lists what changed. Details: [phase-08-handoff.md](phase-08-handoff.md
   - every new example run from the dashboard route as a real Docker run, with limits verified (requested = Docker =
     kernel), frames recorded and a rebuilt frame verified;
   - the CM5 2 GB and CM4 budget runs from the browser (progress, cancel, frame review).
-- Test suites on Windows 11: backend 1787 passed, 19 skipped (platform skips); vitest 90 passed; Playwright
+- Test suites on Windows 11: backend 1789 passed, 19 skipped (platform skips); vitest 91 passed; Playwright
   (Chromium, real backend) 38 passed.
-- macOS (GitHub Apple Silicon runner, `.github/workflows/macos.yml`): the same suites run on every push. The
-  machine-timing tests are informational there (TD-06).
+- macOS (GitHub Apple Silicon runner, `.github/workflows/macos.yml`): backend 1777 passed, vitest 91, Playwright 38.
+  The machine-timing tests are informational there (TD-06).
 
 ## Open items
 
