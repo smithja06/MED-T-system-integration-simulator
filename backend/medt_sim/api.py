@@ -684,6 +684,22 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
         return Response(constrained_csv(rs), media_type="text/csv",
                         headers={"Content-Disposition": 'attachment; filename="constrained-runs.csv"'})
 
+    @app.delete("/api/constrained/{run_id}")
+    def constrained_delete(run_id: str):
+        """Delete a saved run (record, frames and logs). Token required like every DELETE. The run being launched
+        (or any run, while a launch has not yet reported its id) cannot be deleted."""
+        active, rid = launches.active_run()
+        if active and (rid is None or rid == run_id):
+            return _err(409, "run_active", "this run is still in progress: wait for it to finish or cancel it")
+        d = constrained.run_dir(run_id)
+        try:
+            ok = constrained.delete(run_id)
+            if ok and d is not None:
+                frame_runs.forget(d)
+        except (ValueError, OSError) as e:
+            return _err(409, "delete_failed", str(e)[:300])
+        return {"deleted": run_id} if ok else _err(404, "not_found", "unknown constrained run id")
+
     @app.post("/api/constrained/import")
     async def constrained_import(request: Request):
         try:

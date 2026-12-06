@@ -102,3 +102,55 @@ test("resource limits: requested, Docker and kernel apart; mismatch and unverifi
   expect(byState.mismatch.valid_constrained_trial).toBe("False");
   expect(byState.verified.valid_constrained_trial).toBe("True");
 });
+
+test("long list: a footer repeats the toolbar once it scrolls away; compare and delete from it", async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto("/");
+  const tag = `e2e-footer-${Date.now().toString(36)}`;
+  const names = Array.from({ length: 12 }, (_, k) => `${tag}-${String(k).padStart(2, "0")}`);
+  for (const name of names) {
+    const rec = { ...FIXTURES[0], id: name, name };
+    const status = await page.evaluate(async (body) => {
+      const { token } = await (await fetch("/api/session-token")).json();
+      return (await fetch("/api/constrained/import", { method: "POST", body: JSON.stringify(body),
+        headers: { "Content-Type": "application/json", "X-MEDT-Token": token } })).status;
+    }, rec);
+    expect(status).toBe(200);
+  }
+  await page.getByRole("button", { name: /performance/i }).first().click();
+  const panel = page.getByTestId("constrained-runs");
+  await panel.getByRole("button", { name: "refresh" }).click();
+  await expect(row(page, names[11])).toBeVisible();
+  await panel.getByTestId("cr-toolbar").scrollIntoViewIfNeeded();
+  await expect(page.getByTestId("cr-footer")).toHaveCount(0); // the toolbar itself is on screen
+  // scroll down the list: the toolbar leaves the top of the screen and the footer appears at the bottom
+  await row(page, names[0]).scrollIntoViewIfNeeded();
+  await page.mouse.wheel(0, 400);
+  const footer = page.getByTestId("cr-footer");
+  await expect(footer).toBeVisible();
+  await expect(footer).toBeInViewport();
+  await expect(page.getByTestId("cr-toolbar")).not.toBeInViewport();
+  const fb = (await footer.boundingBox())!;
+  expect(fb.y + fb.height).toBeLessThanOrEqual(720 + 1); // pinned to the bottom edge, fully on screen
+  await row(page, names[0]).getByRole("checkbox").check();
+  await row(page, names[1]).getByRole("checkbox").check();
+  await expect(page.getByTestId("cr-footer-count")).toHaveText("2 selected");
+  await page.getByTestId("cr-footer-compare").click();
+  await expect(page.getByTestId("cr-comparison")).toBeInViewport();
+  // delete every run this test imported, from the footer
+  await page.getByTestId("cr-comparison").getByRole("button", { name: "close" }).click();
+  for (const name of names.slice(2)) await row(page, name).getByRole("checkbox").check();
+  await row(page, names[11]).scrollIntoViewIfNeeded();
+  await page.mouse.wheel(0, 200);
+  await expect(page.getByTestId("cr-footer-count")).toHaveText("12 selected");
+  await page.getByTestId("cr-footer-delete").click();
+  await expect(page.getByTestId("cr-footer-confirm")).toContainText("Delete 12 runs?");
+  await page.getByTestId("cr-footer-delete-yes").click();
+  await expect(page.getByTestId("cr-msg")).toHaveText("Deleted 12 runs.");
+  await expect(page.locator("[data-testid^=cr-row-]").filter({ hasText: tag })).toHaveCount(0);
+  const left = await page.evaluate(async (t) => (await (await fetch("/api/constrained")).json()).runs
+    .filter((r: { name: string }) => r.name.startsWith(t)).length, tag);
+  expect(left).toBe(0);
+  await expect(row(page, "5b1-V1-match")).toBeVisible(); // other runs are untouched
+});

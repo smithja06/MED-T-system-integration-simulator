@@ -179,6 +179,12 @@ class LaunchManager:
         return {"enabled": self.disabled_reason() is None, "disabled_reason": self.disabled_reason(), "run": st,
                 "usage": list(self.usage), "log_tail": list(self.stderr) if st.get("state") in TERMINAL else []}
 
+    def active_run(self) -> tuple[bool, Optional[str]]:
+        """(a launch is in progress, the id of its run if already known)."""
+        with self.lock:
+            st = self.state.get("state")
+            return st not in TERMINAL and st != "idle", self.state.get("id")
+
     def preflight(self) -> dict:
         """Docker reachable, image present and recent enough (frame-log label), VM size. Read-only."""
         from .container import DockerAPI

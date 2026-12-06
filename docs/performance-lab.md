@@ -440,6 +440,12 @@ the embedded workload ("Start a run", below).
     hardware activation are refused (409), and a launch is refused while any of them runs. The panel shows the phase,
     frame counts, limit verification and the container's CPU and memory (external monitor, 0.25 s).
   - Cancel sends `cancel` to the launcher, which stops and removes the container; the record says `cancelled`.
+- **Previous runs: compare, export, delete.** Tick runs in the list, then use the toolbar above it: Compare (two or
+  more), Export CSV, record JSON (one), **Delete** and Import record. When the toolbar scrolls off the screen while the
+  list is still showing, the same actions (with the number selected and "clear") appear in a footer pinned to the
+  bottom of the screen. Delete asks for confirmation in place (no pop-up) and removes each selected run's whole folder
+  (`record.json`, results, logs and `frames.jsonl.gz`) from this computer; it cannot be undone. The run being launched
+  cannot be deleted (`409 run_active`). `DELETE /api/constrained/{id}` needs the control token like every DELETE.
 - **Frames (ADR-0017).** Runs started from the dashboard keep a per-frame record (`frames.jsonl.gz`, about 0.35 KiB
   per frame; every frame for the first 600 s, the rest counted). The record is saved in the run's own folder,
   `results/constrained/<run id>/`, next to `record.json`, so it stays available after the server restarts and in any

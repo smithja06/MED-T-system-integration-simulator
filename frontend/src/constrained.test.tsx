@@ -37,14 +37,23 @@ const midrun: ConstrainedRow = { ...mism, id: "r-mid", name: "mid-run mismatch",
   kernel_memory_observed: true, verification_source: "sampled_during_run" };
 
 let calls: { url: string; init?: RequestInit }[];
+let deleted: Set<string>;
 beforeEach(() => {
   resetToken();
   calls = [];
+  deleted = new Set();
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     calls.push({ url, init });
     const json = (b: unknown, status = 200) => ({ ok: status < 400, status, statusText: "", json: async () => b });
     if (url === "/api/session-token") return json({ token: "t".repeat(32) });
-    if (url === "/api/constrained") return json({ directory_configured: true, runs: [base, sim, mism, midrun] });
+    if (url === "/api/constrained") return json({ directory_configured: true,
+      runs: [base, sim, mism, midrun].filter((r) => !deleted.has(r.id)) });
+    if (init?.method === "DELETE" && url.startsWith("/api/constrained/")) {
+      const id = decodeURIComponent(url.slice("/api/constrained/".length));
+      if (id === "r-mid") return json({ error: "run_active", detail: "this run is still in progress" }, 409);
+      deleted.add(id);
+      return json({ deleted: id });
+    }
     if (url.startsWith("/api/constrained/compare")) return json({ rows: [base, sim], differences: [
       { field: "workload", label: "workload boundary", values: { "r-emb": "embedded_workload", "r-sim": "complete_simulator" } }],
       warnings: ["Different workload boundaries: not the same work", "no figure here is physical Raspberry Pi CM4 performance."],
@@ -123,5 +132,56 @@ describe("Constrained runs", () => {
     expect(within(lim).getByText("Docker configured").nextSibling?.textContent).toBe("1 CPU · 512 MiB limit");
     expect(within(lim).getByText("Kernel observed (MISMATCH)").nextSibling?.textContent).toBe("CPU not observed · 512 MiB limit");
     expect(within(lim).getByText(/limits sampled during the run/)).toBeTruthy();
+  });
+});
+
+describe("Constrained runs: delete and the scrolling footer", () => {
+  const sel = async (name: string) => fireEvent.click(await screen.findByRole("checkbox", { name: `select ${name}` }));
+  it("deletes the selected runs after an inline confirmation; Keep cancels; a refused run stays and says why", async () => {
+    render(<ConstrainedRuns />);
+    expect((await screen.findByTestId("cr-delete")).hasAttribute("disabled")).toBe(true); // nothing selected
+    await sel("simulator severe");
+    await sel("mid-run mismatch");
+    fireEvent.click(screen.getByTestId("cr-delete"));
+    expect(screen.getByTestId("cr-confirm").textContent).toMatch(/Delete 2 runs\? Their records and saved frames/);
+    fireEvent.click(screen.getByTestId("cr-delete-no"));
+    expect(calls.filter((c) => c.init?.method === "DELETE")).toHaveLength(0);
+    fireEvent.click(screen.getByTestId("cr-delete"));
+    fireEvent.click(screen.getByTestId("cr-delete-yes"));
+    await waitFor(() => expect(screen.getByTestId("cr-msg").textContent).toMatch(/Deleted 1 run\. mid-run mismatch: .*in progress/));
+    const dels = calls.filter((c) => c.init?.method === "DELETE");
+    expect(dels.map((c) => c.url)).toEqual(["/api/constrained/r-sim", "/api/constrained/r-mid"]);
+    expect(new Headers(dels[0].init?.headers).get("X-MEDT-Token")).toBe("t".repeat(32));
+    await waitFor(() => expect(screen.queryByTestId("cr-row-r-sim")).toBeNull());
+    expect(screen.getByTestId("cr-row-r-mid")).toBeTruthy();
+    expect((screen.getByRole("checkbox", { name: "select mid-run mismatch" }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it("shows the footer only when the top toolbar has scrolled away and the list is still on screen", async () => {
+    const pos = { toolbar: 100, list: 600 }; // bottom edges, px from the top of the window
+    const spy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const b = this.dataset.testid === "cr-toolbar" ? pos.toolbar : this.dataset.testid === "cr-table-scroll" ? pos.list : 0;
+      return { top: b - 40, bottom: b, left: 0, right: 0, width: 0, height: 40, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+    });
+    try {
+      render(<ConstrainedRuns />);
+      await screen.findByTestId("cr-table");
+      fireEvent.scroll(window);
+      expect(screen.queryByTestId("cr-footer")).toBeNull(); // the toolbar is visible
+      pos.toolbar = -20;
+      fireEvent.scroll(window);
+      expect(await screen.findByTestId("cr-footer")).toBeTruthy();
+      await sel("embedded cm4_budget");
+      await sel("simulator severe");
+      expect(screen.getByTestId("cr-footer-count").textContent).toBe("2 selected");
+      fireEvent.click(screen.getByTestId("cr-footer-compare"));
+      expect(await screen.findByTestId("cr-comparison")).toBeTruthy();
+      expect(screen.getByTestId("cr-footer-csv").getAttribute("href")).toContain("r-emb");
+      fireEvent.click(screen.getByTestId("cr-footer-clear"));
+      expect(screen.getByTestId("cr-footer-count").textContent).toBe("0 selected");
+      pos.list = -5; // scrolled past the whole list
+      fireEvent.scroll(window);
+      await waitFor(() => expect(screen.queryByTestId("cr-footer")).toBeNull());
+    } finally { spy.mockRestore(); }
   });
 });

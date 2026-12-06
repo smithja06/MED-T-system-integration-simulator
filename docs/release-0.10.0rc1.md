@@ -50,6 +50,8 @@ This file lists what changed. Details: [phase-08-handoff.md](phase-08-handoff.md
   board and asks you to restart the server to see the limits.
 - "view frames" opens the frame viewer directly under *Start a run*, above the list of previous runs, and the list's
   Compare / Export / Import bar no longer floats over the viewer.
+- Delete previous runs (confirmed in place; removes the run's record and frames). A footer with Compare, Export CSV
+  and Delete appears at the bottom of the screen when the list's toolbar has scrolled away.
 - Saved frames are kept across server restarts and sessions (each run's `frames.jsonl.gz` stays in its folder under
   `results/constrained/`); a run is offered "view frames" only while that file exists.
 

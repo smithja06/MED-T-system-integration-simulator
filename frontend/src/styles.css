@@ -263,3 +263,11 @@ pre.wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
 .cr-viewer { margin: 10px 0; scroll-margin-top: 8px; }
 .cr-actions { position: static; flex-wrap: wrap; } /* belongs to the run list; must not float over the frame viewer */
 .cr-list-title { margin: 14px 0 0; }
+button.danger { border-color: #7f1d1d; color: var(--err); }
+button.danger:hover:not(:disabled) { border-color: var(--err); }
+.cr-confirm { display: inline-flex; flex-wrap: wrap; gap: 8px; align-items: center; color: var(--warn); }
+/* the run list's toolbar, repeated at the bottom of the screen once the top one has scrolled away */
+.cr-footer { position: sticky; bottom: -10px; z-index: 3; /* -10px: flush with the edge despite .main padding */ display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+  margin: 0 -12px; padding: 8px 12px 18px; background: var(--surface-2); border-top: 1px solid var(--line-2);
+  box-shadow: 0 -6px 14px rgba(0, 0, 0, .35); }
+.cr-comparison { scroll-margin-top: 8px; }

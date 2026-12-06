@@ -432,3 +432,46 @@ def test_saved_frames_are_kept_across_server_restarts(tmp_path):
     with TestClient(app) as cl:
         assert [r["frame_log"] for r in cl.get("/api/constrained").json()["runs"]] == [False]
     e.shutdown()
+
+
+def test_deleting_a_run_removes_its_folder_and_frames(tmp_path):
+    _run(tmp_path / "con")
+    (tmp_path / "con" / "run-2").mkdir()
+    (tmp_path / "con" / "run-2" / "record.json").write_text(json.dumps(_record("run-2")), encoding="utf-8")
+    outside = tmp_path / "keep.txt"
+    outside.write_text("x")
+    e = Engine()
+    app = create_app(e, serve_frontend=False, token=TOKEN, results_dir=tmp_path / "res",
+                     constrained_dir=tmp_path / "con", hardware_dir=tmp_path / "hw")
+    with TestClient(app) as cl:
+        assert cl.get("/api/constrained/run-1/frames").status_code == 200  # cached
+        assert cl.delete("/api/constrained/run-1").status_code in (401, 403)  # token required, nothing removed
+        assert (tmp_path / "con" / "run-1" / FILE_NAME).is_file()
+        assert cl.delete("/api/constrained/run-1", headers=HDR).json() == {"deleted": "run-1"}
+        assert not (tmp_path / "con" / "run-1").exists()
+        assert [r["id"] for r in cl.get("/api/constrained").json()["runs"]] == ["run-2"]
+        assert cl.get("/api/constrained/run-1/frames").status_code == 404  # not served from the cache
+        assert cl.delete("/api/constrained/run-1", headers=HDR).status_code == 404
+        for bad in ("..", "..%2Fkeep.txt", "%2E%2E"):
+            assert cl.delete(f"/api/constrained/{bad}", headers=HDR).status_code in (404, 405)
+        assert outside.is_file() and (tmp_path / "con").is_dir()
+    e.shutdown()
+
+
+def test_the_run_in_progress_cannot_be_deleted(tmp_path, monkeypatch):
+    for rid in ("run-a", "run-b"):
+        (tmp_path / "con" / rid).mkdir(parents=True)
+        (tmp_path / "con" / rid / "record.json").write_text(json.dumps(_record(rid)), encoding="utf-8")
+    monkeypatch.setattr(L.LaunchManager, "active_run", lambda self: (True, "run-a"))
+    e = Engine()
+    app = create_app(e, serve_frontend=False, token=TOKEN, results_dir=tmp_path / "res",
+                     constrained_dir=tmp_path / "con", hardware_dir=tmp_path / "hw")
+    with TestClient(app) as cl:
+        r = cl.delete("/api/constrained/run-a", headers=HDR)
+        assert r.status_code == 409 and r.json()["error"] == "run_active"
+        assert (tmp_path / "con" / "run-a" / "record.json").is_file()
+        assert cl.delete("/api/constrained/run-b", headers=HDR).json() == {"deleted": "run-b"}
+    monkeypatch.setattr(L.LaunchManager, "active_run", lambda self: (True, None))  # id not reported yet
+    with TestClient(app) as cl:
+        assert cl.delete("/api/constrained/run-a", headers=HDR).status_code == 409
+    e.shutdown()

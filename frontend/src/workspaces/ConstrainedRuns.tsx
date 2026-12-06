@@ -112,6 +112,66 @@ export function ConstrainedRuns() {
   }, []);
   useEffect(() => { load(); }, [load]);
   const toggle = (id: string) => setSel((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
+  // delete the selected runs (confirmed inline, never with a browser dialog)
+  const [confirmDel, setConfirmDel] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  useEffect(() => { setConfirmDel(false); }, [sel]);
+  const deleteSelected = async () => {
+    setDeleting(true);
+    const done: string[] = [], failed: string[] = [];
+    for (const id of sel) {
+      try { await api.deleteConstrained(id); done.push(id); }
+      catch (e) { failed.push(`${rows?.find((r) => r.id === id)?.name ?? id}: ${e instanceof ApiError ? e.message : String(e)}`); }
+    }
+    setDeleting(false);
+    setConfirmDel(false);
+    setSel((s) => s.filter((x) => !done.includes(x)));
+    if (viewer && done.includes(viewer)) setViewer(null);
+    if (cmp && cmp.rows.some((r) => done.includes(r.id))) setCmp(null);
+    setMsg([done.length ? `Deleted ${done.length} run${done.length === 1 ? "" : "s"}.` : "", ...failed].filter(Boolean).join(" "));
+    load();
+  };
+  // the comparison renders under the list: bring it into view when it opens
+  const cmpRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (cmp) cmpRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" }); }, [cmp]);
+  // footer: shown once the top toolbar has scrolled off the top of the screen while the list is still on screen
+  const toolbarRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const [footer, setFooter] = useState(false);
+  useEffect(() => {
+    const check = () => {
+      const t = toolbarRef.current?.getBoundingClientRect(), l = listRef.current?.getBoundingClientRect();
+      setFooter(!!t && !!l && t.bottom < 0 && l.bottom > 0);
+    };
+    check();
+    window.addEventListener("scroll", check, { capture: true, passive: true });
+    window.addEventListener("resize", check);
+    return () => { window.removeEventListener("scroll", check, { capture: true }); window.removeEventListener("resize", check); };
+  }, [rows]);
+  const count = sel.length;
+  const actions = (where: "top" | "footer") => {
+    const id = (t: string) => (where === "top" ? `cr-${t}` : `cr-footer-${t}`);
+    if (confirmDel) {
+      return <span className="cr-confirm" data-testid={id("confirm")}>
+        <span>Delete {count} run{count === 1 ? "" : "s"}? Their records and saved frames are removed from this computer.</span>
+        <button type="button" className="danger" disabled={deleting} data-testid={id("delete-yes")} onClick={() => void deleteSelected()}>
+          {deleting ? "Deleting…" : `Delete ${count}`}</button>
+        <button type="button" disabled={deleting} data-testid={id("delete-no")} onClick={() => setConfirmDel(false)}>Keep</button>
+      </span>;
+    }
+    return <>
+      <button type="button" disabled={count < 2} data-testid={id("compare")} title={count < 2 ? "select two or more runs" : ""}
+        onClick={() => api.compareConstrained(sel).then(setCmp).catch((e) => setMsg(String(e)))}>Compare {count || ""}</button>
+      {count ? <a href={exportUrls.constrainedCsv(sel)} download data-testid={id("csv")}>Export CSV</a> : <span className="muted">Export CSV</span>}
+      {count === 1 && <a href={exportUrls.constrainedJson(sel[0])} download={`${sel[0]}.json`}>record JSON</a>}
+      <button type="button" className="danger" disabled={!count} data-testid={id("delete")} onClick={() => setConfirmDel(true)}>
+        Delete {count || ""}</button>
+      {where === "footer" && <>
+        <span className="small muted" data-testid="cr-footer-count">{count} selected</span>
+        {count > 0 && <button type="button" className="link" data-testid="cr-footer-clear" onClick={() => setSel([])}>clear</button>}
+      </>}
+    </>;
+  };
   const first = useMemo(() => rows?.find((r) => r.id === sel[0]) ?? null, [rows, sel]);
   const onImport = async (file: File | undefined) => {
     if (!file) return;
@@ -135,11 +195,8 @@ export function ConstrainedRuns() {
       {viewer && <div ref={viewerRef} className="cr-viewer" data-testid="cr-viewer">
         <FrameViewer key={viewer} runId={viewer} onClose={() => setViewer(null)} /></div>}
       <h3 className="small cr-list-title">Previous runs</h3>
-      <div className="actions cr-actions">
-        <button type="button" disabled={sel.length < 2} data-testid="cr-compare"
-          onClick={() => api.compareConstrained(sel).then(setCmp).catch((e) => setMsg(String(e)))}>Compare {sel.length || ""}</button>
-        {sel.length ? <a href={exportUrls.constrainedCsv(sel)} download data-testid="cr-csv">Export CSV</a> : <span className="muted">Export CSV</span>}
-        {sel.length === 1 && <a href={exportUrls.constrainedJson(sel[0])} download={`${sel[0]}.json`}>record JSON</a>}
+      <div className="actions cr-actions" ref={toolbarRef} data-testid="cr-toolbar">
+        {actions("top")}
         <label className="small">Import record <input type="file" accept="application/json,.json" data-testid="cr-import"
           onChange={(e) => void onImport(e.target.files?.[0])} /></label>
         {msg && <span className="small" data-testid="cr-msg">{msg}</span>}
@@ -147,7 +204,7 @@ export function ConstrainedRuns() {
       {err && <p className="muted" data-testid="cr-unavailable">Constrained results unavailable: {err}</p>}
       {rows && rows.length === 0 && <p className="muted" data-testid="cr-empty">No constrained runs yet.</p>}
       {rows && rows.length > 0 && (
-        <div className="x-scroll" data-testid="cr-table-scroll"><table data-testid="cr-table">
+        <div className="x-scroll" ref={listRef} data-testid="cr-table-scroll"><table data-testid="cr-table">
           <thead><tr><th></th><th>Name</th><th>Status</th><th>Boundary</th><th>Mode</th><th>Profile</th><th>Limits</th><th>Arch</th>
             <th>FPS</th><th>p50 / p95 ms</th><th>CPU eq (% quota)</th><th>Throttled</th><th>Mem max / peak MiB</th><th>Events</th></tr></thead>
           <tbody>{rows.map((r) => (
@@ -172,9 +229,10 @@ export function ConstrainedRuns() {
             </tr>))}</tbody>
         </table></div>
       )}
+      {footer && rows && rows.length > 0 && <div className="cr-footer" data-testid="cr-footer">{actions("footer")}</div>}
       {first && <Details r={first} />}
       {cmp && (
-        <div data-testid="cr-comparison">
+        <div data-testid="cr-comparison" ref={cmpRef} className="cr-comparison">
           <h3 className="small">Comparison <button type="button" className="link" onClick={() => setCmp(null)}>close</button></h3>
           <ul className="small">{cmp.warnings.map((w) => <li key={w}>{w}</li>)}</ul>
           {cmp.differences.length > 0 && (

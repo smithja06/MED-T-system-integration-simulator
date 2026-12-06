@@ -15,6 +15,7 @@ import io
 import json
 import os
 import re
+import shutil
 import uuid
 from pathlib import Path
 from typing import Optional
@@ -295,6 +296,19 @@ class ConstrainedStore:
             if (d / "record.json").is_file():
                 return d
         return None
+
+    def delete(self, rid: str) -> bool:
+        """Delete one run: its whole directory (record, result, frames, logs). Only a directory directly inside the
+        results folder (or its ``imported`` folder) that holds a record is removed; links are refused. False if the
+        run does not exist."""
+        d = self.run_dir(rid)
+        if d is None:
+            return False
+        root = self.dir.resolve()
+        if d.is_symlink() or d.resolve().parent not in (root, root / "imported"):
+            raise ValueError("refusing to delete a run directory outside the results folder")
+        shutil.rmtree(d)
+        return True
 
     def get(self, rid: str) -> Optional[dict]:
         if not _ID.match(rid or ""):

@@ -123,6 +123,7 @@ export const api = {
   compareConstrained: (ids: string[]) =>
     request<ConstrainedComparison>("GET", `/api/constrained/compare?ids=${ids.map(encodeURIComponent).join(",")}`),
   importConstrained: (record: unknown) => request<{ imported: string }>("POST", "/api/constrained/import", record),
+  deleteConstrained: (id: string) => request<{ deleted: string }>("DELETE", `/api/constrained/${encodeURIComponent(id)}`),
   // ADR-0017: dashboard-started runs of the embedded workload, and per-frame review
   launchStatus: () => request<LaunchStatus>("GET", "/api/constrained/launch"),
   launchPreflight: () => request<LaunchPreflight>("GET", "/api/constrained/launch/preflight"),

@@ -262,6 +262,12 @@ class FrameRuns:
         self._lock = threading.Lock()
         self._cache: OrderedDict = OrderedDict()
 
+    def forget(self, run_dir: Path) -> None:
+        """Drop a deleted run from the cache."""
+        with self._lock:
+            for k in [k for k in self._cache if k[0] == str(run_dir)]:
+                del self._cache[k]
+
     def get(self, run_dir: Path, record: dict) -> FrameRun:
         f = run_dir / FILE_NAME
         key = (str(run_dir), f.stat().st_mtime_ns if f.is_file() else None)
