@@ -2,7 +2,7 @@
 
 Follow `AGENTS.md`. It is the shared guidance for all agents in this repository. Key points:
 
-- The MED-T repository is read-only reference. All work happens here. Never push.
+- The MED-T repository is read-only reference. All work happens here. Never push. One owner-approved exception: on explicit request, this repo's `main` is pushed as the MED-T branch `med-t-pipeline-simulator` (nothing else there: no other branch, no tags, no merge).
 - **No `Co-Authored-By` or AI attribution trailers in commit messages.**
 - Production-derived code goes only in `backend/medt_sim/vision/reference/`, with headers, a `PROVENANCE.md` entry and reference-compat tests.
 - Edge density and DIS are independent extractors. Combined logic goes through `CombinedStrategy`. No classification before Phase 4.

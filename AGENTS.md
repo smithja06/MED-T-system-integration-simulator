@@ -6,7 +6,10 @@ This guidance applies to every coding agent (Claude Code, Codex, others) working
 
 - All development happens **in this repository**.
 - The MED-T repository (`McMaster-MED-T/MEDT_SensorySubstitution`) is **read-only reference material**:
-  - never modify it, branch it, fork it or push to it;
+  - never modify it, branch it, fork it or push to it, with one exception approved by the project owner
+    (2026-12-06): this repository's `main` is published, on the owner's explicit request only, as the branch
+    `med-t-pipeline-simulator` of the MED-T repository. Never touch any other branch there, never push tags there,
+    never merge into its `main`, and never copy MED-T code into this repository outside `vision/reference/`;
   - never add it as a submodule or a runtime dependency.
 - Never push this repository automatically. Commit locally at coherent milestones only.
 - **Commit messages must not include `Co-Authored-By` or any AI attribution trailers** (project-lead instruction).

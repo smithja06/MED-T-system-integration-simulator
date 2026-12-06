@@ -17,6 +17,8 @@ concurrency:
 
 jobs:
   macos:
+    # only in the simulator's own repository (a copy is published as a branch of the MED-T repository)
+    if: github.repository == 'smithja06/MED-T-system-integration-simulator'
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
