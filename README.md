@@ -10,7 +10,7 @@ prepares the first physical tests with a Raspberry Pi and an ESP32.
 
 ![Live workspace](docs/images/phase2-live-workspace.jpg)
 
-**Version 0.9.0rc1: software release candidate, accepted 2026-12-05.** This is an **engineering development and
+**Version 0.10.0rc1: software release candidate (2026-12-06).** This is an **engineering development and
 testing platform. It is not a clinical or medical device.** Nothing has yet been run on a physical Raspberry Pi,
 ESP32, LED matrix or motor. Motor, PCA9685 and receiver behaviour in the app is **modelled**. Container and
 ARM64-emulated figures are never Raspberry Pi performance.
@@ -340,8 +340,10 @@ A hardware configuration is a JSON file (`schema_version: 1`). Example (`example
 |---|---|
 | `01_desktop_experimental24` | default desktop simulation, 24 patches, direct ERM |
 | `02_legacy16_led_virtual` | the native legacy LED firmware receiver |
-| `03_cm4_1gb_constrained`, `04_cm4_2gb_constrained`, `05_cm5_2gb_constrained` | Docker-constrained budgets |
+| `03_cm4_1gb_constrained`, `04_cm4_2gb_constrained`, `11_cm4_4gb_constrained`, `12_cm4_8gb_constrained` | Docker-constrained CM4 budgets (every CM4 RAM size) |
+| `05_cm5_2gb_constrained`, `13_cm5_4gb_constrained`, `14_cm5_8gb_constrained`, `15_cm5_16gb_constrained` | Docker-constrained CM5 budgets (every CM5 RAM size) |
 | `06_pi_zero_budget` | 1 CPU, 384 MiB, 1 OpenCV thread (an x86 container, **not** ARMv6) |
+| `16_pi_zero_2_w_constrained` | Pi Zero 2 W: 4 CPUs, 384 MiB (an x86 container, **not** a Cortex-A53) |
 | `07_dual_pca9685_virtual` | the virtual dual-PCA9685 output |
 | `08_physical_legacy16_serial_bench` | desktop → physical ESP32 with the legacy LED sketch (type your port first) |
 | `09_headless_compute_only` | Pi compute-only runs (`deploy --target none`) |
@@ -526,7 +528,7 @@ Contributor rules are in [AGENTS.md](AGENTS.md); the developer guide is [docs/de
 
 | | |
 |---|---|
-| Start | [Setup](docs/setup.md) · [Release notes 0.9.0rc1](docs/release-0.9.0rc1.md) · [Release handoff](docs/phase-07-release-handoff.md) · [Launch and frame review handoff](docs/phase-08-handoff.md) · [Developer guide](docs/developer-guide.md) |
+| Start | [Setup](docs/setup.md) · [Release notes 0.10.0rc1](docs/release-0.10.0rc1.md) · [Launch and frame review handoff](docs/phase-08-handoff.md) · [Release notes 0.9.0rc1](docs/release-0.9.0rc1.md) · [Release handoff 0.9.0rc1](docs/phase-07-release-handoff.md) · [Developer guide](docs/developer-guide.md) |
 | Hardware | [Hardware configuration](docs/hardware-configuration.md) · [Hardware profiles](docs/hardware-profiles.md) · [Examples](examples/hardware/) |
 | Bench | [Bench checklist](docs/bench-checklist.md) · [Raspberry Pi](docs/raspberry-pi.md) · [ESP32](docs/esp32.md) · [Physical deployment](docs/physical-deployment.md) |
 | Runtime | [Integrated runtime](docs/integrated-runtime.md) · [Tactile components](docs/tactile-components.md) · [Native firmware host](docs/native-firmware-host.md) · [Virtual UART](docs/virtual-uart.md) · [Binary protocol](docs/binary-protocol.md) · [Communications testing](docs/communications-testing.md) |

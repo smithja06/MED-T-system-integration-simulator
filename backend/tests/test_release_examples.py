@@ -30,13 +30,19 @@ EXPECTED = {  # file stem -> (output, tactile profile, compute mode, receiver mo
     "08_physical_legacy16_serial_bench": ("legacy_led", "legacy16", "virtual_desktop", "physical_esp32"),
     "09_headless_compute_only": ("legacy_led", "legacy16", "physical_pi", "virtual"),
     "10_pi_to_esp32_legacy16": ("legacy_led", "legacy16", "physical_pi", "physical_esp32"),
+    "11_cm4_4gb_constrained": ("direct_erm", "experimental24", "docker", "virtual"),
+    "12_cm4_8gb_constrained": ("direct_erm", "experimental24", "docker", "virtual"),
+    "13_cm5_4gb_constrained": ("direct_erm", "experimental24", "docker", "virtual"),
+    "14_cm5_8gb_constrained": ("direct_erm", "experimental24", "docker", "virtual"),
+    "15_cm5_16gb_constrained": ("direct_erm", "experimental24", "docker", "virtual"),
+    "16_pi_zero_2_w_constrained": ("legacy_led", "legacy16", "docker", "virtual"),
 }
 
 
 def test_version_is_the_release_candidate():
-    assert __version__ == "0.9.0rc1"
+    assert __version__ == "0.10.0rc1"
     pkg = json.loads((ROOT / "frontend" / "package.json").read_text(encoding="utf-8"))
-    assert pkg["version"] == "0.9.0-rc.1"  # the same version in npm (semver) notation
+    assert pkg["version"] == "0.10.0-rc.1"  # the same version in npm (semver) notation
 
 
 def test_every_example_is_listed_and_valid():

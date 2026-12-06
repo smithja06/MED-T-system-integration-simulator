@@ -86,6 +86,33 @@ describe("Launch panel", () => {
   });
 });
 
+describe("Launch panel: boards", () => {
+  const hw = (id: string, module: string, ram: number, cpus: number, mem: number, source = "example", name = "") => ({
+    id, source, module, ram_mib: ram, cpus, memory_mib: mem, cv_threads: null, receiver_profile: "experimental24", name,
+    board: module === "cm5" ? "Compute Module 5" : "Compute Module 4",
+    label: `${module.toUpperCase()} ${ram / 1024} GB${source === "saved" ? ` · ${name}` : ""}` });
+  it("groups the boards, shows each one's limits, names the run after the board and says what will run", async () => {
+    status = { ...idle, options: { ...options, hardware: [hw("example:03", "cm4", 1024, 4, 768), hw("example:15", "cm5", 16384, 4, 12288),
+      hw("saved:mine", "cm4", 2048, 4, 1536, "saved", "A very long saved configuration name for the bench rig")] } } as unknown as LaunchStatus;
+    render(<ConstrainedLaunch onFinished={() => undefined} onViewFrames={() => undefined} />);
+    const sel = (await screen.findByTestId("launch-hardware")) as HTMLSelectElement;
+    expect([...sel.querySelectorAll("optgroup")].map((g) => g.label)).toEqual(["Compute Module 4", "Compute Module 5", "Your saved configurations"]);
+    expect(sel.value).toBe("example:03"); // the first board is preselected
+    expect([...sel.options].map((o) => o.text)).toEqual(["CM4 1 GB · 4 CPU, 768 MiB", "CM5 16 GB · 4 CPU, 12 GiB",
+      "CM4 2 GB · A very long saved configuration… · 4 CPU, 1536 MiB"]); // long saved names are shortened
+    await waitFor(() => expect((screen.getByTestId("launch-name") as HTMLInputElement).value).toBe("cm4-1-gb"));
+    fireEvent.change(sel, { target: { value: "example:15" } });
+    await waitFor(() => expect((screen.getByTestId("launch-name") as HTMLInputElement).value).toBe("cm5-16-gb"));
+    expect(screen.getByTestId("launch-summary").textContent).toMatch(
+      /Compute Module 5 16 GB \(budget: 75 % of its RAM\) in a Docker container limited to 4 CPUs and 12 GiB/);
+    fireEvent.change(screen.getByTestId("launch-name"), { target: { value: "my-run" } }); // a typed name is kept
+    fireEvent.change(sel, { target: { value: "example:03" } });
+    expect((screen.getByTestId("launch-name") as HTMLInputElement).value).toBe("my-run");
+    fireEvent.change(screen.getByTestId("launch-target"), { target: { value: "local" } });
+    expect(screen.getByTestId("launch-summary").textContent).toMatch(/directly on this computer, with no limits/);
+  });
+});
+
 describe("Frame viewer", () => {
   it("shows the recorded values, the nearest external sample and a verified image; a missing category is not a crash", async () => {
     render(<FrameViewer runId="r1" onClose={() => undefined} />);

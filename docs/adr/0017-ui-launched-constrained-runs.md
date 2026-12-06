@@ -1,6 +1,6 @@
 # ADR-0017: Constrained runs launched from the dashboard, with a per-frame record
 
-**Status:** Implemented (after 0.9.0rc1; see `docs/phase-08-handoff.md`). Approved by the project owner. Supersedes one constraint of ADR-0015
+**Status:** Implemented in 0.10.0rc1 (see `docs/phase-08-handoff.md`). Approved by the project owner. Supersedes one constraint of ADR-0015
 ("the application must not gain Docker control: no launch API"). Everything else in ADR-0015 stands.
 
 **Context.** Constrained runs (ADR-0015) could only be started from a terminal with `scripts/medt_container.py`,

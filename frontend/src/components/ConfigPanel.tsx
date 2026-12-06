@@ -137,20 +137,20 @@ export function ConfigPanel({ config, sources, onApplied }: Props) {
 
       <fieldset>
         <legend>Preprocessing</legend>
-        <div className="row3">
+        <div className="row2">
           <label>Width px<input aria-label="Processing width" type="number" value={draft.preprocessing.process_width} onChange={num(["preprocessing", "process_width"])} /></label>
-          <label>Resize
-            <select value={draft.preprocessing.resize_mode} onChange={(e) => set(["preprocessing", "resize_mode"])(e.target.value)}>
-              <option value="preserve_aspect">Preserve aspect</option>
-              <option value="reference_stretch">Reference stretch (DIS.py compat)</option>
-            </select>
-          </label>
           <label>Rotation
             <select value={draft.preprocessing.rotation_deg} onChange={(e) => set(["preprocessing", "rotation_deg"])(parseInt(e.target.value, 10))}>
               {[0, 90, 180, 270].map((r) => <option key={r} value={r}>{r}°</option>)}
             </select>
           </label>
         </div>
+        <label>Resize
+          <select value={draft.preprocessing.resize_mode} onChange={(e) => set(["preprocessing", "resize_mode"])(e.target.value)}>
+            <option value="preserve_aspect">Preserve aspect</option>
+            <option value="reference_stretch">Reference stretch (DIS.py compat)</option>
+          </select>
+        </label>
         {draft.preprocessing.resize_mode === "reference_stretch" && (
           <label>Height px (stretch)<input type="number" value={draft.preprocessing.process_height} onChange={num(["preprocessing", "process_height"])} /></label>
         )}
@@ -159,15 +159,15 @@ export function ConfigPanel({ config, sources, onApplied }: Props) {
 
       <fieldset>
         <legend>Features</legend>
-        <div className="row3">
+        <div className="row2">
           <label>Canny low<input aria-label="Canny low" type="number" value={draft.edge.canny_low} onChange={num(["edge", "canny_low"])} /></label>
           <label>Canny high<input aria-label="Canny high" type="number" value={draft.edge.canny_high} onChange={num(["edge", "canny_high"])} /></label>
-          <label>DIS preset
-            <select aria-label="DIS preset" value={draft.flow.preset} onChange={(e) => set(["flow", "preset"])(e.target.value)}>
-              <option value="ultrafast">ultrafast (reference)</option><option value="fast">fast</option><option value="medium">medium</option>
-            </select>
-          </label>
         </div>
+        <label>DIS preset
+          <select aria-label="DIS preset" value={draft.flow.preset} onChange={(e) => set(["flow", "preset"])(e.target.value)}>
+            <option value="ultrafast">ultrafast (reference)</option><option value="fast">fast</option><option value="medium">medium</option>
+          </select>
+        </label>
         {fieldErr("edge") && <p className="field-error" data-testid="edge-error">{fieldErr("edge")}</p>}
         <label>Motion compensation
           <select aria-label="Motion compensation" value={draft.compensation.mode} onChange={(e) => set(["compensation", "mode"])(e.target.value)}>

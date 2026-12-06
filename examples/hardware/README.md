@@ -1,6 +1,6 @@
 # Example hardware configurations
 
-Ten starting points in the normal saved `HardwareConfig` format (schema 1). They are **examples**: budgets are
+Sixteen starting points in the normal saved `HardwareConfig` format (schema 1). They are **examples**: budgets are
 illustrative, every module value is a nominal label (never a measurement), and none of them is a validated
 deployment. `backend/tests/test_release_examples.py` checks that each one is valid, loads through the saved-configuration
 workflow, and activates the profile and output it claims.
@@ -17,6 +17,16 @@ workflow, and activates the profile and output it claims.
 | `08_physical_legacy16_serial_bench.json` | CM4 1 GB (label) | virtual desktop | **physical ESP32** | legacy LED | desktop → ESP32 running the legacy LED sketch |
 | `09_headless_compute_only.json` | Pi Zero 2 W 512 MB | physical Pi | virtual | legacy LED | `deploy --target none` on the Pi (no transmission) |
 | `10_pi_to_esp32_legacy16.json` | Pi Zero 2 W 512 MB | physical Pi | **physical ESP32** | legacy LED | Pi → ESP32 legacy LED bench test |
+| `11_cm4_4gb_constrained.json` | CM4 4 GB | Docker | virtual | direct ERM | constrained experiment: 4 CPUs, 3072 MiB |
+| `12_cm4_8gb_constrained.json` | CM4 8 GB | Docker | virtual | direct ERM | constrained experiment: 4 CPUs, 6144 MiB |
+| `13_cm5_4gb_constrained.json` | CM5 4 GB | Docker | virtual | direct ERM | constrained experiment: 4 CPUs, 3072 MiB |
+| `14_cm5_8gb_constrained.json` | CM5 8 GB | Docker | virtual | direct ERM | constrained experiment: 4 CPUs, 6144 MiB |
+| `15_cm5_16gb_constrained.json` | CM5 16 GB | Docker | virtual | direct ERM | constrained experiment: 4 CPUs, 12288 MiB (needs a Docker VM with more than 12 GiB) |
+| `16_pi_zero_2_w_constrained.json` | Pi Zero 2 W 512 MB | Docker | virtual | legacy LED | constrained experiment: 4 CPUs, 384 MiB. x86 container, **not** a Cortex-A53 |
+
+Every Docker example (03-06, 11-16) appears in **Performance lab → Constrained runs → Start a run → Board** (ADR-0017).
+Memory budgets are 75 % of the nominal RAM unless the file sets one; a CPU quota copies the core count, never the
+speed of the ARM cores.
 
 ## Using them
 

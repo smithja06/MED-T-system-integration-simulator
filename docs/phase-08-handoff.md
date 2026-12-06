@@ -1,7 +1,6 @@
 # Handoff: constrained runs from the dashboard, with frame-by-frame review (ADR-0017)
 
-Follows `phase-07-release-handoff.md` (0.9.0rc1). The version string is unchanged (0.9.0rc1); the project owner
-updates the release tag separately.
+Follows `phase-07-release-handoff.md` (0.9.0rc1). Released as **0.10.0rc1** ([release notes](release-0.10.0rc1.md)).
 
 ## What was asked
 
@@ -107,6 +106,24 @@ Each part was tested end to end as it was built.
   values, nearest sample, verification badge, a missing category, stepping and the slowest frame.
 - `frontend/e2e/launch.spec.ts` (real backend; local runs, so CI needs no Docker): start, follow, refused standalone
   start, cancel, and viewer values against the API. `playwright.config.ts` enables launching for its server.
+
+## Follow-up in 0.10.0rc1: every board, and no clipped text
+
+- Shipped Docker examples now cover every CM4 (1/2/4/8 GB) and CM5 (2/4/8/16 GB) RAM size, the Pi Zero budget and
+  the Pi Zero 2 W (`examples/hardware/11-16` are new). `perf/launch.py hardware_options` reads each file with
+  `HardwareConfig` and returns the board, RAM, the limits the launcher will enforce and the receiver, examples first
+  by board and RAM, then the user's saved configurations.
+- The launch panel has three steps (Where, Input, Duration). The board dropdown is grouped by family and every option
+  shows its limits. The run name follows the choice until the user types one. A summary sentence states what will
+  run. The Docker check warns when a board's budget exceeds the Docker VM's memory.
+- Each new example (and a saved configuration) was run through the launch route as a real Docker run on Windows: all
+  completed with limits verified (CM4 4/8 GB and CM5 4/8 GB at 3072/6144 MiB, CM5 16 GB at 12288 MiB, Pi Zero 2 W
+  at 4 CPUs/384 MiB with the legacy16 receiver), about 150 frames each with external samples, and a verified rebuilt
+  frame.
+- Clipped dropdown text existed before this work in the configuration panel (Resize, DIS preset), the Integrated
+  pipeline form and the Experiments form; all fixed. `e2e/layout.spec.ts` checks every workspace and every launch
+  state at 1024 and 1440 px for page scrolling, off-screen text, clipped text and dropdowns or inputs too narrow for
+  their text. It was checked to fail on the old configuration-panel layout.
 
 ## Open items
 

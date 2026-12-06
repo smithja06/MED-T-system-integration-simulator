@@ -186,6 +186,26 @@ def test_launch_spec_validation(monkeypatch, tmp_path):
     L.LaunchSpec(profile="custom", cpus=1.5)
 
 
+def test_every_board_size_is_offered_with_the_limits_it_enforces(tmp_path):
+    opts = L.hardware_options(None)
+    sizes = {(o["module"], o["ram_mib"]) for o in opts if o["source"] == "example"}
+    assert {("cm4", r) for r in (1024, 2048, 4096, 8192)} <= sizes  # every CM4 RAM size
+    assert {("cm5", r) for r in (2048, 4096, 8192, 16384)} <= sizes  # every CM5 RAM size
+    assert {("pi_zero", 512), ("pi_zero_2_w", 512)} <= sizes
+    by = {o["id"]: o for o in opts}
+    c16 = by["example:15_cm5_16gb_constrained"]
+    assert (c16["cpus"], c16["memory_mib"], c16["label"]) == (4.0, 12288, "CM5 16 GB")
+    assert (by["example:06_pi_zero_budget"]["cpus"], by["example:06_pi_zero_budget"]["memory_mib"],
+            by["example:06_pi_zero_budget"]["cv_threads"]) == (1.0, 384, 1)
+    assert by["example:16_pi_zero_2_w_constrained"]["receiver_profile"] == "legacy16"
+    order = [(o["module"], o["ram_mib"]) for o in opts]
+    assert order.index(("cm4", 8192)) < order.index(("cm5", 2048))  # grouped by board, then RAM
+    m = L.LaunchManager(None, None, tmp_path, enabled=True, in_container=False, python="py")
+    for o in opts:  # every offered board resolves to a configuration file the launcher can read
+        a = m.argv(L.LaunchSpec(name="x", target="hardware", hardware=o["id"]))
+        assert Path([x for x in a if x.startswith("--hardware-config=")][0].split("=", 1)[1]).is_file()
+
+
 def test_launch_argument_list(tmp_path):
     m = L.LaunchManager(None, None, tmp_path / "out", enabled=True, in_container=False, python="py")
     a = m.argv(L.LaunchSpec(name="x", target="local", measure_s=5))

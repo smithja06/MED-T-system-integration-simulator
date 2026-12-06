@@ -96,22 +96,49 @@ def _num(v: float) -> str:
     return f"{v:g}" if isinstance(v, float) else str(int(v))
 
 
+BOARD_ORDER = {"cm4": 0, "cm5": 1, "pi_zero_2_w": 2, "pi_zero": 3, "custom": 4}
+BOARD_SHORT = {"cm4": "CM4", "cm5": "CM5", "pi_zero_2_w": "Pi Zero 2 W", "pi_zero": "Pi Zero", "custom": "Custom"}
+
+
+def _ram(mib: int) -> str:
+    return f"{mib // 1024} GB" if mib >= 1024 and mib % 1024 == 0 else f"{mib} MB"
+
+
+def _hw_option(cfg, ident: str, source: str) -> dict:
+    """One dropdown entry: what the board is (nominal) and the limits the run will enforce (requested budget)."""
+    d = cfg.docker_profile()
+    board = BOARD_SHORT.get(cfg.module, cfg.module)
+    return {"id": ident, "source": source, "name": cfg.name, "module": cfg.module,
+            "board": cfg.spec.name if cfg.custom is None else cfg.custom.name,
+            "ram_mib": cfg.ram_mib, "cpus": d["cpus"], "memory_mib": d["memory_mib"],
+            "cv_threads": cfg.resources.cv_threads, "receiver_profile": cfg.tactile_profile,
+            "label": f"{board} {_ram(cfg.ram_mib)}" + (f" · {cfg.name}" if source == "saved" else "")}
+
+
 def hardware_options(hardware_mgr) -> list[dict]:
-    """Saved configurations and the shipped constrained examples (the launcher derives the limits from them)."""
-    out = []
-    for s in hardware_mgr.saved() if hardware_mgr is not None else []:
-        if s.get("valid"):
-            out.append({"id": f"saved:{s['file']}", "label": f"{s['name']} (saved)", "module": s.get("module"),
-                        "ram_mib": s.get("ram_mib")})
+    """The shipped Docker examples (every CM4 and CM5 RAM size, Pi Zero, Pi Zero 2 W) and the user's saved
+    configurations, with the limits the launcher will derive from each (ADR-0017). Examples first, by board and RAM."""
+    from ..hardware.profiles import HardwareConfig
+    ex = []
     for p in sorted(EXAMPLES.glob("*.json")):
         try:
-            d = json.loads(p.read_text(encoding="utf-8"))
+            cfg = HardwareConfig.model_validate_json(p.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if d.get("compute_mode") == "docker":
-            out.append({"id": f"example:{p.stem}", "label": f"{d.get('name', p.stem)} (example)",
-                        "module": d.get("module"), "ram_mib": d.get("ram_mib")})
-    return out
+        if cfg.compute_mode == "docker":
+            ex.append(_hw_option(cfg, f"example:{p.stem}", "example"))
+    ex.sort(key=lambda o: (BOARD_ORDER.get(o["module"], 9), o["ram_mib"], o["cpus"]))
+    saved = []
+    if hardware_mgr is not None:
+        for s in hardware_mgr.saved():
+            if not s.get("valid"):
+                continue
+            try:
+                cfg = HardwareConfig.model_validate(hardware_mgr.load(s["file"]))
+            except Exception:  # noqa: BLE001 - an unreadable file is simply not offered
+                continue
+            saved.append(_hw_option(cfg, f"saved:{s['file']}", "saved"))
+    return ex + saved
 
 
 class LaunchManager:

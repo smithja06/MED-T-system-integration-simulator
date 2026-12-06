@@ -135,8 +135,13 @@ export interface LaunchRun {
   result?: { status: string; reason: string | null; id: string | null } | null; cancel_requested?: boolean;
   error?: string;
 }
+/** ADR-0017: a board choice: what it is (nominal) and the limits the run enforces (requested budget). */
+export interface LaunchHardware {
+  id: string; source: "example" | "saved"; label: string; name: string; module: string; board: string;
+  ram_mib: number; cpus: number; memory_mib: number; cv_threads: number | null; receiver_profile: string;
+}
 export interface LaunchOptions {
-  profiles: string[]; hardware: { id: string; label: string; module: string | null; ram_mib: number | null }[];
+  profiles: string[]; hardware: LaunchHardware[];
   media: string[]; image: string; sampling_interval_s: number; frame_log_max_s: number;
   limits: { measure_s: number; measure_frames: number; warmup_s: number };
 }

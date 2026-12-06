@@ -268,7 +268,7 @@ function ConfigForm({ st, videos, onRun, busy }:
           <label>Field <select value={sweepField} onChange={(e) => setSweepField(e.target.value)} data-testid="exp-sweep-field">
             <option value="">none (single run)</option>
             {Object.entries(SWEEPABLE).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}</select></label>
-          <label style={{ gridColumn: "span 2" }}>Values (comma separated)
+          <label className="full-row">Values (comma separated)
             <input value={sweepValues} disabled={!sweepField} placeholder="e.g. 160, 320, 640" onChange={(e) => setSweepValues(e.target.value)} data-testid="exp-sweep-values" /></label>
         </div>
       </fieldset>

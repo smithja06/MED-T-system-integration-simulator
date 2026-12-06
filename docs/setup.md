@@ -1,6 +1,6 @@
 # Setup (Windows, Linux, Docker)
 
-Release 0.9.0rc1. Raspberry Pi (headless runner): [raspberry-pi.md](raspberry-pi.md). Example hardware
+Release 0.10.0rc1. Raspberry Pi (headless runner): [raspberry-pi.md](raspberry-pi.md). Example hardware
 configurations: [examples/hardware/](../examples/hardware/).
 
 Validated on 2026-11-29 with Windows 11 Pro, **Python 3.14.2**, **Node 24.13** and npm 11.21. These are the only versions that have been exercised. Docker is **not** required.
