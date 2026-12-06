@@ -417,6 +417,13 @@ def test_deadline_before_exhaustion(monkeypatch, clock):
 def test_finite_video_shorter_than_the_window(tmp_path, monkeypatch, clock):
     r = vrt(monkeypatch, clock, {}, clip(tmp_path, monkeypatch, 6), measure_s=1.0)  # 6 frames at 20 fps = 0.3 s
     assert r["status"] == "incomplete" and r["window"]["end"] == "input_ended"
+    assert ev(r)["input_end"] is not None
+
+
+@pytest.mark.timing  # wall-clock tolerance: failed on the macOS runner at 0.366 s (TD-06)
+def test_finite_video_shorter_than_the_window_ends_at_its_length(tmp_path, monkeypatch, clock):
+    r = vrt(monkeypatch, clock, {}, clip(tmp_path, monkeypatch, 6), measure_s=1.0)  # 6 frames at 20 fps = 0.3 s
+    assert r["status"] == "incomplete" and r["window"]["end"] == "input_ended"
     assert ev(r)["input_end"] == pytest.approx(0.25, abs=0.1)
 
 
