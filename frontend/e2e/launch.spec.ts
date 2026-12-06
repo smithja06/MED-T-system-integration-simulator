@@ -44,12 +44,25 @@ test("review a run frame by frame: values, overlay and image match the record", 
   await expect(page.getByTestId("launch-result")).toContainText("Result: completed", { timeout: 60_000 });
   await page.getByTestId("launch-view-frames").click();
   await expect(page.getByTestId("fv-verified")).toContainText("✓ verified", { timeout: 20_000 });
-  await expect(page.getByTestId("fv-overlay").locator("rect")).toHaveCount(24);
-  for (let i = 0; i < 3; i++) await page.getByTestId("fv-next").click();
-  await expect(page.getByTestId("fv-position")).toHaveText(/^4 \//);
   const id = await page.evaluate(async () => (await (await fetch("/api/constrained")).json()).runs
     .find((r: { name: string }) => r.name === "e2e-launch-view").id);
-  const d = await page.evaluate(async (id) => (await fetch(`/api/constrained/${id}/frames/3`)).json(), id);
+  const kinds: string[] = await page.evaluate(async (id) => (await (await fetch(`/api/constrained/${id}/frames`)).json()).series.k, id);
+  // a slower machine supersedes some frames in real time: those are shown as superseded, with no values of their own
+  const sup = kinds.indexOf("s");
+  if (sup >= 0) {
+    await page.getByTestId("fv-slider").fill(String(sup));
+    await expect(page.getByTestId("fv-status")).toContainText("superseded");
+    await expect(page.getByTestId("fv-overlay")).toHaveCount(0);
+    await page.getByTestId("fv-slider").fill("0");
+  }
+  const target = kinds.findIndex((k, i) => i >= 3 && k === "f"); // the first completed frame from the 4th on
+  expect(target).toBeGreaterThanOrEqual(3);
+  await expect(page.getByTestId("fv-position")).toHaveText(/^1 \//);
+  for (let i = 0; i < target; i++) await page.getByTestId("fv-next").click();
+  await expect(page.getByTestId("fv-position")).toHaveText(new RegExp(`^${target + 1} /`));
+  await expect(page.getByTestId("fv-overlay").locator("rect")).toHaveCount(24);
+  const d = await page.evaluate(async ([id, i]) => (await fetch(`/api/constrained/${id}/frames/${i}`)).json(), [id, target] as const);
+  expect(d.line.k).toBe("f");
   await expect(page.getByTestId("fv-fid")).toContainText(`id ${d.line.fid} · source index ${d.line.src}`);
   await expect(page.getByTestId("fv-total")).toContainText(d.line.ms.total.toFixed(3));
   await expect(page.getByTestId("fv-wire")).toHaveText(d.line.wire ?? "no packet (not actionable)");
