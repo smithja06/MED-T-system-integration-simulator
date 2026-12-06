@@ -203,7 +203,7 @@ def test_launch_argument_list(tmp_path):
         m.argv(L.LaunchSpec(name="x", target="hardware", hardware="example:nope"))
 
 
-def test_launcher_values_that_look_like_numbers_stay_text():
+def _launcher_module():
     spec = importlib.util.spec_from_file_location("medt_container_t", ROOT / "scripts" / "medt_container.py")
     mc = importlib.util.module_from_spec(spec)
     sys.path.insert(0, str(ROOT / "scripts"))
@@ -211,6 +211,32 @@ def test_launcher_values_that_look_like_numbers_stay_text():
         spec.loader.exec_module(mc)
     finally:
         sys.path.pop(0)
+    return mc
+
+
+def test_a_local_run_needs_no_docker(tmp_path, monkeypatch):
+    """Regression (macOS CI): a --local run must not touch Docker, not even the CLI."""
+    mc = _launcher_module()
+
+    def no_docker(*_a, **_k):
+        raise FileNotFoundError("docker")
+    monkeypatch.setattr(mc.C, "DockerAPI", no_docker)
+    seen = {}
+
+    class FakeLocal:
+        def __init__(self, **kw):
+            seen.update(kw)
+    monkeypatch.setattr(mc.C, "LocalRun", FakeLocal)
+    monkeypatch.setattr(mc, "_run", lambda r, control_stdin=False: {"id": "x", "status": "completed", "reason": None})
+    assert mc.main(["embedded", "--local", "--name=x", f"--out-root={tmp_path}", "--mode=throughput",
+                    "--measure-frames=10"]) == 0
+    assert seen["name"] == "x"
+    with pytest.raises(FileNotFoundError):  # container commands still need Docker
+        mc.main(["embedded", "--name=x", f"--out-root={tmp_path}"])
+
+
+def test_launcher_values_that_look_like_numbers_stay_text():
+    mc = _launcher_module()
     assert mc._spec_value("video", "2024clip.avi") == "2024clip.avi"
     assert mc._spec_value("fps", "30") == 30 and mc._spec_value("frame_log", "true") is True
     assert mc._spec_value("frame_log_max_s", "600") == 600

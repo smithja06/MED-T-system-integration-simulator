@@ -170,14 +170,14 @@ def main(argv=None) -> int:
     dp.add_argument("--video")
     dp.add_argument("--arm", action="store_true")
     a = ap.parse_args(argv)
-    api = C.DockerAPI()
+    local = a.cmd == "embedded" and a.local
+    api = None if local else C.DockerAPI()  # a local run needs no Docker (not even the CLI)
     if a.cmd == "env":
         print(json.dumps(C.environment(api), indent=1))
         return 0
     hw = _hardware(a)
     out_root = Path(a.out_root)
     progress = _progress_printer(a.progress_json)
-    local = a.cmd == "embedded" and a.local
     prof = None if local else _profile(a, api, hw)  # a local run has no container limits (and needs no Docker)
     media = Path(a.media_dir) if Path(a.media_dir).is_dir() else None
     kw = dict(profile=prof, out_root=out_root, media_dir=media, image=a.image, interval_s=a.interval,
