@@ -113,6 +113,21 @@ describe("Launch panel: boards", () => {
   });
 });
 
+describe("Launch panel: a server older than the page", () => {
+  it("still lists every board (no source, no limits) and says to restart the server", async () => {
+    const old = [{ id: "saved:Desktop_default", label: "Desktop default (saved)", module: "cm4", ram_mib: 2048 },
+      { id: "example:03_cm4_1gb_constrained", label: "CM4 1 GB - Docker-constrained (example)", module: "cm4", ram_mib: 1024 },
+      { id: "example:99_mystery", label: "Mystery board (example)", module: "custom", ram_mib: 512 }];
+    status = { ...idle, options: { ...options, hardware: old } } as unknown as LaunchStatus;
+    render(<ConstrainedLaunch onFinished={() => undefined} onViewFrames={() => undefined} />);
+    const sel = (await screen.findByTestId("launch-hardware")) as HTMLSelectElement;
+    expect([...sel.options].map((o) => o.value).sort()).toEqual(old.map((h) => h.id).sort()); // none dropped
+    expect([...sel.options].map((o) => o.text)).not.toContain(expect.stringMatching(/undefined|NaN/));
+    expect(screen.getByTestId("launch-old-server").textContent).toMatch(/Restart the server/);
+    expect(screen.getByTestId("launch-summary").textContent).not.toMatch(/undefined|NaN|the ,/);
+  });
+});
+
 describe("Frame viewer", () => {
   it("shows the recorded values, the nearest external sample and a verified image; a missing category is not a crash", async () => {
     render(<FrameViewer runId="r1" onClose={() => undefined} />);

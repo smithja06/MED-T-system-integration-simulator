@@ -200,6 +200,7 @@ def test_every_board_size_is_offered_with_the_limits_it_enforces(tmp_path):
     assert by["example:16_pi_zero_2_w_constrained"]["receiver_profile"] == "legacy16"
     order = [(o["module"], o["ram_mib"]) for o in opts]
     assert order.index(("cm4", 8192)) < order.index(("cm5", 2048))  # grouped by board, then RAM
+    assert order.index(("pi_zero", 512)) < order.index(("pi_zero_2_w", 512))  # the original Zero, then the Zero 2 W
     m = L.LaunchManager(None, None, tmp_path, enabled=True, in_container=False, python="py")
     for o in opts:  # every offered board resolves to a configuration file the launcher can read
         a = m.argv(L.LaunchSpec(name="x", target="hardware", hardware=o["id"]))

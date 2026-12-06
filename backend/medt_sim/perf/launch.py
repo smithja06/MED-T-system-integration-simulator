@@ -96,7 +96,7 @@ def _num(v: float) -> str:
     return f"{v:g}" if isinstance(v, float) else str(int(v))
 
 
-BOARD_ORDER = {"cm4": 0, "cm5": 1, "pi_zero_2_w": 2, "pi_zero": 3, "custom": 4}
+BOARD_ORDER = {"cm4": 0, "cm5": 1, "pi_zero": 2, "pi_zero_2_w": 3, "custom": 4}
 BOARD_SHORT = {"cm4": "CM4", "cm5": "CM5", "pi_zero_2_w": "Pi Zero 2 W", "pi_zero": "Pi Zero", "custom": "Custom"}
 
 

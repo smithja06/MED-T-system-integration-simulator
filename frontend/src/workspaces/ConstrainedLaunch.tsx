@@ -15,13 +15,16 @@ const PROFILES: Record<string, [string, number | null, number | null]> = {
   severe: ["Severe", 1, 256], desktop: ["Desktop (no limit)", null, null], custom: ["Custom", null, null],
 };
 const SCENES = ["global_translation", "translating_object", "static_shapes", "uniform"];
-const GROUPS: [string, (h: LaunchHardware) => boolean][] = [
-  ["Compute Module 4", (h) => h.source === "example" && h.module === "cm4"],
-  ["Compute Module 5", (h) => h.source === "example" && h.module === "cm5"],
-  ["Raspberry Pi Zero", (h) => h.source === "example" && (h.module === "pi_zero" || h.module === "pi_zero_2_w")],
-  ["Other examples", (h) => h.source === "example" && !["cm4", "cm5", "pi_zero", "pi_zero_2_w"].includes(h.module)],
-  ["Your saved configurations", (h) => h.source === "saved"],
-];
+// every board lands in exactly one group: anything the server sends that matches none (an unknown module, or an
+// older server that does not say where a board came from) goes to "Other boards", never out of the list
+const GROUPS = ["Compute Module 4", "Compute Module 5", "Raspberry Pi Zero", "Your saved configurations", "Other boards"];
+const groupOf = (h: LaunchHardware) => h.source === "saved" ? "Your saved configurations"
+  : h.source !== "example" ? "Other boards"
+  : h.module === "cm4" ? "Compute Module 4" : h.module === "cm5" ? "Compute Module 5"
+  : h.module === "pi_zero" || h.module === "pi_zero_2_w" ? "Raspberry Pi Zero" : "Other boards";
+const sourceOf = (h: LaunchHardware): LaunchHardware => (h.source ? h
+  : { ...h, source: h.id.startsWith("saved:") ? "saved" : h.id.startsWith("example:") ? "example" : h.source });
+const hasLimits = (h: LaunchHardware) => typeof h.cpus === "number" && typeof h.memory_mib === "number";
 const RECEIVER: Record<string, string> = { experimental24: "24-patch (6×4) receiver", legacy16: "16-patch (4×4) legacy receiver" };
 const mib = (m: number) => (m >= 1024 && m % 1024 === 0 ? `${m / 1024} GiB` : `${m} MiB`);
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "run";
@@ -86,7 +89,7 @@ export function ConstrainedLaunch({ onFinished, onViewFrames }: {
   useEffect(() => { if (st?.enabled && needsDocker && !pre && !preBusy) checkDocker(); },
     [st?.enabled, needsDocker, pre, preBusy, checkDocker]);
   // preselect the first board once the options arrive
-  const boards = st?.options?.hardware ?? [];
+  const boards = (st?.options?.hardware ?? []).map(sourceOf);
   useEffect(() => { if (spec.hardware == null && boards.length) set({ hardware: boards[0].id }); }, [boards.length, spec.hardware]); // eslint-disable-line react-hooks/exhaustive-deps
   const board = boards.find((h) => h.id === spec.hardware) ?? null;
   // the run's name follows the choice until the user types one
@@ -121,14 +124,14 @@ export function ConstrainedLaunch({ onFinished, onViewFrames }: {
 
   // one plain sentence describing exactly what will run
   const prof = PROFILES[spec.profile ?? ""];
-  const limits = spec.target === "hardware" ? (board ? `a Docker container limited to ${board.cpus} CPU${board.cpus === 1 ? "" : "s"} and ${mib(board.memory_mib)}` : "a Docker container")
+  const limits = spec.target === "hardware" ? (board && hasLimits(board) ? `a Docker container limited to ${board.cpus} CPU${board.cpus === 1 ? "" : "s"} and ${mib(board.memory_mib)}` : "a Docker container")
     : spec.target === "local" ? "directly on this computer, with no limits"
     : spec.profile === "custom" ? `a Docker container limited to ${spec.cpus ?? "unlimited"} CPU${spec.cpus === 1 ? "" : "s"} and ${spec.memory_mib ? mib(spec.memory_mib) : "unlimited memory"}`
     : prof?.[1] != null ? `a Docker container limited to ${prof[1]} CPU${prof[1] === 1 ? "" : "s"} and ${mib(prof[2]!)}` : "a Docker container without extra limits";
-  const what = spec.target === "hardware" && board
+  const what = spec.target === "hardware" && board && hasLimits(board) && board.board && board.ram_mib
     ? `${board.board} ${board.ram_mib >= 1024 ? `${board.ram_mib / 1024} GB` : `${board.ram_mib} MB`} (budget: ${Math.round((board.memory_mib / board.ram_mib) * 100)} % of its RAM${board.cv_threads ? `, ${board.cv_threads} OpenCV thread${board.cv_threads === 1 ? "" : "s"}` : ""})`
     : null;
-  const receiver = spec.target === "hardware" ? (board ? RECEIVER[board.receiver_profile] ?? board.receiver_profile : "") : RECEIVER[spec.receiver_profile ?? "experimental24"];
+  const receiver = spec.target === "hardware" ? (board?.receiver_profile ? RECEIVER[board.receiver_profile] ?? board.receiver_profile : "") : RECEIVER[spec.receiver_profile ?? "experimental24"];
   const input = spec.source === "synthetic" ? `a synthetic ${(spec.scene ?? "").replace(/_/g, " ")} scene at ${spec.fps} fps`
     : spec.video ? `the video ${spec.video}` : "a video (choose one)";
   const duration = spec.mode === "realtime" ? `${spec.warmup_s} s warm-up, then ${spec.measure_s} s measured in real time`
@@ -150,14 +153,17 @@ export function ConstrainedLaunch({ onFinished, onViewFrames }: {
             {spec.target === "hardware" && <label className="wide">Board<select value={spec.hardware ?? ""} data-testid="launch-hardware"
               onChange={(e) => set({ hardware: e.target.value || null })}>
               {!boards.length && <option value="">no board configurations found</option>}
-              {GROUPS.map(([g, f]) => {
-                const hs = boards.filter(f);
+              {GROUPS.map((g) => {
+                const hs = boards.filter((h) => groupOf(h) === g);
                 return hs.length ? <optgroup key={g} label={g}>
-                  {hs.map((h) => <option key={h.id} value={h.id} title={h.name}>
-                    {h.label.length > 44 ? `${h.label.slice(0, 43).trimEnd()}…` : h.label} · {h.cpus} CPU, {mib(h.memory_mib)}</option>)}
+                  {hs.map((h) => <option key={h.id} value={h.id} title={h.name || h.label}>
+                    {h.label.length > 44 ? `${h.label.slice(0, 43).trimEnd()}…` : h.label}
+                    {hasLimits(h) ? ` · ${h.cpus} CPU, ${mib(h.memory_mib)}` : ""}</option>)}
                 </optgroup> : null;
               })}
             </select></label>}
+            {spec.target === "hardware" && boards.some((h) => !hasLimits(h)) && <p className="notice small wide" data-testid="launch-old-server">
+              The server is older than this page, so the boards' limits are not shown. Restart the server to see them.</p>}
             {spec.target === "profile" && <label>Profile<select value={spec.profile} data-testid="launch-profile"
               onChange={(e) => set({ profile: e.target.value })}>
               {o.profiles.map((p) => { const v = PROFILES[p]; return <option key={p} value={p}>
@@ -218,7 +224,7 @@ export function ConstrainedLaunch({ onFinished, onViewFrames }: {
         </div>
       </div>
       <p className="launch-summary small" data-testid="launch-summary">
-        <b>This run:</b> the embedded workload {what ? <>for <b>{what}</b> </> : null}{spec.target === "local" ? limits : <>in {limits}</>}, with the {receiver}, processing {input}; {duration}.
+        <b>This run:</b> the embedded workload {what ? <>for <b>{what}</b> </> : null}{spec.target === "local" ? limits : <>in {limits}</>}{receiver ? <>, with the {receiver}</> : null}, processing {input}; {duration}.
         {spec.target !== "local" && <span className="muted"> The limits copy the board's cores and memory, not its processor speed.</span>}
       </p>
       {needsDocker && (
