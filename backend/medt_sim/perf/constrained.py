@@ -280,7 +280,11 @@ class ConstrainedStore:
         for f in self._files():
             r = self._load(f)
             if r is not None:
-                out.append(summarize(r))
+                row = summarize(r)
+                # "frames" is offered only while the saved per-frame record is on disk (it is kept across restarts
+                # in the run's directory; a record whose frames file was removed is listed without it)
+                row["frame_log"] = row["frame_log"] and (f.parent / "frames.jsonl.gz").is_file()
+                out.append(row)
         return out
 
     def run_dir(self, rid: str) -> Optional[Path]:

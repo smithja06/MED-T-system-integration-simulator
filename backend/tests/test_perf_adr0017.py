@@ -405,3 +405,30 @@ def test_frames_api(tmp_path):
         (tmp_path / "con" / "run-2" / "record.json").write_text(json.dumps({"id": "run-2", "name": "run-2"}))
         assert cl.get("/api/constrained/run-2/frames").json()["error"] == "no_frame_log"
     e.shutdown()
+
+
+def test_saved_frames_are_kept_across_server_restarts(tmp_path):
+    """A run's frames live in its own directory under the constrained results folder: a new server (a new session)
+    lists the run with its frames and serves the same frames and verified images. A run whose frames file was removed
+    is listed without frames instead of offering a viewer that cannot open."""
+    _run(tmp_path / "con")
+    seen = []
+    for _ in range(2):  # two separate servers over the same folder, as after a restart
+        e = Engine()
+        app = create_app(e, serve_frontend=False, token=TOKEN, results_dir=tmp_path / "res",
+                         constrained_dir=tmp_path / "con", hardware_dir=tmp_path / "hw")
+        with TestClient(app) as cl:
+            assert [r["frame_log"] for r in cl.get("/api/constrained").json()["runs"]] == [True]
+            s = cl.get("/api/constrained/run-1/frames").json()
+            img = cl.get("/api/constrained/run-1/frames/3/image")
+            assert img.headers["X-Frame-Verified"] == "verified"
+            seen.append((s["count"], s["series"]["fid"], img.content))
+        e.shutdown()
+    assert seen[0] == seen[1] and seen[0][0] == 45
+    (tmp_path / "con" / "run-1" / FILE_NAME).unlink()
+    e = Engine()
+    app = create_app(e, serve_frontend=False, token=TOKEN, results_dir=tmp_path / "res",
+                     constrained_dir=tmp_path / "con", hardware_dir=tmp_path / "hw")
+    with TestClient(app) as cl:
+        assert [r["frame_log"] for r in cl.get("/api/constrained").json()["runs"]] == [False]
+    e.shutdown()

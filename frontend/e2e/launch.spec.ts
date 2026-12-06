@@ -44,6 +44,12 @@ test("review a run frame by frame: values, overlay and image match the record", 
   await expect(page.getByTestId("launch-result")).toContainText("Result: completed", { timeout: 60_000 });
   await page.getByTestId("launch-view-frames").click();
   await expect(page.getByTestId("fv-verified")).toContainText("✓ verified", { timeout: 20_000 });
+  // the viewer opens inside Constrained runs, directly under Start a run and above the list of previous runs
+  const box = async (t: string) => (await page.getByTestId(t).boundingBox())!.y;
+  expect(await box("launch-panel")).toBeLessThan(await box("frame-viewer"));
+  expect(await box("frame-viewer")).toBeLessThan(await box("cr-table"));
+  await expect(page.getByTestId("constrained-runs").getByTestId("frame-viewer")).toHaveCount(1);
+  await expect(page.getByTestId("frame-viewer")).toBeInViewport();
   const id = await page.evaluate(async () => (await (await fetch("/api/constrained")).json()).runs
     .find((r: { name: string }) => r.name === "e2e-launch-view").id);
   const kinds: string[] = await page.evaluate(async (id) => (await (await fetch(`/api/constrained/${id}/frames`)).json()).series.k, id);

@@ -441,8 +441,10 @@ the embedded workload ("Start a run", below).
     frame counts, limit verification and the container's CPU and memory (external monitor, 0.25 s).
   - Cancel sends `cancel` to the launcher, which stops and removes the container; the record says `cancelled`.
 - **Frames (ADR-0017).** Runs started from the dashboard keep a per-frame record (`frames.jsonl.gz`, about 0.35 KiB
-  per frame; every frame for the first 600 s, the rest counted). "frames" in the table, or "view frames" after a run,
-  opens the viewer:
+  per frame; every frame for the first 600 s, the rest counted). The record is saved in the run's own folder,
+  `results/constrained/<run id>/`, next to `record.json`, so it stays available after the server restarts and in any
+  later session; a run is offered as "view frames" only while that file exists. "view frames" in the list of previous
+  runs, or after a run, opens the viewer directly under *Start a run*, above the list:
   - timelines of processing time, CPU and memory (per frame from the workload's own readings: the container's cgroup
     inside a container, the process otherwise), with the external samples as dots; click to go to a frame;
   - step, play at the recorded pace, jump to the slowest frame or the next superseded one;

@@ -4,7 +4,7 @@
  * it never talks to Docker itself), or are imported. Every figure keeps its
  * workload boundary, resource profile, platform and mode beside it. Desktop/container measurements, never CM4.
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api, exportUrls } from "../api/client";
 import type { ConstrainedComparison, ConstrainedRow } from "../contracts/perf";
 import { ConstrainedLaunch } from "./ConstrainedLaunch";
@@ -103,6 +103,9 @@ export function ConstrainedRuns() {
   const [cmp, setCmp] = useState<ConstrainedComparison | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [viewer, setViewer] = useState<string | null>(null);
+  // the frame viewer opens directly under "Start a run", above the list of runs, and is scrolled into view
+  const viewerRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (viewer) viewerRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" }); }, [viewer]);
   const load = useCallback(() => {
     api.constrained().then((d) => { setRows(d.runs); setErr(null); })
       .catch((e) => setErr(e instanceof ApiError ? e.message : String(e)));
@@ -129,6 +132,18 @@ export function ConstrainedRuns() {
         profiles, verified limits, external cgroup monitoring) or imported. A complete-simulator container and the isolated
         embedded workload are different work: compare stage timings, not total CPU or FPS.</p>
       <ConstrainedLaunch onFinished={load} onViewFrames={(id) => { setViewer(id); load(); }} />
+      {viewer && <div ref={viewerRef} className="cr-viewer" data-testid="cr-viewer">
+        <FrameViewer key={viewer} runId={viewer} onClose={() => setViewer(null)} /></div>}
+      <h3 className="small cr-list-title">Previous runs</h3>
+      <div className="actions cr-actions">
+        <button type="button" disabled={sel.length < 2} data-testid="cr-compare"
+          onClick={() => api.compareConstrained(sel).then(setCmp).catch((e) => setMsg(String(e)))}>Compare {sel.length || ""}</button>
+        {sel.length ? <a href={exportUrls.constrainedCsv(sel)} download data-testid="cr-csv">Export CSV</a> : <span className="muted">Export CSV</span>}
+        {sel.length === 1 && <a href={exportUrls.constrainedJson(sel[0])} download={`${sel[0]}.json`}>record JSON</a>}
+        <label className="small">Import record <input type="file" accept="application/json,.json" data-testid="cr-import"
+          onChange={(e) => void onImport(e.target.files?.[0])} /></label>
+        {msg && <span className="small" data-testid="cr-msg">{msg}</span>}
+      </div>
       {err && <p className="muted" data-testid="cr-unavailable">Constrained results unavailable: {err}</p>}
       {rows && rows.length === 0 && <p className="muted" data-testid="cr-empty">No constrained runs yet.</p>}
       {rows && rows.length > 0 && (
@@ -140,7 +155,7 @@ export function ConstrainedRuns() {
               <td><input type="checkbox" checked={sel.includes(r.id)} onChange={() => toggle(r.id)} aria-label={`select ${r.name}`} /></td>
               <td>{r.name}{r.imported ? <span className="pill neutral">imported</span> : null}
                 {r.frame_log ? <button type="button" className="link" data-testid={`cr-frames-${r.id}`}
-                  onClick={() => setViewer(r.id)}> frames</button> : null}</td>
+                  onClick={() => setViewer(r.id)}> view frames</button> : null}</td>
               <td className={`res-${r.status}`} title={r.reason ?? ""}>{r.status}
                 {!r.valid_constrained_trial ? <span className="pill neutral">diagnostic</span> : null}</td>
               <td>{BOUNDARY[r.workload] ?? r.workload}</td>
@@ -157,15 +172,6 @@ export function ConstrainedRuns() {
             </tr>))}</tbody>
         </table></div>
       )}
-      <div className="actions">
-        <button type="button" disabled={sel.length < 2} data-testid="cr-compare"
-          onClick={() => api.compareConstrained(sel).then(setCmp).catch((e) => setMsg(String(e)))}>Compare {sel.length || ""}</button>
-        {sel.length ? <a href={exportUrls.constrainedCsv(sel)} download data-testid="cr-csv">Export CSV</a> : <span className="muted">Export CSV</span>}
-        {sel.length === 1 && <a href={exportUrls.constrainedJson(sel[0])} download={`${sel[0]}.json`}>record JSON</a>}
-        <label className="small">Import record <input type="file" accept="application/json,.json" data-testid="cr-import"
-          onChange={(e) => void onImport(e.target.files?.[0])} /></label>
-        {msg && <span className="small" data-testid="cr-msg">{msg}</span>}
-      </div>
       {first && <Details r={first} />}
       {cmp && (
         <div data-testid="cr-comparison">
@@ -189,6 +195,5 @@ export function ConstrainedRuns() {
         </div>
       )}
     </section>
-    {viewer && <FrameViewer runId={viewer} onClose={() => setViewer(null)} />}
   </>);
 }

@@ -260,3 +260,6 @@ pre.wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
 .fv-bar-fill { display: block; height: 100%; background: #0ea5e9; border-radius: 0 4px 4px 0; }
 .fv-bar-v { text-align: right; }
 .fv-patches { max-height: 260px; }
+.cr-viewer { margin: 10px 0; scroll-margin-top: 8px; }
+.cr-actions { position: static; flex-wrap: wrap; } /* belongs to the run list; must not float over the frame viewer */
+.cr-list-title { margin: 14px 0 0; }
