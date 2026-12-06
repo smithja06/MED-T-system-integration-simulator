@@ -18,6 +18,14 @@ Phase 6A (hardware configurations; limits derived from the saved HardwareConfig 
     python scripts/medt_container.py deploy --hardware-config hw.json --port 9750 --duration-s 60 [--arm]
         (then on the host: python -m medt_sim.hardware.bridge serial --connect 127.0.0.1:9750 --serial COM5 --arm)
 
+ADR-0017 (the dashboard starts this launcher for embedded runs; also usable by hand):
+
+    python scripts/medt_container.py embedded --profile cm4_budget --frame-log true --interval 0.25 --progress-json
+
+    --progress-json   one "MEDT_PROGRESS {json}" line per phase change and per second while running (stdout)
+    --control-stdin   a "cancel" line, or end of input, cancels the run (the container is stopped and removed)
+    --out-root DIR    where run directories are created (default results/constrained)
+
 Results: results/constrained/<id>/record.json (gitignored). Load them in the Performance Laboratory
 ("Constrained runs"). Exit code 0 when the experiment record was written (whatever the experiment outcome).
 """
@@ -25,8 +33,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import signal
 import sys
+import threading
+import typing
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -61,17 +72,50 @@ def _profile(a, api, hw=None):
     return p
 
 
+def _spec_value(field: str, val: str):
+    """A command-line value for an EmbeddedSpec field. Text fields (video file name, scene, ...) stay text even when
+    they look like numbers (a video named '2024clip.mp4'); other fields are parsed as JSON literals."""
+    ann = EmbeddedSpec.model_fields[field].annotation
+    if ann is str or str in typing.get_args(ann) or typing.get_origin(ann) is typing.Literal:
+        return val
+    return json.loads(val) if val[:1] in "0123456789-[{" or val in ("true", "false", "null") else val
+
+
 def _hw_block(hw) -> dict:
     return {"config": hw.model_dump(mode="json"), **hw.describe(),
             "note": "Nominal module and requested budget; the verified limits are in this record. A CPU quota on "
                     "this host does not reproduce the module's processor speed."}
 
 
-def _run(r: C.ContainerRun) -> dict:
+def _progress_printer(enabled: bool):
+    if not enabled:
+        return None
+
+    def emit(ev: dict) -> None:
+        print("MEDT_PROGRESS " + json.dumps(ev, default=str), flush=True)
+    return emit
+
+
+def _control_stdin(cancel_evt) -> None:
+    """ADR-0017: the parent controls the run over stdin: 'cancel', or end of input (the parent exited), cancels."""
+    def watch():
+        for line in sys.stdin:
+            if line.strip() == "cancel":
+                break
+        print("[controller] cancel requested on stdin", file=sys.stderr, flush=True)
+        cancel_evt.set()
+    threading.Thread(target=watch, name="control-stdin", daemon=True).start()
+
+
+def _run(r, control_stdin: bool = False) -> dict:
     def on_int(*_):
         print("[controller] cancelling (docker stop) ...", file=sys.stderr)
         r.cancel_evt.set()
     signal.signal(signal.SIGINT, on_int)
+    if control_stdin:
+        _control_stdin(r.cancel_evt)
+    if isinstance(r, C.LocalRun):
+        return r.run()
     rec = r.run()
     v = rec.get("verification") or {}
     w = (rec.get("resources") or {}).get("measurement_window") or {}
@@ -100,6 +144,9 @@ def main(argv=None) -> int:
     common.add_argument("--deadline-s", type=float, default=1200.0)
     common.add_argument("--media-dir", default=str(ROOT / "media"))
     common.add_argument("--hardware-config", help="Phase 6A: saved HardwareConfig JSON (derives the limits)")
+    common.add_argument("--out-root", default=str(OUT), help="directory for run directories (ADR-0017)")
+    common.add_argument("--progress-json", action="store_true", help="ADR-0017: MEDT_PROGRESS lines on stdout")
+    common.add_argument("--control-stdin", action="store_true", help="ADR-0017: 'cancel' or EOF on stdin cancels")
     v = sub.add_parser("verify", parents=[common])
     v.add_argument("--which", choices=["cpu", "memory", "both"], default="both")
     e = sub.add_parser("embedded", parents=[common])
@@ -128,10 +175,13 @@ def main(argv=None) -> int:
         print(json.dumps(C.environment(api), indent=1))
         return 0
     hw = _hardware(a)
-    prof = _profile(a, api, hw)
+    out_root = Path(a.out_root)
+    progress = _progress_printer(a.progress_json)
+    local = a.cmd == "embedded" and a.local
+    prof = None if local else _profile(a, api, hw)  # a local run has no container limits (and needs no Docker)
     media = Path(a.media_dir) if Path(a.media_dir).is_dir() else None
-    kw = dict(profile=prof, out_root=OUT, media_dir=media, image=a.image, interval_s=a.interval,
-              deadline_s=a.deadline_s, platform_=a.platform, api=api)
+    kw = dict(profile=prof, out_root=out_root, media_dir=media, image=a.image, interval_s=a.interval,
+              deadline_s=a.deadline_s, platform_=a.platform, api=api, progress=progress)
     if a.cmd == "verify":
         checks = ["cpu", "memory"] if a.which == "both" else [a.which]
         for ch in checks:
@@ -145,7 +195,7 @@ def main(argv=None) -> int:
         for k in EmbeddedSpec.model_fields:
             val = getattr(a, "spec_" + k, None)
             if val is not None:
-                d[k] = json.loads(val) if val[:1] in "0123456789-[{" or val in ("true", "false", "null") else val
+                d[k] = _spec_value(k, val)
         if hw is not None:
             if d.get("profile", hw.tactile_profile) != hw.tactile_profile:
                 raise SystemExit(f"--receiver-profile contradicts the configuration's output ({hw.tactile_profile})")
@@ -155,11 +205,13 @@ def main(argv=None) -> int:
             d["hardware"] = _hw_block(hw)
         spec = EmbeddedSpec.model_validate(d).model_dump()
         if a.local:
-            rec = C.LocalRun(out_root=OUT, name=spec["name"], spec=spec).run()
+            if a.media_dir:
+                os.environ["MEDT_SIM_MEDIA_DIR"] = str(Path(a.media_dir).resolve())
+            rec = _run(C.LocalRun(out_root=out_root, name=spec["name"], spec=spec, progress=progress), a.control_stdin)
             rates = ((rec.get("workload_result") or {}).get("window") or {}).get("rates")
             print(json.dumps({"id": rec["id"], "status": rec["status"], "reason": rec["reason"], "rates": rates}, indent=1))
             return 0
-        _run(C.ContainerRun(workload="embedded_workload", name=spec["name"], spec=spec, **kw))
+        _run(C.ContainerRun(workload="embedded_workload", name=spec["name"], spec=spec, **kw), a.control_stdin)
         return 0
     if a.cmd == "endurance":
         args = ["--profile", a.receiver_profile, "--packets", str(a.packets), "--checkpoints", "20"]

@@ -1,11 +1,14 @@
 /**
  * Phase 5B: constrained runs in the Performance Laboratory. Records come from the host-side controller
- * (scripts/medt_container.py) or are imported; the simulator never launches containers. Every figure keeps its
+ * (scripts/medt_container.py), started in a terminal or, ADR-0017, from this card (the server runs the same launcher;
+ * it never talks to Docker itself), or are imported. Every figure keeps its
  * workload boundary, resource profile, platform and mode beside it. Desktop/container measurements, never CM4.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiError, api, exportUrls } from "../api/client";
 import type { ConstrainedComparison, ConstrainedRow } from "../contracts/perf";
+import { ConstrainedLaunch } from "./ConstrainedLaunch";
+import { FrameViewer } from "./FrameViewer";
 
 const NA = "unavailable";
 const n = (x: number | null | undefined, d = 1) => (x == null ? NA : x.toFixed(d));
@@ -99,6 +102,7 @@ export function ConstrainedRuns() {
   const [sel, setSel] = useState<string[]>([]);
   const [cmp, setCmp] = useState<ConstrainedComparison | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
+  const [viewer, setViewer] = useState<string | null>(null);
   const load = useCallback(() => {
     api.constrained().then((d) => { setRows(d.runs); setErr(null); })
       .catch((e) => setErr(e instanceof ApiError ? e.message : String(e)));
@@ -117,13 +121,14 @@ export function ConstrainedRuns() {
       setMsg(`import failed: ${e instanceof Error ? e.message : String(e)}`);
     }
   };
-  return (
+  return (<>
     <section className="panel contained" data-testid="constrained-runs">
       <h2>Constrained runs <span className="tag tag-measured">desktop / container measured · never CM4 performance</span>
         <button type="button" className="link" onClick={load}>refresh</button></h2>
       <p className="muted small">Launched on the host with <span className="mono">scripts/medt_container.py</span> (fixed resource
         profiles, verified limits, external cgroup monitoring) or imported. A complete-simulator container and the isolated
         embedded workload are different work: compare stage timings, not total CPU or FPS.</p>
+      <ConstrainedLaunch onFinished={load} onViewFrames={(id) => { setViewer(id); load(); }} />
       {err && <p className="muted" data-testid="cr-unavailable">Constrained results unavailable: {err}</p>}
       {rows && rows.length === 0 && <p className="muted" data-testid="cr-empty">No constrained runs yet.</p>}
       {rows && rows.length > 0 && (
@@ -133,7 +138,9 @@ export function ConstrainedRuns() {
           <tbody>{rows.map((r) => (
             <tr key={r.id} data-testid={`cr-row-${r.id}`}>
               <td><input type="checkbox" checked={sel.includes(r.id)} onChange={() => toggle(r.id)} aria-label={`select ${r.name}`} /></td>
-              <td>{r.name}{r.imported ? <span className="pill neutral">imported</span> : null}</td>
+              <td>{r.name}{r.imported ? <span className="pill neutral">imported</span> : null}
+                {r.frame_log ? <button type="button" className="link" data-testid={`cr-frames-${r.id}`}
+                  onClick={() => setViewer(r.id)}> frames</button> : null}</td>
               <td className={`res-${r.status}`} title={r.reason ?? ""}>{r.status}
                 {!r.valid_constrained_trial ? <span className="pill neutral">diagnostic</span> : null}</td>
               <td>{BOUNDARY[r.workload] ?? r.workload}</td>
@@ -182,5 +189,6 @@ export function ConstrainedRuns() {
         </div>
       )}
     </section>
-  );
+    {viewer && <FrameViewer runId={viewer} onClose={() => setViewer(null)} />}
+  </>);
 }

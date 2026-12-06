@@ -420,14 +420,38 @@ Raw results: `results/baselines/` (16 JSON files, gitignored, not committed).
 
 ## 11. Constrained runs (Phase 5B)
 
-Containers and constrained experiments are launched OUTSIDE the simulator by `scripts/medt_container.py` (see
-`docker.md`, `container-profiles.md`, ADR-0015). The Laboratory only reads the records it writes
-(`results/constrained/<id>/record.json`, `MEDT_SIM_CONSTRAINED_DIR`) and imports records from other machines.
+Containers and constrained experiments are run by the host launcher `scripts/medt_container.py` (see `docker.md`,
+`container-profiles.md`, ADR-0015). The Laboratory reads the records it writes (`results/constrained/<id>/record.json`,
+`MEDT_SIM_CONSTRAINED_DIR`) and imports records from other machines. Since ADR-0017 it can also start the launcher for
+the embedded workload ("Start a run", below).
 
 - **API.** `GET /api/constrained` (summaries), `GET /api/constrained/{id}` (full record),
   `GET /api/constrained/compare?ids=`, `GET /api/constrained/export.csv?ids=`, and `POST /api/constrained/import`.
-  Import is token-protected like every POST; it alone accepts up to 16 MiB, every other POST keeps 64 KiB. There is
-  no launch, stop or Docker route.
+  Import is token-protected like every POST; it alone accepts up to 16 MiB, every other POST keeps 64 KiB.
+- **Start a run (ADR-0017).** Only when the server was started with `--allow-container-launch`
+  (`MEDT_SIM_ALLOW_CONTAINER_LAUNCH=1`, `run_windows.ps1 -AllowContainerLaunch`); never inside a container.
+  - Routes: `GET /api/constrained/launch` (state, live usage, options), `GET /api/constrained/launch/preflight`
+    (Docker reachable, image present and recent enough), `POST /api/constrained/launch` (202, a `LaunchSpec`),
+    `POST /api/constrained/launch/cancel`. POSTs need the token; one run at a time (409 `launch_busy`).
+  - Targets: a resource profile (`cm4_budget`, ..., or custom CPUs/memory), a hardware configuration (saved or a
+    shipped `examples/hardware` Docker example; the launcher derives the limits and receiver), or a local process (no
+    container, no limits; for machines without Docker). Input: a synthetic scene or a video from the media folder.
+  - While it runs, the run holds experiment ownership: standalone and integrated sessions, Laboratory experiments and
+    hardware activation are refused (409), and a launch is refused while any of them runs. The panel shows the phase,
+    frame counts, limit verification and the container's CPU and memory (external monitor, 0.25 s).
+  - Cancel sends `cancel` to the launcher, which stops and removes the container; the record says `cancelled`.
+- **Frames (ADR-0017).** Runs started from the dashboard keep a per-frame record (`frames.jsonl.gz`, about 0.35 KiB
+  per frame; every frame for the first 600 s, the rest counted). "frames" in the table, or "view frames" after a run,
+  opens the viewer:
+  - timelines of processing time, CPU and memory (per frame from the workload's own readings: the container's cgroup
+    inside a container, the process otherwise), with the external samples as dots; click to go to a frame;
+  - step, play at the recorded pace, jump to the slowest frame or the next superseded one;
+  - the input frame rebuilt on the host with the 24 (or 16) patches, their category and motor state; **verified** only
+    when its fingerprint matches the one recorded during the run;
+  - stage timings, CPU over the 250 ms ending at the frame and since the previous frame, memory, the nearest external
+    sample with its time offset (never interpolated), the patch table and the V1 packet bytes.
+  - Routes: `GET /api/constrained/{id}/frames`, `.../frames/{i}`, `.../frames/{i}/image` (JPEG; `X-Frame-Verified`
+    is `verified` or `mismatch`; 409 when the input cannot be rebuilt, for example a changed video).
 - **Limits shown (Phase 5B.1).** Each run shows the requested limits, Docker's configured limits and the
   kernel-observed limits separately, with the verification state (`verified`, `MISMATCH`, `NOT verified`). Kernel
   values are labelled "effective" only when verified. Runs that are not valid constrained trials (not completed,

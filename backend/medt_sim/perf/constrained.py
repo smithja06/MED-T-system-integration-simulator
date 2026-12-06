@@ -53,6 +53,7 @@ def summarize(rec: dict) -> dict:
            "status": rec.get("status"), "reason": rec.get("reason"), "imported": bool(rec.get("_imported")),
            "workload": kind, "workload_label": WORKLOAD_LABELS.get(kind, kind),
            "execution": rec.get("execution", "container"),
+           "frame_log": bool(w.get("frame_log")),  # ADR-0017: a per-frame record exists for this run
            "profile": prof.get("name"), "profile_label": prof.get("label"),
            **_limits(rec),
            "architecture": _g(rec, "container", "image_architecture"),
@@ -281,6 +282,15 @@ class ConstrainedStore:
             if r is not None:
                 out.append(summarize(r))
         return out
+
+    def run_dir(self, rid: str) -> Optional[Path]:
+        """ADR-0017: the directory holding a run's record (and its frames.jsonl.gz, if any)."""
+        if not _ID.match(rid or ""):
+            return None
+        for d in (self.dir / rid, self.dir / "imported" / rid):
+            if (d / "record.json").is_file():
+                return d
+        return None
 
     def get(self, rid: str) -> Optional[dict]:
         if not _ID.match(rid or ""):

@@ -46,7 +46,15 @@ def main(argv=None) -> int:
                    help="Phase 6A: activate this saved HardwareConfig JSON at start (OpenCV threads, output profile)")
     p.add_argument("--container", action="store_true",
                    help="Bind 0.0.0.0 inside a container (requires MEDT_SIM_CONTAINER=1 in a container)")
+    p.add_argument("--allow-container-launch", action="store_true",
+                   default=os.environ.get("MEDT_SIM_ALLOW_CONTAINER_LAUNCH") == "1",
+                   help="ADR-0017: let the dashboard start constrained runs of the embedded workload (it runs "
+                        "scripts/medt_container.py; needs Docker for container runs). Off by default; refused in a "
+                        "container")
     args = p.parse_args(argv)
+    if args.container and args.allow_container_launch:
+        print("refusing --allow-container-launch inside a container (no Docker access by design)", file=sys.stderr)
+        return 2
     if args.container:
         if not in_container():
             print("refusing --container: not running in a container image with MEDT_SIM_CONTAINER=1",
@@ -61,7 +69,8 @@ def main(argv=None) -> int:
     if args.hardware_config:
         import json
         hw = json.loads(Path(args.hardware_config).read_text(encoding="utf-8"))
-    uvicorn.run(create_app(port=args.port, dev_origins=args.dev_origin, hardware_config=hw), host=args.host,
+    uvicorn.run(create_app(port=args.port, dev_origins=args.dev_origin, hardware_config=hw,
+                           allow_container_launch=args.allow_container_launch), host=args.host,
                 port=args.port,
                 log_level="info")
     return 0

@@ -1,7 +1,10 @@
 import type { CommsConfig, EngineStatus, SimulatorConfig } from "../contracts/generated";
 import type { PacketRecord } from "../contracts/comms";
 import type { IntegratedMessage, IntegrationConfig } from "../contracts/integrated";
-import type { Comparison, ConstrainedComparison, ConstrainedList, ExperimentSpec, ExperimentsStatus, PerfLive } from "../contracts/perf";
+import type {
+  Comparison, ConstrainedComparison, ConstrainedList, ExperimentSpec, ExperimentsStatus, FrameDetail, FrameSummary,
+  LaunchPreflight, LaunchSpec, LaunchStatus, PerfLive,
+} from "../contracts/perf";
 import type { HardwareConfig, HardwareStatus, PcaSnapshot, Registry, SavedConfig, TransportView, Validation } from "../contracts/hardware";
 
 export interface SourcesInfo {
@@ -120,6 +123,14 @@ export const api = {
   compareConstrained: (ids: string[]) =>
     request<ConstrainedComparison>("GET", `/api/constrained/compare?ids=${ids.map(encodeURIComponent).join(",")}`),
   importConstrained: (record: unknown) => request<{ imported: string }>("POST", "/api/constrained/import", record),
+  // ADR-0017: dashboard-started runs of the embedded workload, and per-frame review
+  launchStatus: () => request<LaunchStatus>("GET", "/api/constrained/launch"),
+  launchPreflight: () => request<LaunchPreflight>("GET", "/api/constrained/launch/preflight"),
+  launch: (spec: LaunchSpec) => request<LaunchStatus>("POST", "/api/constrained/launch", spec),
+  cancelLaunch: () => request<LaunchStatus>("POST", "/api/constrained/launch/cancel"),
+  frames: (id: string) => request<FrameSummary>("GET", `/api/constrained/${encodeURIComponent(id)}/frames`),
+  frame: (id: string, i: number) =>
+    request<FrameDetail>("GET", `/api/constrained/${encodeURIComponent(id)}/frames/${i}`),
   // Phase 6A hardware configuration
   hardware: () => request<HardwareStatus>("GET", "/api/hardware"),
   hardwareRegistry: () => request<Registry>("GET", "/api/hardware/registry"),
@@ -142,4 +153,5 @@ export const exportUrls = {
     `/api/experiments/export.csv?ids=${ids.map(encodeURIComponent).join(",")}&table=${table}`,
   constrainedCsv: (ids: string[]) => `/api/constrained/export.csv?ids=${ids.map(encodeURIComponent).join(",")}`,
   constrainedJson: (id: string) => `/api/constrained/${encodeURIComponent(id)}`,
+  frameImage: (id: string, i: number) => `/api/constrained/${encodeURIComponent(id)}/frames/${i}/image`,
 };

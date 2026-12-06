@@ -5,7 +5,9 @@
 **Context.** Phase 5B needs constrained desktop experiments that are trustworthy: limits that are really enforced,
 resource figures with honest boundaries and units, and a measurement of the computation intended for the Raspberry
 Pi CM4, separate from the whole simulator. Constraints:
-- the application must not gain Docker control (no socket, no launch API);
+- the application must not gain Docker control (no socket, no launch API). *Amended by ADR-0017: the simulator may
+  start the host launcher (`medt_container.py embedded`) with validated arguments when the operator enables it; still
+  no socket and no other Docker route.*
 - authentication and loopback-only exposure (ADR-0012) must hold inside containers;
 - desktop quotas must not be presented as CM4 speed.
 

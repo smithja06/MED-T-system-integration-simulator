@@ -58,6 +58,7 @@ from ..contracts import SyntheticSourceConfig, VideoSourceConfig, WebcamSourceCo
 from ..tactile.classify import classify_feature_frame
 from ..vision.pipeline import FeaturePipeline
 from . import cgroup
+from .framelog import FILE_NAME as FRAME_LOG_FILE, FrameLog, fingerprint
 
 SCHEMA = "medt-sim/embedded-workload/1"
 MAX_SAMPLES = 200_000  # per-frame timing values retained per series (bounded; truncation is reported)
@@ -108,6 +109,10 @@ class EmbeddedSpec(BaseModel):
     trace_frames: int = Field(24, ge=0, le=500, description="per-frame correctness trace (full instrumentation)")
     packets_keep: int = Field(64, ge=0, le=4096)
     hardware: Optional[dict] = Field(None, description="Phase 6A: hardware configuration snapshot (provenance only)")
+    frame_log: bool = Field(False, description="ADR-0017: write frames.jsonl.gz (every frame, with usage) next to the "
+                                               "result; its cost is part of the measurement")
+    frame_log_max_s: float = Field(600.0, gt=0, le=3600, description="frames after this many seconds are counted, "
+                                                                       "not logged")
 
     @model_validator(mode="after")
     def _check(self):
@@ -216,8 +221,11 @@ def environment() -> dict:
 
 
 class Workload:
-    def __init__(self, spec: EmbeddedSpec, cancel: Optional[threading.Event] = None, sink=None):
+    def __init__(self, spec: EmbeddedSpec, cancel: Optional[threading.Event] = None, sink=None,
+                 frame_log_path: Optional[Path] = None):
         self.spec = spec
+        self.frame_log_path = frame_log_path
+        self.flog: Optional[FrameLog] = None
         # Phase 6A: optional packet sink (deployment runner). Called with every prepared V1 frame AFTER the measured
         # boundary (commit), so it never changes the timed stages; it must not block (the transport queues).
         self.sink = sink
@@ -272,9 +280,11 @@ class Workload:
         t4 = time.perf_counter_ns()
         return (frame, frame_id, f, result, states, reason, wire, (t0, t1, t2, t3, t4))
 
-    def commit(self, rec: tuple, measured: bool, acquire_ms: Optional[float]) -> None:
+    def commit(self, rec: tuple, measured: bool, acquire_ms: Optional[float], extra_ms: Optional[dict] = None) -> None:
         """Record one computed frame. The wire id advances for every prepared packet (measured or not)."""
         frame, frame_id, f, result, states, reason, wire, (t0, t1, t2, t3, t4) = rec
+        if self.flog is not None:
+            self._log_frame(rec, measured, acquire_ms, extra_ms)
         if wire is not None and self.sink is not None:
             self.sink(wire, frame_id)
         if not measured:
@@ -324,12 +334,34 @@ class Workload:
                     "actionable": states is not None, "states": list(states) if states is not None else None,
                     "reason": (reason or "")[:160] or None, "wire_hex": wire.hex() if wire is not None else None})
 
+    def _log_frame(self, rec: tuple, measured: bool, acquire_ms: Optional[float], extra_ms: Optional[dict]) -> None:
+        frame, frame_id, f, result, states, reason, wire, (t0, t1, t2, t3, t4) = rec
+        ms = {"total": round((t4 - t0) / 1e6, 4), "classify": round((t2 - t1) / 1e6, 4),
+              "export": round((t3 - t2) / 1e6, 4), "encode": round((t4 - t3) / 1e6, 4),
+              **{k: round(v, 4) for k, v in f.stage_ms.items()}}
+        if acquire_ms is not None:
+            ms["acquire"] = round(acquire_ms, 4)
+        for k, v in (extra_ms or {}).items():
+            ms[k] = round(v, 4)
+        self.flog.frame(t4, {
+            "fid": frame_id, "src": frame.source_index, "st": round(f.source_time_s, 6), "m": measured,
+            "ps": [f.processed_size.width, f.processed_size.height], "ms": ms, "fp": fingerprint(frame.image_bgr),
+            "pid": [p.patch_id for p in f.patches],
+            "ed": [None if p.edge_density is None else round(p.edge_density, 5) for p in f.patches],
+            "mo": [None if p.motion_raw_px is None else round(p.motion_raw_px, 4) for p in f.patches],
+            "cat": [p.category for p in result.patches] if result is not None else None,
+            "s": list(states) if states is not None else None, "why": (reason or "")[:160] or None,
+            "fr": f.flow_reset_reason, "wire": wire.hex() if wire is not None else None,
+            "wid": self.wire_id if wire is not None else None})
+
     # ------------------------------------------------------------------ modes
     def run_throughput(self) -> dict:
         sp = self.spec
         src = _open_source(sp, self.vision)
         n_total = sp.warmup_frames + sp.measure_frames
         ev = Events(_now(), sp.max_duration_s)  # the cap covers warm-up + measurement from the moment the input is open
+        if self.flog is not None:
+            self.flog.start_clock(ev.start_ns)
         a_ns = b_ns = None
         cpu_a = cpu_b = None
         done = 0  # frames fully processed (warm-up + measured)
@@ -414,6 +446,8 @@ class Workload:
                  "error": None}
         t_start = _now()
         ev = Events(t_start, sp.max_duration_s)
+        if self.flog is not None:
+            self.flog.start_clock(t_start)
         deadline_ns = ev.deadline_ns
         a_ns = t_start + int(sp.warmup_s * 1e9)  # scheduled boundaries
         b_ns = a_ns + int(sp.measure_s * 1e9)
@@ -458,6 +492,10 @@ class Workload:
                             if in_win:
                                 self.counts["superseded"] += 1
                                 state["occupied_on_capture"] += 1
+                            if self.flog is not None:
+                                old, old_id = slot[0][0], slot[0][1]
+                                self.flog.superseded(now, old_id, old.source_index, old.source_time_s, in_win,
+                                                     fingerprint(old.image_bgr))
                             slot.clear()
                         slot.append((frame, i, now, (tb - ta) / 1e6))
                         lock.notify_all()
@@ -505,7 +543,9 @@ class Workload:
                     crossed = fid
                 # membership: completion time in [A, min(B, deadline)]
                 member = a_ns <= t_done <= bm_ns
-                self.commit(rec, measured=member, acquire_ms=None)
+                self.commit(rec, measured=member, acquire_ms=None,
+                            extra_ms={"capture_to_done": (t_done - cap_ns) / 1e6,
+                                      "wait_in_slot": (t_take - cap_ns) / 1e6})
                 if member:
                     self._add("capture_to_done_ms", (t_done - cap_ns) / 1e6)
                     self._add("wait_in_slot_ms", (t_take - cap_ns) / 1e6)
@@ -577,6 +617,14 @@ class Workload:
             result["input"] = _input_identity(sp)
         except Exception as e:
             return {**result, "status": "failed", "reason": f"input unavailable: {e}"}
+        if sp.frame_log and self.frame_log_path is not None:
+            self.flog = FrameLog(self.frame_log_path, {
+                "name": sp.name, "benchmark_mode": sp.mode, "spec": sp.model_dump(), "input": result["input"],
+                "grid": {"rows": PROFILES[sp.profile][0], "cols": PROFILES[sp.profile][1],
+                         "patch_ids": "row-major: patch_id = row * cols + col (processed image, no padding or crop)"},
+                "receiver_profile": sp.profile,
+                "valid_nibbles": list(self.valid), "environment": result["environment"]},
+                sp.frame_log_max_s, progress_path=self.frame_log_path.parent / "progress.json")
         mem = _MemSampler()
         mem.start()
         try:
@@ -586,6 +634,8 @@ class Workload:
         finally:
             mem.stop_evt.set()
             mem.join(2)
+            if self.flog is not None:
+                result["frame_log"] = self.flog.close()
         result.update(out)
         result["counts"] = self.counts
         result["not_actionable_reasons"] = self.reasons
@@ -773,6 +823,8 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="medt_sim.perf.embedded", description=__doc__.split("\n\n")[0])
     ap.add_argument("--spec", help="JSON spec file (EmbeddedSpec); CLI options override it")
     ap.add_argument("--out", help="write the JSON result here (default: stdout)")
+    ap.add_argument("--cancel-stdin", action="store_true",
+                    help="ADR-0017: a 'cancel' line or end of input cancels the run (a local run's parent uses this)")
     for k, f in EmbeddedSpec.model_fields.items():
         ap.add_argument("--" + k.replace("_", "-"), dest=k, default=None)
     a = ap.parse_args(argv)
@@ -786,10 +838,20 @@ def main(argv=None) -> int:
 
     def on_signal(signum, _frame):
         cancel.set()
-    for sig in (signal.SIGTERM, signal.SIGINT):
-        signal.signal(sig, on_signal)
+    # SIGBREAK: Windows CTRL_BREAK_EVENT (a local run started in its own process group is cancelled this way)
+    for sig in (signal.SIGTERM, signal.SIGINT, getattr(signal, "SIGBREAK", None)):
+        if sig is not None:
+            signal.signal(sig, on_signal)
     _watch_signal_receipt(cancel)
-    res = Workload(spec, cancel).run()
+    if a.cancel_stdin:
+        def watch_stdin():
+            for line in sys.stdin:
+                if line.strip() == "cancel":
+                    break
+            cancel.set()
+        threading.Thread(target=watch_stdin, name="cancel-stdin", daemon=True).start()
+    flog = Path(a.out).resolve().parent / FRAME_LOG_FILE if (spec.frame_log and a.out) else None
+    res = Workload(spec, cancel, frame_log_path=flog).run()
     text = json.dumps(res, indent=1, default=str)
     if a.out:
         tmp = Path(a.out).with_suffix(".tmp")

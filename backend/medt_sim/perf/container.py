@@ -24,6 +24,7 @@ import json
 import os
 import platform
 import secrets
+import signal
 import socket
 import subprocess
 import threading
@@ -101,7 +102,7 @@ class DockerAPI:
     def __init__(self, endpoint: Optional[str] = None):
         if endpoint is None:
             r = subprocess.run(["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"],
-                               capture_output=True, text=True, timeout=20)
+                               capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
             endpoint = r.stdout.strip() or ("npipe:////./pipe/docker_engine" if os.name == "nt"
                                             else "unix:///var/run/docker.sock")
         self.endpoint = endpoint
@@ -173,7 +174,8 @@ class DockerAPI:
 
 def docker(*args: str, timeout: float = 60, check: bool = True) -> subprocess.CompletedProcess:
     env = {**os.environ, "MSYS_NO_PATHCONV": "1"}
-    r = subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout, env=env)
+    r = subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout, env=env,
+                       stdin=subprocess.DEVNULL)  # never inherit stdin (ADR-0017: the launcher may be reading it)
     if check and r.returncode != 0:
         raise RuntimeError(f"docker {' '.join(args[:3])} failed ({r.returncode}): {r.stderr.strip()[:400]}")
     return r
@@ -552,12 +554,40 @@ def classify(*, state: dict, result: Optional[dict], requested_stop: Optional[st
 
 
 # ------------------------------------------------------------------------------------------------ runner
+def _workload_progress(d: Path) -> Optional[dict]:
+    """ADR-0017: the embedded workload's own progress file (frames processed, phase), written once per second."""
+    try:
+        return json.loads((d / "progress.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def sample_usage(samples: list[dict]) -> Optional[dict]:
+    """The latest external sample as usage figures (CPU from the last two samples' counter difference)."""
+    if not samples:
+        return None
+    b = samples[-1]
+    out = {"daemon_t": b.get("daemon_t"), "memory_mib": round(b["mem_current"] / MiB, 2) if b.get("mem_current")
+           else None, "cpu_equivalents": None, "throttled_fraction": None}
+    if len(samples) >= 2:
+        a = samples[-2]
+        dt = (b.get("daemon_t") or 0) - (a.get("daemon_t") or 0)
+        if dt > 0 and b.get("cpu_total_ns") is not None and a.get("cpu_total_ns") is not None:
+            out["cpu_equivalents"] = round((b["cpu_total_ns"] - a["cpu_total_ns"]) / 1e9 / dt, 3)
+        dp = (b.get("periods") or 0) - (a.get("periods") or 0)
+        if dp > 0:
+            out["throttled_fraction"] = round(((b.get("throttled_periods") or 0) - (a.get("throttled_periods") or 0))
+                                              / dp, 4)
+    return out
+
+
 class ContainerRun:
     """One constrained container experiment. Bounded: a deadline, then ``docker stop``, then ``docker rm -f``."""
 
     def __init__(self, *, workload: str, profile: dict, out_root: Path, name: str, spec: dict,
                  media_dir: Optional[Path] = None, image: str = IMAGE, interval_s: float = 1.0,
-                 deadline_s: float = 1200.0, platform_: Optional[str] = None, api: Optional[DockerAPI] = None):
+                 deadline_s: float = 1200.0, platform_: Optional[str] = None, api: Optional[DockerAPI] = None,
+                 progress=None):
         assert workload in ("embedded_workload", "complete_simulator", "limit_check", "truncation_endurance",
                             "deployment_runner")
         self.workload, self.profile, self.name, self.spec = workload, profile, name, spec
@@ -570,6 +600,16 @@ class ContainerRun:
         self.cid: Optional[str] = None
         self.eid: Optional[str] = None
         self.retrieval: dict = {"checked": [], "method": None}
+        self.progress = progress  # ADR-0017: optional callable(dict); never raises into the run
+        self._t0 = time.monotonic()
+
+    def _emit(self, phase: str, **kw) -> None:
+        if self.progress is None:
+            return
+        try:
+            self.progress({"phase": phase, "id": self.id, "elapsed_s": round(time.monotonic() - self._t0, 2), **kw})
+        except Exception:  # noqa: BLE001 - progress reporting must never change the experiment
+            pass
 
     def _base_flags(self) -> list[str]:
         f = ["--name", f"medt-exp-{self.id}", "--label", f"medt-sim.experiment={self.id}",
@@ -725,6 +765,7 @@ class ContainerRun:
                      "created_wall": time.time(), "software_commit": _git_commit()}
         rec["environment"] = environment(api)
         args = self.start()
+        self._emit("starting", dir=str(self.dir))
         rec["docker_run_args"] = [a if not a.startswith("MEDT_SIM_TOKEN=") else "MEDT_SIM_TOKEN=<redacted>"
                                   for a in args]
         t_start = time.time()
@@ -758,6 +799,8 @@ class ContainerRun:
             if not _observed(kernel):  # exited before exec, or unreadable: decided later from every reading
                 ver["deferred"] = True
             rec["verification"] = ver
+            self._emit("limits_checked", valid=ver.get("valid"), deferred=bool(ver.get("deferred")),
+                       checks=ver.get("checks"))
             if not ver["valid"] and not ver.get("deferred"):
                 requested_stop = "limits_not_applied"
                 docker("stop", "-t", "5", self.cid, timeout=60, check=False)
@@ -774,10 +817,15 @@ class ContainerRun:
                     finally:
                         docker("stop", "-t", "20", self.cid, timeout=90, check=False)
                 else:
+                    last_emit = 0.0
                     while True:
                         st = api.get(f"/containers/{self.cid}/json")["State"]
                         if not st.get("Running"):
                             break
+                        if time.monotonic() - last_emit >= 1.0:
+                            last_emit = time.monotonic()
+                            self._emit("running", workload=_workload_progress(self.dir),
+                                       usage=sample_usage(list(mon.samples)[-2:]))
                         if self.cancel_evt.is_set() and requested_stop is None:
                             requested_stop = "cancel"
                             docker("stop", "-t", "20", self.cid, timeout=90, check=False)
@@ -788,6 +836,7 @@ class ContainerRun:
         except Exception as e:
             rec["controller_error"] = f"{type(e).__name__}: {str(e)[:400]}"
         finally:
+            self._emit("collecting")
             if mon is not None:
                 mon.stop_evt.set()
                 mon.join(5)
@@ -904,15 +953,17 @@ class ContainerRun:
         tmp = self.dir / "record.tmp"
         tmp.write_text(json.dumps(rec, indent=1, default=str), encoding="utf-8")
         os.replace(tmp, self.dir / "record.json")
+        self._emit("finished", status=status, reason=reason)
         return rec
 
 
 def _git_commit() -> Optional[str]:
     try:
         r = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=10,
-                           cwd=Path(__file__).resolve().parents[3])
+                           cwd=Path(__file__).resolve().parents[3], stdin=subprocess.DEVNULL)
         dirty = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], capture_output=True,
-                               text=True, timeout=10, cwd=Path(__file__).resolve().parents[3]).stdout.strip()
+                               text=True, timeout=10, cwd=Path(__file__).resolve().parents[3],
+                               stdin=subprocess.DEVNULL).stdout.strip()
         return r.stdout.strip() + ("-dirty" if dirty else "") if r.returncode == 0 else None
     except Exception:
         return None
@@ -924,11 +975,16 @@ class LocalRun:
     No container limits exist, so there is no limit verification and no cgroup monitoring; the record carries the
     workload's own process measurements and the host context, labelled ``execution: local_desktop``."""
 
-    def __init__(self, *, out_root: Path, name: str, spec: dict, python: Optional[str] = None):
+    def __init__(self, *, out_root: Path, name: str, spec: dict, python: Optional[str] = None, progress=None):
         self.name, self.spec = name, spec
         self.python = python or os.environ.get("MEDT_SIM_PYTHON") or "python"
         self.id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
         self.dir = Path(out_root) / self.id
+        self.cancel_evt = threading.Event()  # ADR-0017: the workload is asked to stop (its own cancel semantics)
+        self.progress = progress
+        self._t0 = time.monotonic()
+
+    _emit = ContainerRun._emit
 
     def run(self) -> dict:
         import sys
@@ -937,9 +993,36 @@ class LocalRun:
         root = Path(__file__).resolve().parents[3]
         env = {**os.environ, "PYTHONPATH": str(root / "backend"), "MEDT_SIM_COMMIT": _git_commit() or "unknown"}
         t0 = time.time()
-        p = subprocess.run([sys.executable, "-m", "medt_sim.perf.embedded", "--spec", str(self.dir / "spec.json"),
-                            "--out", str(self.dir / "result.json")], capture_output=True, text=True, env=env,
-                           timeout=float(self.spec.get("max_duration_s", 900)) + 120)
+        self._emit("starting", dir=str(self.dir))
+        kw = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {}
+        log = open(self.dir / "workload.log", "w+", encoding="utf-8", errors="replace")
+        proc = subprocess.Popen([sys.executable, "-m", "medt_sim.perf.embedded", "--spec", str(self.dir / "spec.json"),
+                                 "--out", str(self.dir / "result.json"), "--cancel-stdin"], stdin=subprocess.PIPE,
+                                stdout=subprocess.DEVNULL, stderr=log, env=env, **kw)
+        limit = time.monotonic() + float(self.spec.get("max_duration_s", 900)) + 120
+        cancel_sent = False
+        last_emit = 0.0
+        while proc.poll() is None:
+            if (self.cancel_evt.is_set() or time.monotonic() > limit) and not cancel_sent:
+                cancel_sent = True  # the workload's own cancel (stdin, read even if sent during start-up): it stops
+                try:                # and still writes its result
+                    proc.stdin.write(b"cancel\n")
+                    proc.stdin.close()
+                except OSError:
+                    pass
+            elif cancel_sent and time.monotonic() > limit + 60:
+                proc.kill()
+            if time.monotonic() - last_emit >= 1.0:
+                last_emit = time.monotonic()
+                self._emit("running", workload=_workload_progress(self.dir), usage=None)
+            time.sleep(0.2)
+        self._emit("collecting")
+        log.seek(0)
+
+        class p:  # the completed process, as subprocess.run returned it before
+            returncode = proc.returncode
+            stderr = log.read()
+        log.close()
         result = None
         f = self.dir / "result.json"
         if f.is_file():
@@ -963,6 +1046,8 @@ class LocalRun:
                "termination": {"ExitCode": p.returncode}, "log_tail": (p.stderr or "").splitlines()[-20:],
                "resources": {"measurement_window": None, "lifetime": None, "memory_peak_mib_kernel": None,
                              "note": "no container cgroup: process-level measurements are in workload_result"},
-               "resource_flags": [], "finished_wall": time.time()}
+               "resource_flags": [], "finished_wall": time.time(),
+               "launcher": {"cancel_requested": self.cancel_evt.is_set()}}
         (self.dir / "record.json").write_text(json.dumps(rec, indent=1, default=str), encoding="utf-8")
+        self._emit("finished", status=status, reason=reason)
         return rec

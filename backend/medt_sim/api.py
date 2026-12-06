@@ -48,6 +48,8 @@ from .comms.native_host import NativeHostError
 from .engine import Engine, EngineBusy, StopTimeout
 from .perf.experiments import ExperimentBusy, ExperimentRunner, ResultStore, compare as compare_experiments, export_csv
 from .perf.constrained import ConstrainedStore, compare as compare_constrained, export_csv as constrained_csv
+from .perf.frames import FrameLogError, FrameRuns
+from .perf.launch import LaunchBusy, LaunchDisabled, LaunchManager
 from .perf.live import EventBus, LiveMetrics
 from .perf.resources import ResourceMonitor
 from .integration import (ExperimentActive, IntegratedSessionActive, IntegrationBusy, IntegrationCoordinator,
@@ -102,7 +104,8 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
                max_subscribers: int = DEFAULT_MAX_SUBSCRIBERS, comms: Optional[CommsEngine] = None,
                integration: Optional[IntegrationCoordinator] = None,
                results_dir: Optional[Path] = None, constrained_dir: Optional[Path] = None,
-               hardware_dir: Optional[Path] = None, hardware_config: Optional[dict] = None) -> FastAPI:
+               hardware_dir: Optional[Path] = None, hardware_config: Optional[dict] = None,
+               allow_container_launch: Optional[bool] = None, launcher: Optional[Path] = None) -> FastAPI:
     owned = engine is None
     engine = engine or Engine()
     comms_owned = comms is None
@@ -138,6 +141,7 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
         live_metrics.start()
         yield
         await asyncio.to_thread(hardware.shutdown)  # physical transport released before anything else
+        await asyncio.to_thread(launches.shutdown)  # ADR-0017: the launcher stops and removes its container
         await asyncio.to_thread(runner.shutdown)  # first: an experiment stops the integrated session it owns
         live_metrics.stop()
         if integration_owned:  # first: it stops the vision and comms sessions it owns through their lifecycles
@@ -155,6 +159,14 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
     app.state.hardware = hardware
     constrained = ConstrainedStore(constrained_dir)
     app.state.constrained = constrained
+    # ADR-0017: dashboard-started constrained runs (off unless enabled; never inside a container)
+    if allow_container_launch is None:
+        allow_container_launch = os.environ.get("MEDT_SIM_ALLOW_CONTAINER_LAUNCH") == "1"
+    launches = LaunchManager(integration, hardware, constrained.dir, enabled=allow_container_launch,
+                             in_container=os.environ.get("MEDT_SIM_CONTAINER") == "1",
+                             **({"launcher": launcher} if launcher is not None else {}))
+    app.state.launches = launches
+    frame_runs = FrameRuns()
     app.state.live_metrics = live_metrics
     app.state.allowed_origins = allowed_origins
     app.state.control_token = control_token  # in memory only; never logged
@@ -682,6 +694,85 @@ def create_app(engine: Optional[Engine] = None, serve_frontend: bool = True, *, 
             return await asyncio.to_thread(constrained.import_record, body)
         except (ValueError, OSError) as e:
             return _err(422, "invalid_request", str(e)[:300])
+
+    # ---------------------------------------------- ADR-0017: launching (embedded workload) and per-frame review
+    @app.get("/api/constrained/launch")
+    def launch_status():
+        return {**launches.snapshot(), "options": launches.options()}
+
+    @app.get("/api/constrained/launch/preflight")
+    async def launch_preflight():
+        if launches.disabled_reason():
+            return _err(409, "launch_disabled", launches.disabled_reason())
+        return await asyncio.to_thread(launches.preflight)
+
+    @app.post("/api/constrained/launch")
+    async def launch_start(request: Request):
+        try:
+            body = await request.json()
+        except ValueError:
+            return _err(422, "invalid_request", "body must be JSON")
+        try:
+            snap = await asyncio.to_thread(launches.launch, body if isinstance(body, dict) else {})
+            return JSONResponse({**snap, "options": launches.options()}, status_code=202)
+        except LaunchDisabled as e:
+            return _err(409, "launch_disabled", str(e))
+        except ValidationError as e:
+            return _err(422, "invalid_request", _validation_detail(e))
+        except (LaunchBusy, ExperimentActive, IntegrationBusy) as e:
+            return _err(409, "launch_busy", str(e))
+        except (FileNotFoundError, ValueError) as e:
+            return _err(422, "invalid_request", str(e)[:300])
+        except OSError as e:
+            return _err(500, "launch_failed", str(e)[:300])
+
+    @app.post("/api/constrained/launch/cancel")
+    def launch_cancel():
+        try:
+            return {**launches.cancel(), "options": launches.options()}
+        except LaunchBusy as e:
+            return _err(409, "not_running", str(e))
+
+    def _frame_run(run_id: str):
+        d = constrained.run_dir(run_id)
+        if d is None:
+            return None, _err(404, "not_found", "unknown constrained run id")
+        try:
+            return frame_runs.get(d, constrained.get(run_id) or {}), None
+        except FrameLogError as e:
+            return None, _err(404, "no_frame_log", str(e))
+        except (OSError, ValueError, EOFError) as e:
+            return None, _err(422, "frame_log_unreadable", str(e)[:300])
+
+    @app.get("/api/constrained/{run_id}/frames")
+    async def frames_summary(run_id: str):
+        run, err = await asyncio.to_thread(_frame_run, run_id)
+        return err if err is not None else await asyncio.to_thread(run.summary)
+
+    @app.get("/api/constrained/{run_id}/frames/{index}")
+    async def frames_detail(run_id: str, index: int):
+        run, err = await asyncio.to_thread(_frame_run, run_id)
+        if err is not None:
+            return err
+        try:
+            return run.detail(index)
+        except IndexError:
+            return _err(404, "not_found", "frame index out of range")
+
+    @app.get("/api/constrained/{run_id}/frames/{index}/image")
+    async def frames_image(run_id: str, index: int):
+        run, err = await asyncio.to_thread(_frame_run, run_id)
+        if err is not None:
+            return err
+        try:
+            jpg, info = await asyncio.to_thread(run.image, index)
+        except IndexError:
+            return _err(404, "not_found", "frame index out of range")
+        headers = {"X-Frame-Verified": info["verified"], "X-Frame-Note": info["note"][:200],
+                   "Cache-Control": "no-store"}
+        if jpg is None:
+            return _err(409, "frame_unavailable", info)
+        return Response(jpg, media_type="image/jpeg", headers=headers)
 
     @app.get("/api/constrained/{run_id}")
     def constrained_get(run_id: str):

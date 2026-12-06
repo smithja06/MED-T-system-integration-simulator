@@ -86,6 +86,8 @@ export interface ConstrainedRow {
   id: string; name: string; status: string; reason: string | null; imported: boolean; created_wall: number | null;
   workload: "embedded_workload" | "complete_simulator" | "limit_check"; workload_label: string;
   execution?: "container" | "local_desktop";
+  /** ADR-0017: a per-frame record (frames.jsonl.gz) exists for this run */
+  frame_log?: boolean;
   profile: string | null; profile_label: string | null; cpuset: string | null;
   /** Phase 5B.1: requested, Docker-configured and kernel-observed limits are kept apart. `null` with `*_known` true
    * means "no limit"; with `*_known` false it means unknown. Kernel values are effective only when verified. */
@@ -112,6 +114,71 @@ export interface ConstrainedRow {
 }
 
 export interface ConstrainedList { directory_configured: boolean; runs: ConstrainedRow[] }
+
+/* ------------------------------------------------------------------ ADR-0017: launching and per-frame review */
+export interface LaunchSpec {
+  name: string; target: "profile" | "hardware" | "local";
+  profile?: string; cpus?: number | null; memory_mib?: number | null; hardware?: string | null;
+  receiver_profile?: "experimental24" | "legacy16"; mode: "realtime" | "throughput";
+  source: "synthetic" | "video"; scene?: string; fps?: number; video?: string | null; process_width?: number;
+  warmup_s?: number; measure_s?: number; warmup_frames?: number; measure_frames?: number;
+}
+export interface LaunchUsage {
+  elapsed_s?: number; daemon_t?: number | null; memory_mib?: number | null; cpu_equivalents?: number | null;
+  throttled_fraction?: number | null; frames?: number | null;
+}
+export interface LaunchRun {
+  state: "idle" | "starting" | "running" | "cancelling" | "finished" | "failed_to_start";
+  name?: string; phase?: string | null; id?: string | null; target?: string; elapsed_s?: number;
+  workload?: { phase: string; frames: number; measured_frames: number; t_s: number } | null;
+  usage?: LaunchUsage; limits?: { valid: boolean | null; deferred: boolean; checks: unknown[] | null };
+  result?: { status: string; reason: string | null; id: string | null } | null; cancel_requested?: boolean;
+  error?: string;
+}
+export interface LaunchOptions {
+  profiles: string[]; hardware: { id: string; label: string; module: string | null; ram_mib: number | null }[];
+  media: string[]; image: string; sampling_interval_s: number; frame_log_max_s: number;
+  limits: { measure_s: number; measure_frames: number; warmup_s: number };
+}
+export interface LaunchStatus {
+  enabled: boolean; disabled_reason: string | null; run: LaunchRun; usage: LaunchUsage[]; log_tail: string[];
+  options: LaunchOptions;
+}
+export interface LaunchPreflight {
+  ok: boolean; problems: string[];
+  docker: { reachable: boolean; server_version?: string; vm_cpus?: number; vm_memory_mib?: number; error?: string } | null;
+  image: { tag: string; present: boolean; revision?: string; frame_log?: boolean } | null;
+}
+export interface FrameSample { t: number; memory_mib: number | null; cpu: number | null; throttled_fraction: number | null }
+export interface FrameSummary {
+  header: {
+    name: string; benchmark_mode: string; grid: { rows: number; cols: number }; receiver_profile: string;
+    input: { kind: string; file?: string; settings?: Record<string, unknown> }; max_s: number;
+    usage_sources: { process: string; cgroup: string | null }; spec: Record<string, unknown>;
+  };
+  end: { frames?: number; superseded?: number; dropped_queue_full?: number; not_logged_after_cap?: number };
+  count: number;
+  series: {
+    k: ("f" | "s")[]; fid: number[]; src: (number | null)[]; t: number[]; m: (boolean | null)[];
+    total_ms: (number | null)[]; cg_cpu: (number | null)[]; proc_cpu: (number | null)[];
+    cg_cpu_w: (number | null)[]; proc_cpu_w: (number | null)[];
+    cg_mem_mib: (number | null)[]; rss_mib: (number | null)[]; actionable: (boolean | null)[];
+  };
+  samples: FrameSample[]; alignment: { clock_offset_s: number | null; note: string }; cpu_window_s: number;
+}
+export interface FrameLine {
+  k: "f" | "s"; t: number; w: number; fid: number; src: number; st: number; m: boolean; fp: number;
+  ps?: [number, number]; ms?: Record<string, number>; pid?: number[]; ed?: (number | null)[]; mo?: (number | null)[];
+  cat?: (string | null)[] | null; s?: number[] | null; why?: string | null; fr?: string | null; wire?: string | null;
+  wid?: number | null; u?: { cpu_s: number; rss: number | null; cg_cpu_us: number | null; cg_mem: number | null };
+}
+export interface FrameDetail {
+  index: number; line: FrameLine;
+  usage: { cg_mem_mib?: number | null; rss_mib?: number | null; cg_cpu?: number | null; proc_cpu?: number | null;
+           interval_s?: number | null; cg_cpu_w?: number | null; proc_cpu_w?: number | null; window_s?: number | null };
+  nearest_sample: (FrameSample & { index: number; dt_s: number }) | null;
+  grid: { rows: number; cols: number }; previous: number | null; next: number | null;
+}
 
 export interface ConstrainedComparison {
   rows: ConstrainedRow[];

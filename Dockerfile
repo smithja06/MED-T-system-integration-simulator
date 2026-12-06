@@ -37,7 +37,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 \
     MEDT_SIM_COMMIT=${MEDT_SIM_COMMIT} \
     MEDT_SIM_IMAGE=${MEDT_SIM_IMAGE}
 LABEL org.opencontainers.image.title="medt-sim" org.opencontainers.image.revision="${MEDT_SIM_COMMIT}" \
-      org.opencontainers.image.description="MED-T System Integration Simulator (local engineering tool, not published)"
+      org.opencontainers.image.description="MED-T System Integration Simulator (local engineering tool, not published)" \
+      medt-sim.frame-log="1"
 WORKDIR /app
 COPY requirements.txt constraints.txt ./
 RUN pip install --no-cache-dir -r requirements.txt -c constraints.txt

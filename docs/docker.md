@@ -77,8 +77,10 @@ native firmware host compiled for Linux. The full backend test suite runs in the
 
 ## 4. Constrained experiments (host-side launcher)
 
-`scripts/medt_container.py` runs on the HOST with the Docker CLI. It is the only component that controls Docker;
-the simulator has no container-launch API, and no container gets the Docker socket.
+`scripts/medt_container.py` runs on the HOST with the Docker CLI. It is the only component that controls Docker,
+and no container gets the Docker socket. Since ADR-0017 the simulator can also start it (embedded workload only) from
+the Performance lab when it was started with `--allow-container-launch`; it runs the same launcher with validated
+arguments and writes the same record (see `performance-lab.md` §11).
 
 ```powershell
 $env:PYTHONPATH = "backend"

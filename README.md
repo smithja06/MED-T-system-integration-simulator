@@ -146,13 +146,15 @@ the published port. Docker is never required for native use.
 scripts\run_windows.ps1 -Port 8780                                          # another port
 scripts\run_windows.ps1 -HardwareConfig examples\hardware\02_legacy16_led_virtual.json   # activate a configuration at start
 scripts\run_windows.ps1 -DevOrigin http://127.0.0.1:5173                    # allow the Vite dev server (see §12)
+scripts\run_windows.ps1 -AllowContainerLaunch                               # start constrained runs from the Performance lab
 ```
 
 On Linux, the equivalents are:
 
 - `PORT=8780 sh scripts/run_linux.sh`;
 - `sh scripts/run_linux.sh --hardware-config <file>`;
-- `--dev-origin <origin>`.
+- `--dev-origin <origin>`;
+- `sh scripts/run_linux.sh --allow-container-launch`.
 
 Directly, from the repository root: `PYTHONPATH=backend python -m medt_sim [--port N] [--hardware-config F] [--dev-origin O]`.
 
@@ -269,6 +271,14 @@ Repeatable measurements on the real integrated pipeline:
   classification, communications and motors. Inspect, delete, or export **JSON**.
 - **Comparison:** pick runs and a baseline; differences are shown per metric; export **CSV**.
 - **Constrained runs:** records from Docker experiments (§7):
+  - **start a run** of the embedded workload from the dashboard (server started with `--allow-container-launch`):
+    choose a resource profile (CM4 budget, ...), a hardware configuration (for example the CM5 2 GB example) or a
+    local process, a synthetic scene or a video; watch the progress and the container's CPU and memory; cancel it.
+    The host's own sessions are locked while it runs;
+  - **review it frame by frame:** timelines of processing time, CPU and memory with the external samples; step or
+    play through the frames; each frame is rebuilt on the host with the patch overlay (category and motor state) and
+    marked **verified** when it matches the frame the run processed; stage timings, CPU, memory, the nearest external
+    sample, the patch values and the packet bytes;
   - import a record and compare runs, export CSV;
   - inspect the requested limits and what Docker configured and the kernel observed (verified only if all three
     match);
@@ -364,6 +374,7 @@ A Docker CPU quota is never ARM processor speed.
 | `--dev-origin URL` | — | extra allowed browser origin (repeatable), e.g. the Vite dev server |
 | `--hardware-config FILE` | `MEDT_SIM_HARDWARE_CONFIG` | activate a saved hardware configuration at start |
 | `--container` | — | bind 0.0.0.0 inside the container image only |
+| `--allow-container-launch` | `MEDT_SIM_ALLOW_CONTAINER_LAUNCH=1` | let the Performance lab start constrained runs of the embedded workload (runs `scripts/medt_container.py`; ADR-0017). Refused with `--container` |
 
 ### Environment variables
 
@@ -380,7 +391,8 @@ A Docker CPU quota is never ARM processor speed.
 | `MEDT_SIM_CXX` | C++ compiler for the native build (default `g++`) |
 | `MEDT_SIM_PORT` | published port for `docker compose`; port checked by `doctor.py` |
 | `MEDT_SIM_COMMIT` | commit recorded in container builds and results |
-| `MEDT_SIM_IMAGE_TAG` | image used by `medt_container.py` (default `medt-sim:local`) |
+| `MEDT_SIM_IMAGE_TAG` | image used by `medt_container.py` and dashboard-started runs (default `medt-sim:local`) |
+| `MEDT_SIM_ALLOW_CONTAINER_LAUNCH` | `1` = same as `--allow-container-launch` |
 
 ### Security model
 
@@ -390,6 +402,8 @@ A Docker CPU quota is never ARM processor speed.
 - Every state-changing request needs the per-process token in `X-MEDT-Token`. The token is never logged or written to
   disk.
 - Scripts: start the server with `MEDT_SIM_TOKEN=<secret>` and send that header.
+- The simulator never talks to Docker. With `--allow-container-launch` (off by default) it may start the host launcher
+  `scripts/medt_container.py embedded` with validated arguments (no shell); a container never gets the Docker socket.
 
 ## 7. Command-line tools
 
@@ -512,7 +526,7 @@ Contributor rules are in [AGENTS.md](AGENTS.md); the developer guide is [docs/de
 
 | | |
 |---|---|
-| Start | [Setup](docs/setup.md) · [Release notes 0.9.0rc1](docs/release-0.9.0rc1.md) · [Release handoff](docs/phase-07-release-handoff.md) · [Developer guide](docs/developer-guide.md) |
+| Start | [Setup](docs/setup.md) · [Release notes 0.9.0rc1](docs/release-0.9.0rc1.md) · [Release handoff](docs/phase-07-release-handoff.md) · [Launch and frame review handoff](docs/phase-08-handoff.md) · [Developer guide](docs/developer-guide.md) |
 | Hardware | [Hardware configuration](docs/hardware-configuration.md) · [Hardware profiles](docs/hardware-profiles.md) · [Examples](examples/hardware/) |
 | Bench | [Bench checklist](docs/bench-checklist.md) · [Raspberry Pi](docs/raspberry-pi.md) · [ESP32](docs/esp32.md) · [Physical deployment](docs/physical-deployment.md) |
 | Runtime | [Integrated runtime](docs/integrated-runtime.md) · [Tactile components](docs/tactile-components.md) · [Native firmware host](docs/native-firmware-host.md) · [Virtual UART](docs/virtual-uart.md) · [Binary protocol](docs/binary-protocol.md) · [Communications testing](docs/communications-testing.md) |

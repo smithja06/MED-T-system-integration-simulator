@@ -204,3 +204,46 @@ button.link { background: none; border: 0; color: var(--accent); padding: 0 4px;
 .x-scroll { max-width: 100%; overflow-x: auto; overflow-y: hidden; }
 .panel.contained { min-width: 0; max-width: 100%; }
 pre.wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* ADR-0017: launching constrained runs and the frame viewer */
+.launch { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin: 8px 0; background: var(--surface-2); }
+.launch h3 { margin: 0 0 6px; }
+.launch-form { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 6px 10px; }
+.launch-form label { display: flex; flex-direction: column; gap: 2px; font-size: 11.5px; color: var(--muted); }
+.launch-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.launch-progress { margin-top: 6px; border-top: 1px dashed var(--line); padding-top: 6px; }
+.fv-timeline { display: flex; flex-direction: column; gap: 4px; margin: 6px 0; }
+.fv-strip-head { display: flex; justify-content: space-between; gap: 8px; font-size: 11.5px; flex-wrap: wrap; }
+.fv-legend { padding-right: 2px; display: flex; gap: 4px 10px; align-items: center; color: var(--muted); flex-wrap: wrap; min-width: 0; }
+.fv-strip-head > span { min-width: 0; }
+.fv-clamped { stroke: var(--text); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.fv-legend i { display: inline-block; margin-right: 4px; vertical-align: middle; }
+.fv-key-line { width: 14px; height: 2px; }
+.fv-key-dot { width: 8px; height: 8px; border-radius: 50%; }
+.fv-strip svg { width: 100%; height: 60px; display: block; cursor: crosshair; background: var(--bg); border-radius: 4px; }
+.fv-warm { fill: var(--surface-2); }
+.fv-axis { stroke: var(--line-2); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.fv-cursor { stroke: var(--text); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.fv-superseded { stroke: var(--muted); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.fv-axis-labels { display: flex; justify-content: space-between; gap: 8px; }
+.fv-controls { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
+.fv-controls input[type="range"] { flex: 1; min-width: 160px; }
+.fv-body { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 12px; }
+@media (max-width: 1100px) { .fv-body { grid-template-columns: minmax(0, 1fr); } }
+.fv-imgwrap { position: relative; line-height: 0; }
+.fv-imgwrap img { width: 100%; height: auto; display: block; border-radius: 4px; }
+.fv-overlay { position: absolute; inset: 0; width: 100%; height: 100%; }
+.fv-cell { fill: none; stroke: rgba(255, 255, 255, .55); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.fv-cell.on { fill: rgba(14, 165, 233, .12); }
+.fv-cell-id, .fv-cell-cat, .fv-cell-state { fill: #fff; paint-order: stroke; stroke: rgba(0, 0, 0, .75); stroke-width: .03; }
+.fv-cell-id { font-size: .13px; }
+.fv-cell-cat { font-size: .11px; }
+.fv-cell-state { font-size: .12px; font-family: var(--mono); }
+.fv-noimg { min-height: 160px; display: flex; align-items: center; justify-content: center; border: 1px dashed var(--line); }
+.fv-bars { display: flex; flex-direction: column; gap: 2px; }
+.fv-bar { display: grid; grid-template-columns: 120px 1fr 80px; gap: 6px; align-items: center; font-size: 11.5px; }
+.fv-bar-k { color: var(--muted); }
+.fv-bar-track { height: 8px; background: var(--bg); border-radius: 4px; overflow: hidden; }
+.fv-bar-fill { display: block; height: 100%; background: #0ea5e9; border-radius: 0 4px 4px 0; }
+.fv-bar-v { text-align: right; }
+.fv-patches { max-height: 260px; }
