@@ -1,5 +1,9 @@
 # Development Roadmap
 
+> **Historical plan; current status (0.10.0rc2, 2026-12-06).** Phases 2-7 are implemented in software, plus
+> dashboard-started constrained runs with frame review (ADR-0017). Phase 8 (hardware in the loop) has not started:
+> nothing has run on a physical Raspberry Pi, ESP32 or motor. The status lines and dates below are as written at the time.
+
 Updated 2026-11-29 after Phase 2. Systems Control demonstration: **2026-12-01**. Subteam use: **2026-12-03**. Project lead supervision budget: about 6 h, plus remote CLI.
 
 **Scheduling reality:** Phases 2-4 must largely land by Dec 1. That is only achievable with the narrow scope below. Each phase is gated by project-lead review (and Codex review where time allows), and each ends in a local commit.

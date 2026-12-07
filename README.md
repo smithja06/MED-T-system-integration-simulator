@@ -8,7 +8,10 @@ result as the project's V1 serial packets, sends them over a simulated UART to a
 output (LEDs or vibration motors). It also measures performance under Raspberry Pi-like resource limits, and it
 prepares the first physical tests with a Raspberry Pi and an ESP32.
 
-![Live workspace](docs/images/phase2-live-workspace.jpg)
+![Integrated pipeline: source frame and patch grid, vision views, classification and modelled motors](docs/images/integrated-pipeline.png)
+
+More screenshots: [Live simulation](docs/images/live-simulation.png) · [Starting a constrained run](docs/images/constrained-launch.png) ·
+[Frame review](docs/images/frame-review.png). All use the synthetic scene.
 
 **Version 0.10.0rc2: software release candidate (2026-12-06).** This is an **engineering development and
 testing platform. It is not a clinical or medical device.** Nothing has yet been run on a physical Raspberry Pi,
@@ -156,7 +159,7 @@ On Linux, the equivalents are:
 - `--dev-origin <origin>`;
 - `sh scripts/run_linux.sh --allow-container-launch`.
 
-Directly, from the repository root: `PYTHONPATH=backend python -m medt_sim [--port N] [--hardware-config F] [--dev-origin O]`.
+Directly, from the repository root: `PYTHONPATH=backend python -m medt_sim [--port N] [--hardware-config F] [--dev-origin O] [--allow-container-launch]`.
 
 ### Manual setup
 
@@ -272,14 +275,15 @@ Repeatable measurements on the real integrated pipeline:
 - **Comparison:** pick runs and a baseline; differences are shown per metric; export **CSV**.
 - **Constrained runs:** records from Docker experiments (§7):
   - **start a run** of the embedded workload from the dashboard (server started with `--allow-container-launch`):
-    choose a resource profile (CM4 budget, ...), a hardware configuration (for example the CM5 2 GB example) or a
-    local process, a synthetic scene or a video; watch the progress and the container's CPU and memory; cancel it.
+    choose a board (every CM4 and CM5 RAM size, Pi Zero, Pi Zero 2 W, or your saved configurations), a resource
+    profile or this computer, and a synthetic scene or a video (not a webcam); watch the progress and the container's CPU and memory; cancel it.
     The host's own sessions are locked while it runs;
   - **review it frame by frame:** timelines of processing time, CPU and memory with the external samples; step or
     play through the frames; each frame is rebuilt on the host with the patch overlay (category and motor state) and
     marked **verified** when it matches the frame the run processed; stage timings, CPU, memory, the nearest external
     sample, the patch values and the packet bytes;
-  - import a record and compare runs, export CSV;
+  - compare previous runs, export CSV, import a record, or **delete** runs (their records and saved frames); a footer
+    repeats these actions (except import) when the list's toolbar scrolls away. Saved frames survive restarts;
   - inspect the requested limits and what Docker configured and the kernel observed (verified only if all three
     match);
   - see the resource use, CPU throttling, memory peak and the outcome.
@@ -296,7 +300,7 @@ Describe the target hardware and how the software should run against it. Every c
 |---|---|
 | **A · Compute module** | module (Pi Zero / Zero W, Pi Zero 2 W, CM4, CM5, custom), nominal RAM (only the published variants), and its specifications (SoC, CPU, cores, ISA). Custom modules take a board name, cores and architecture. **Start from a preset…** loads a starting point. |
 | **B · Resource allocation** | application memory budget (default 75 % of RAM), CPU quota, cpuset, OpenCV threads (automatic or a number), swap. Shown as **Nominal / Requested / Actual (this process)**. |
-| **C · Execution mode** | compute mode (**virtual desktop**, **Docker**, **physical Pi**) × receiver (**virtual**, **physical ESP32**), with the receiver firmware. Each combination shows its availability, and unsupported combinations show the reason. **Host-side commands** shows the exact commands to run yourself; the app never runs Docker or a shell. |
+| **C · Execution mode** | compute mode (**virtual desktop**, **Docker**, **physical Pi**) × receiver (**virtual**, **physical ESP32**), with the receiver firmware. Each combination shows its availability, and unsupported combinations show the reason. **Host-side commands** shows the exact commands to run yourself; this workspace never runs them. |
 | **D · Physical transport** | serial port (typed in, never auto-probed), **List ports**, baud. **Connect** (sends nothing) → **Arm** (motor-capable output also needs the shutdown acknowledgement) → **Disarm** → **Disconnect**. Shows bytes written by the sender, refused or dropped frames, and errors. Receiver confirmation is always "none": V1 has no acknowledgement. |
 | **E · Output hardware** | **Legacy LED**, **direct ERM**, or **dual PCA9685** (controller A/B addresses, requested and effective carrier, oscillator, I²C speed, failure policy). The PCA9685 view shows per-channel requested, commanded and effective duty, output enable, and the modelled motor response. Test controls: **Enable / Disable outputs**, **Fail next write**, **Recover**. |
 | **F · Mapping inspector** | patch index → row/column → controller and channel. |
@@ -476,7 +480,7 @@ The Pi needs no browser. Install with `requirements-pi.txt` and use `preflight` 
 | `frontend/dist/`, `frontend/node_modules/` | built UI, npm packages | no |
 | `examples/hardware/` | example configurations | yes |
 
-Everything stays on your computer; nothing is uploaded. Delete results from the Performance lab history or by
+Everything stays on your computer; nothing is uploaded. Delete results from the Performance lab (experiment history or constrained runs) or by
 removing the directory. To use the MED-T reference clip (Apache-2.0), see [docs/setup.md §5](docs/setup.md#5-video-files).
 
 ## 11. Troubleshooting

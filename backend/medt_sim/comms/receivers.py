@@ -89,7 +89,7 @@ class Experimental24Receiver:
         return {"states": list(self.states), "rows": self.rows, "cols": self.cols, "applied_frames": self.applied_frames,
                 "intensity_percent": [INTENSITY[s & 3] if s in legacy else None for s in self.states],
                 "blink_level": [s >> 2 if s in legacy else None for s in self.states],
-                "output_note": "No physical output model (ERM simulation is Phase 4)."}
+                "output_note": "No motor model in this workspace (see the Integrated pipeline)."}
 
 
 class NativeLegacyReceiver:

@@ -119,7 +119,7 @@ Observations:
 
 ## 8. Browser and webcam validation
 
-- **Browser:** validated in Playwright Chromium headless (1600×1000) against the real backend. The screenshot is in `docs/images/phase2-live-workspace.jpg`. Not validated in Firefox, Safari or a manually driven desktop Chrome.
+- **Browser:** validated in Playwright Chromium headless (1600×1000) against the real backend. The screenshot taken then has been replaced by current ones in `docs/images/`. Not validated in Firefox, Safari or a manually driven desktop Chrome.
 - **Webcam:** validated on one integrated laptop camera (device 0, DirectShow, 640×480, 15 FPS delivered): start, features, pause/resume flow reset, and release on stop. Other cameras, USB webcams, MSMF and the DFR1154 are untested.
 
 ## 9. Setup and startup

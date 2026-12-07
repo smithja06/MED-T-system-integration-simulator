@@ -234,7 +234,7 @@ export function CommsWorkspace({ stream }: { stream: CommsStream }) {
             </>
           ) : exp ? (
             <>
-              <p className="notice warn small">{session?.label}. ERM/motor output modelling is deferred to Phase 4.</p>
+              <p className="notice warn small">{session?.label}. Motors are modelled in the Integrated pipeline, not here.</p>
               <StateGrid states={exp.states} rows={exp.rows} cols={exp.cols} testId="exp-state" />
               <p className="muted small">{exp.applied_frames} frames applied · last applied packet {exp.last_applied_seq ?? "none"} · {exp.output_note}</p>
             </>

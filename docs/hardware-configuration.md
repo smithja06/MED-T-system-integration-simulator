@@ -301,7 +301,9 @@ State-changing routes need the control token (ADR-0012).
 | `POST /api/hardware/transport/{connect,arm,disarm,disconnect}` | physical transport lifecycle |
 | `POST /api/hardware/pca9685` | modeled faults: `present`, `output_enable`, `fail_next`, `recover` |
 
-The application never runs Docker or shell commands. `launcher` returns command **strings** for you to run on the
+The application never runs a shell and never talks to Docker itself. The one exception to "you run the commands" is
+opt-in (`--allow-container-launch`, ADR-0017): the Performance lab may start the host launcher
+`scripts/medt_container.py embedded` with validated arguments. `launcher` returns command **strings** for you to run on the
 host.
 
 ## 11. Phase 6A.1 operational contracts

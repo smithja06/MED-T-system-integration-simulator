@@ -13,12 +13,11 @@ import { PerformanceWorkspace } from "./workspaces/PerformanceWorkspace";
 import { HardwareWorkspace } from "./workspaces/HardwareWorkspace";
 
 const WORKSPACES = [
-  { id: "live", label: "Live simulation", phase: null },
-  { id: "comms", label: "Communications", phase: null },
-  { id: "integrated", label: "Integrated pipeline", phase: null },
-  { id: "performance", label: "Performance lab", phase: null },
-  { id: "hardware", label: "Hardware", phase: null },
-  { id: "experiments", label: "Experiments", phase: "Phase 6" },
+  { id: "live", label: "Live simulation" },
+  { id: "comms", label: "Communications" },
+  { id: "integrated", label: "Integrated pipeline" },
+  { id: "performance", label: "Performance lab" },
+  { id: "hardware", label: "Hardware" },
 ];
 
 type Action = "start" | "stop" | "pause" | "resume" | "restart";
@@ -115,11 +114,10 @@ export function Shell({ live, decoder, comms = NO_COMMS, integrated = NO_INTEGRA
       <div className="body">
         <nav className="nav" aria-label="Workspaces">
           {WORKSPACES.map((w) => (
-            <button key={w.id} type="button" className={w.phase ? "nav-item deferred" : workspace === w.id ? "nav-item active" : "nav-item"} disabled={!!w.phase}
-              title={w.phase ? `Deferred to ${w.phase}` : undefined} aria-current={workspace === w.id ? "page" : undefined}
-              onClick={() => !w.phase && setWorkspace(w.id as WorkspaceId)} data-testid={`nav-${w.id}`}>
+            <button key={w.id} type="button" className={workspace === w.id ? "nav-item active" : "nav-item"}
+              aria-current={workspace === w.id ? "page" : undefined}
+              onClick={() => setWorkspace(w.id as WorkspaceId)} data-testid={`nav-${w.id}`}>
               <span>{w.label}</span>
-              {w.phase && <span className="tag">{w.phase}</span>}
             </button>
           ))}
           <div className="nav-foot muted small">

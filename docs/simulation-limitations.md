@@ -39,7 +39,7 @@ This document is meant for every subteam using the simulator. It states what the
 - `psutil` CPU % on Windows is process-wide and sampled at 1 Hz. It is coarse.
 - A video in `realtime` mode is paced by its own FPS, so drops depend on host speed. Use `every_frame` mode for comparable experiment results.
 
-- **PCA9685 output stage not simulated.** The proposed hardware architecture (`hardware-profiles.md` §4.3) is recorded only. The ERM model uses continuous duty with no 12-bit quantization, PWM carrier, I2C latency, controller failure or power model. Motor timing is the receiver-applied virtual time.
+- **PCA9685 output stage: modelled, not electrical.** With `output = dual_pca9685` (Phase 6A), a register-level model covers 12-bit duty, the carrier setting, I2C transaction time and write failures (`hardware-configuration.md`). The default `direct_erm` output uses continuous duty without them. Current, power and the MOSFET stage are not modelled. Motor timing is the receiver-applied virtual time.
 
 ## 4. What a passing simulator run means
 
@@ -52,10 +52,9 @@ It does not establish:
 - motor or electrical safety;
 - camera suitability.
 
-## 5. Phase 2 specifics (implemented engine)
+## 5. Vision engine specifics (Phase 2)
 
-- **Implemented and tested:** the CV engine. **Not implemented:** protocol, UART, firmware, classification and ERM. The UI marks those workspaces as deferred.
-- **4×4 vs 6×4:** both grids compute features over the full image. The 4×4 mode is for comparison with legacy 16-LED experiments; it is not the same as feeding the V1 board, which also needs Phase 3/4 channel mapping and transposition.
+- **4×4 vs 6×4:** both grids compute features over the full image. The 4×4 mode is for comparison with legacy 16-LED experiments; it is not the same as feeding the V1 board, which also needs channel mapping and transposition.
 - **DIS bleeding:** DIS ULTRAFAST spreads flow into adjacent textureless regions (`test_translating_object_localised`), so per-patch motion near a moving object is not zero even in a static background.
 - **Canny saturation:** at the reference thresholds (60/150), heavily textured scenes saturate near 0.38-0.39 density after non-maximum suppression. Lowering the thresholds does not raise density much; raising them reduces it.
 - **Displacement depends on resolution:** `motion_raw_px` is in *processed* pixels. At width 320, motion is about 1/3.4 of the value at full 1080-px width. Compare runs only at equal `process_width`.

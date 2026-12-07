@@ -1,9 +1,9 @@
 # Simulator Architecture
 
-Status: **Phase 2 (implemented)**, revised by the Phase 1.1 amendments of 2026-11-29.
+Status: **implemented through 0.10.0rc2.** The structure dates from Phase 2; later phases are added in §4-7 and their own documents.
 
 - Sections 1-3 and 5-8 describe code that exists in this repository.
-- Section 4 (firmware and virtual hardware) is the plan for Phase 3 and later, and is unchanged from Phase 1 except where noted.
+- Section 4 (firmware and virtual hardware) is the original Phase 1 plan. What was built is in `native-firmware-host.md`, `virtual-uart.md`, `tactile-components.md` and `integrated-runtime.md`.
 - Evidence for upstream behaviour is in `repository-audit.md`; decisions are in `adr/`.
 
 ## 0. Phase 1.1 amendments (summary)
@@ -16,9 +16,9 @@ Status: **Phase 2 (implemented)**, revised by the Phase 1.1 amendments of 2026-1
 | Combined pipeline | Not in any visible branch, though reportedly demonstrated on 2026-11-24. Edge density and DIS run as independent extractors, and a `CombinedStrategy` extension point accepts a combined implementation later. No combined classifier ships. | ADR-0010, `combined-pipeline-integration.md` |
 | CV | Depth Anything V2 is excluded. Aspect ratio is preserved by default; frames are never mirrored unless explicitly configured; compatibility modes are labelled. | §3 |
 | Compensation | Uncompensated DIS is the baseline. The production ORB + homography method is an optional experimental mode with explicit status. | §3.3 |
-| Classification | Not implemented in Phase 2. The contract stays extensible: nine-state, configurable levels and patterns, explicit off, weighting. | `system-contracts.md` §5 |
+| Classification | Not part of Phase 2; implemented in Phase 4 (`tactile-components.md`). The contract stays extensible: nine-state, configurable levels and patterns, explicit off, weighting. | `system-contracts.md` §5 |
 | Instrumentation | Real measurements from Phase 2 onwards. The CM4 profile labels only and never estimates. | §5.1 |
-| Hardware | CM4 1 GB, ESP32-S3-WROOM-1, DFR1154, 5 V ERM. Windows native; Docker is optional and not required. Proposed (2026-12-04, not final): 24 per-motor MOSFET ERM modules on 2× PCA9685 (I2C 0x40/0x41); not simulated. | `hardware-profiles.md` §4.3 |
+| Hardware | CM4 1 GB, ESP32-S3-WROOM-1, DFR1154, 5 V ERM. Windows native; Docker is optional and not required. Proposed (2026-12-04, not final): 24 per-motor MOSFET ERM modules on 2× PCA9685 (I2C 0x40/0x41). Phase 6A adds a register-level PCA9685 model; the electrical design is not simulated. | `hardware-profiles.md` §4.3 |
 
 ## 1. Pipeline: upstream versus simulator
 
@@ -308,7 +308,9 @@ Also reported:
   runtime's `packet_tap` (Mode A) and the `Workload` sink (Mode B deployment runner). Outputs are serial, TCP or file.
 - **Host-side tools.** Bridges and preflight are host-side command-line tools.
 
-The application never runs Docker or shell commands. See [hardware-configuration.md](hardware-configuration.md).
+The application never runs a shell and never talks to Docker itself. The one exception to "you run the commands" is
+opt-in (`--allow-container-launch`, ADR-0017): the Performance lab may start the host launcher
+`scripts/medt_container.py embedded` with validated arguments. See [hardware-configuration.md](hardware-configuration.md).
 
 ## 7. UI
 
@@ -330,12 +332,14 @@ The application never runs Docker or shell commands. See [hardware-configuration
 
 **Integrated pipeline workspace (Phase 4B, implemented):** session controls, vision views of the integrated session, classification grid, packets linked to results, receiver-authorized tactile output (modeled ERM or firmware LEDs), patch inspector and wall-clock/virtual metrics. See `docs/integrated-runtime.md` §10.
 
-**Deferred workspaces** are listed in the navigation, disabled and labelled with their phase:
+**Other workspaces (implemented):**
 
-- packet inspector: the Communications workspace (Phase 3, implemented);
-- tactile lab: superseded by the Integrated pipeline workspace (Phase 4B);
-- performance lab (Phase 5);
-- experiments (Phase 6).
+- Communications (Phase 3): packets, virtual UART and receivers;
+- Performance lab (Phase 5): experiments, sweeps, comparison, and constrained runs with frame review (ADR-0017);
+- Hardware (Phase 6A): hardware configuration, physical transport and the PCA9685 view.
+
+The originally planned "tactile lab" and "experiments" workspaces were absorbed by the Integrated pipeline and the
+Performance lab.
 
 ## 8. Repository organisation and future integration (ADR-0001, unchanged)
 

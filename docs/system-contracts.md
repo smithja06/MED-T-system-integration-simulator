@@ -2,7 +2,7 @@
 
 Status:
 - **Phase 2:** the configuration, feature, telemetry and status contracts are implemented in `backend/medt_sim/contracts.py` (authoritative).
-- **Proposal:** §4 entries marked *(Phase 3+)*, and §5-6, §9.
+- **Original proposals:** §4 entries marked *(Phase 3+)*, and §5-6, §9. Communications, classification and tactile output have since been implemented; where this text differs, the code and the runtime documents (`integrated-runtime.md`, `tactile-components.md`) are authoritative.
 
 ## 0g. Phase 3.4 changes
 

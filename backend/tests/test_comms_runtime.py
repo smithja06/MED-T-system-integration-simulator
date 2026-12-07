@@ -171,7 +171,7 @@ def test_experimental_profile_isolated_and_labelled(ce):
     snap = ce.snapshot()
     assert s.host is None and r["patch_count"] == 24 and r["wire_bytes"] == 19
     assert snap["session"]["label"].startswith("Experimental 24-patch compatibility receiver")
-    assert snap["output"]["states"] == r["states"] and "Phase 4" in snap["output"]["output_note"]
+    assert snap["output"]["states"] == r["states"] and "No motor model in this workspace" in snap["output"]["output_note"]
     with pytest.raises(RuntimeError, match="stop the comms session"):
         ce.update_config({"profile": "legacy16"})  # receiver modes cannot be swapped under a live session
 
